@@ -1,0 +1,47 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.0 detect --source /repo --no-banner --redact
+
+  # The whole platform in Docker, with the provider stand-in: no keys and no cost.
+  system:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: cp .env.example .env
+      - run: STANDIN_TTFB_MS=5 STANDIN_CHUNK_MS=1 docker compose -f infra/docker-compose.yml up -d --build --wait
+      - run: scripts/smoke.sh
+      - run: pnpm test:integration
+      - run: mkdir -p logs && docker compose -f infra/docker-compose.yml logs --no-log-prefix gateway-1 gateway-2 > logs/gateway.log
+      - run: GATEWAY_LOGS=logs pnpm test:e2e
+      - run: pnpm check:kafka
+      - run: INFRA=compose pnpm test:failures
+      - if: failure()
+        run: docker compose -f infra/docker-compose.yml logs --tail 200

@@ -1,0 +1,30 @@
+# Builds ARM images and pushes them to Amazon ECR. Started by hand. AWS access uses GitHub's OIDC
+# token, so no AWS key is stored here. Needs three repository variables: AWS_ROLE_ARN, AWS_REGION, ECR_PREFIX
+# (for example 123456789012.dkr.ecr.ap-south-1.amazonaws.com/tomato).
+name: Images
+on: workflow_dispatch
+permissions: { contents: read, id-token: write }
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        include:
+          - { app: gateway, target: app }
+          - { app: worker, target: app }
+          - { app: eval-runner, target: app }
+          - { app: refund-agent, target: app }
+          - { app: mcp-server, target: app }
+          - { app: provider-standin, target: app }
+          - { app: admin, target: admin }
+          - { app: tools, target: tools }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: '${{ vars.AWS_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
+      - uses: aws-actions/amazon-ecr-login@v2
+      - run: |
+          IMAGE="${{ vars.ECR_PREFIX }}/${{ matrix.app }}:${{ github.sha }}"
+          docker build -f infra/Dockerfile --target ${{ matrix.target }} --build-arg APP=${{ matrix.app }} -t "$IMAGE" .
+          docker push "$IMAGE"
