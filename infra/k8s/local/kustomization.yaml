@@ -1,0 +1,27 @@
+# The apps on one computer: `scripts/k8s.sh up` applies local/stores, then migrate, then this.
+# A laptop has a few cores, so a gateway asks for a quarter of one. 60 % of that is about 35 streams, so
+# a small load is enough to watch it scale. It also goes down again after one quiet minute, not five.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tomato
+resources: [../base]
+patches:
+  - target: { kind: StatefulSet, name: gateway }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/resources/requests/cpu, value: 250m }
+      - { op: replace, path: /spec/template/spec/containers/0/resources/requests/memory, value: 192Mi }
+  - target: { kind: HorizontalPodAutoscaler, name: gateway }
+    patch: |-
+      - { op: replace, path: /spec/maxReplicas, value: 5 }
+      - { op: replace, path: /spec/behavior/scaleDown/stabilizationWindowSeconds, value: 60 }
+      - { op: replace, path: /spec/behavior/scaleDown/policies/0/periodSeconds, value: 30 }
+  - target: { kind: HorizontalPodAutoscaler, name: worker-.* }
+    patch: |-
+      - { op: replace, path: /spec/maxReplicas, value: 2 }
+  - target: { kind: Deployment, name: worker-.* }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/resources/requests/cpu, value: 100m }
+  - target: { kind: Deployment, name: edge }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 1 }
+      - { op: replace, path: /spec/template/spec/containers/0/resources/requests/cpu, value: 100m }

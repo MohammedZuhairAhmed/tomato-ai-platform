@@ -1,0 +1,172 @@
+# One copy of each, with small disks. The versions and settings are those of infra/docker-compose.yml.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg16
+          args: [postgres, -c, max_connections=200, -c, shared_buffers=256MB]
+          env:
+            - { name: POSTGRES_USER, value: tomato }
+            - { name: POSTGRES_PASSWORD, value: tomato }
+            - { name: POSTGRES_DB, value: tomato }
+            # A folder inside the disk, because some disks have a lost+found at the top.
+            - { name: PGDATA, value: /var/lib/postgresql/data/pg }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          readinessProbe: { exec: { command: [pg_isready, -U, tomato, -d, tomato] }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 6 }
+          resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
+---
+# Limits, breakers and jobs. It must never throw a key away, so it refuses writes when it is full.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: redis:7-bookworm
+          args: [redis-server, --maxmemory, 256mb, --maxmemory-policy, noeviction, --appendonly, 'yes', --appendfsync, everysec]
+          ports: [{ containerPort: 6379 }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+          readinessProbe: { exec: { command: [redis-cli, ping] }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 6 }
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 384Mi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis }
+spec: { selector: { app: redis }, ports: [{ port: 6379 }] }
+---
+# The exact cache. It may throw away what is used least, and it can be lost at any time.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis-cache }
+spec:
+  serviceName: redis-cache
+  replicas: 1
+  selector: { matchLabels: { app: redis-cache } }
+  template:
+    metadata: { labels: { app: redis-cache } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: redis-cache
+          image: redis:7-bookworm
+          args: [redis-server, --maxmemory, 128mb, --maxmemory-policy, volatile-lfu, --save, '', --appendonly, 'no']
+          ports: [{ containerPort: 6379 }]
+          readinessProbe: { exec: { command: [redis-cli, ping] }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 6 }
+          resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { memory: 192Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis-cache }
+spec: { selector: { app: redis-cache }, ports: [{ port: 6379 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: kafka }
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector: { matchLabels: { app: kafka } }
+  template:
+    metadata: { labels: { app: kafka } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      # The image runs as user 1000, which must own the disk.
+      securityContext: { fsGroup: 1000 }
+      containers:
+        - name: kafka
+          image: apache/kafka:4.1.2
+          env:
+            - { name: CLUSTER_ID, value: 4L6g3nShT-eMCtK--X86sw }
+            - { name: KAFKA_NODE_ID, value: '1' }
+            - { name: KAFKA_PROCESS_ROLES, value: 'broker,controller' }
+            - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: '1@localhost:9093' }
+            - { name: KAFKA_LISTENERS, value: 'INTERNAL://:9092,CONTROLLER://:9093' }
+            - { name: KAFKA_ADVERTISED_LISTENERS, value: 'INTERNAL://kafka:9092' }
+            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: 'INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT' }
+            - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: INTERNAL }
+            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: '1' }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: '1' }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: '1' }
+            - { name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR, value: '1' }
+            - { name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR, value: '1' }
+            - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: '0' }
+            - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: 'false' }
+            - { name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data/logs }
+            - { name: KAFKA_HEAP_OPTS, value: -Xms384m -Xmx512m }
+          ports: [{ containerPort: 9092 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/kafka/data }]
+          readinessProbe: { exec: { command: [sh, -c, '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1'] }, periodSeconds: 15, timeoutSeconds: 12, failureThreshold: 6 }
+          resources: { requests: { cpu: 50m, memory: 512Mi }, limits: { memory: 1Gi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kafka }
+spec: { selector: { app: kafka }, ports: [{ port: 9092 }] }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: clickhouse }
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector: { matchLabels: { app: clickhouse } }
+  template:
+    metadata: { labels: { app: clickhouse } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:26.8
+          env:
+            - { name: CLICKHOUSE_USER, value: tomato }
+            - { name: CLICKHOUSE_PASSWORD, value: tomato }
+          ports: [{ containerPort: 8123 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/clickhouse }, { name: small, mountPath: /etc/clickhouse-server/config.d/small.xml, subPath: small.xml }]
+          readinessProbe: { httpGet: { path: /ping, port: 8123 }, periodSeconds: 5, failureThreshold: 6 }
+          resources: { requests: { cpu: 50m, memory: 512Mi }, limits: { memory: 2Gi } }
+      volumes: [{ name: small, configMap: { name: clickhouse-small } }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: clickhouse }
+spec: { selector: { app: clickhouse }, ports: [{ port: 8123 }] }

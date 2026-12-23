@@ -1,0 +1,24 @@
+# A starting point for a real cluster, with managed Postgres, Redis, Kafka and ClickHouse. Not tried on one yet.
+# Order: production/config and the secret, then migrate (with your image names), then this.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tomato
+resources: [../base, ingress.yaml]
+# The registry that .github/workflows/images.yml pushes to (ECR_PREFIX), and the commit as the tag.
+images:
+  - { name: tomato/gateway, newName: CHANGE-ME/gateway, newTag: CHANGE-ME }
+  - { name: tomato/worker, newName: CHANGE-ME/worker, newTag: CHANGE-ME }
+  - { name: tomato/admin, newName: CHANGE-ME/admin, newTag: CHANGE-ME }
+  - { name: tomato/refund-agent, newName: CHANGE-ME/refund-agent, newTag: CHANGE-ME }
+  - { name: tomato/mcp-server, newName: CHANGE-ME/mcp-server, newTag: CHANGE-ME }
+  - { name: tomato/eval-runner, newName: CHANGE-ME/eval-runner, newTag: CHANGE-ME }
+patches:
+  - target: { kind: HorizontalPodAutoscaler, name: gateway }
+    patch: |-
+      - { op: replace, path: /spec/minReplicas, value: 3 }
+  - target: { kind: Deployment, name: edge }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 3 }
+  - target: { kind: Deployment, name: admin }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 2 }

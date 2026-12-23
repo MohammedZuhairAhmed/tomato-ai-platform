@@ -1,0 +1,13 @@
+# The apps, the same in every environment. Stores and addresses come from local/ or production/.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tomato
+labels:
+  - pairs: { app.kubernetes.io/part-of: tomato }
+    includeSelectors: false
+    includeTemplates: true
+resources: [edge.yaml, gateway.yaml, workers.yaml, apps.yaml]
+# A changed Caddyfile gets a new name, so the edge pods are replaced by themselves.
+configMapGenerator:
+  - name: edge-caddyfile
+    files: [Caddyfile]

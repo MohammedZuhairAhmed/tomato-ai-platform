@@ -1,0 +1,21 @@
+# Settings without secrets. Replace every CHANGE-ME. Passwords and keys belong in tomato-secrets: see
+# secret.example.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: tomato-config }
+data:
+  REDIS_URL: rediss://CHANGE-ME-limits:6379
+  REDIS_CACHE_URL: rediss://CHANGE-ME-cache:6379
+  KAFKA_BROKERS: CHANGE-ME-1:9096,CHANGE-ME-2:9096,CHANGE-ME-3:9096
+  KAFKA_REPLICATION_FACTOR: '3'
+  CLICKHOUSE_URL: https://CHANGE-ME:8443
+  GATEWAY_URL: http://edge:8080
+  ADMIN_URL: http://admin:3000
+  ADMIN_PUBLIC_URL: https://CHANGE-ME.example.com
+  USE_STANDIN: 'false'
+  # Turn this on only for the time of the jury: anyone can then make test teams.
+  EVAL_HOOKS_ENABLED: 'false'
+  MOCK_PROVIDER_ENABLED: 'false'
+  TRUST_PROXY: 'true'
+  LOG_LEVEL: info
+  NODE_ENV: production

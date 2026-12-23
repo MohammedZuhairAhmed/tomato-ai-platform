@@ -1,0 +1,18 @@
+# TLS and the public name. The edge behind it knows the paths, so this needs only one rule.
+# Written for ingress-nginx and cert-manager. The timeouts matter: an answer may stream for minutes.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tomato
+  annotations:
+    cert-manager.io/cluster-issuer: CHANGE-ME
+    nginx.ingress.kubernetes.io/proxy-buffering: 'off'
+    nginx.ingress.kubernetes.io/proxy-read-timeout: '600'
+    nginx.ingress.kubernetes.io/proxy-send-timeout: '600'
+    nginx.ingress.kubernetes.io/proxy-body-size: 4m
+spec:
+  ingressClassName: nginx
+  tls: [{ hosts: [CHANGE-ME.example.com], secretName: tomato-tls }]
+  rules:
+    - host: CHANGE-ME.example.com
+      http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: edge, port: { name: http } } } }] }

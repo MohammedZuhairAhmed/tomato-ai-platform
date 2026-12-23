@@ -1,0 +1,79 @@
+# The background work, in two groups, so that a flood of traces cannot slow down billing.
+# More copies are safe: Kafka gives each partition to one of them, and jobs that may run only once at a
+# time (outbox, maintenance) take a lock in Postgres. The topics have 12 partitions, so more than 12 copies
+# of a group would have nothing to do.
+#
+# They scale on CPU. Scaling on Kafka lag (KEDA) does not work as it is, because the workers keep their
+# position in Postgres, in one transaction with the money, and Kafka never hears about it.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker-budget }
+spec:
+  selector: { matchLabels: { app: worker-budget } }
+  template:
+    metadata:
+      labels: { app: worker-budget }
+      annotations: { prometheus.io/scrape: 'true', prometheus.io/port: '9201', prometheus.io/path: /metrics }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: worker
+          image: tomato/worker:local
+          ports: [{ name: health, containerPort: 9201 }]
+          envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          env: [{ name: WORKER_ROLES, value: 'budget,outbox,maintenance' }]
+          startupProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 2, failureThreshold: 30 }
+          readinessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 10, failureThreshold: 6 }
+          resources: { requests: { cpu: 250m, memory: 192Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker-traces }
+spec:
+  selector: { matchLabels: { app: worker-traces } }
+  template:
+    metadata:
+      labels: { app: worker-traces }
+      annotations: { prometheus.io/scrape: 'true', prometheus.io/port: '9201', prometheus.io/path: /metrics }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: worker
+          image: tomato/worker:local
+          ports: [{ name: health, containerPort: 9201 }]
+          envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          env: [{ name: WORKER_ROLES, value: traces }]
+          startupProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 2, failureThreshold: 30 }
+          readinessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 10, failureThreshold: 6 }
+          resources: { requests: { cpu: 250m, memory: 192Mi }, limits: { memory: 512Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: worker-budget }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: worker-budget }
+  minReplicas: 1
+  maxReplicas: 6
+  metrics: [{ type: Resource, resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } } }]
+  # Every change of the number moves partitions around, so this one is slow in both directions.
+  behavior: { scaleUp: { stabilizationWindowSeconds: 60 }, scaleDown: { stabilizationWindowSeconds: 600 } }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: worker-traces }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: worker-traces }
+  minReplicas: 1
+  maxReplicas: 6
+  metrics: [{ type: Resource, resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } } }]
+  behavior: { scaleUp: { stabilizationWindowSeconds: 60 }, scaleDown: { stabilizationWindowSeconds: 600 } }

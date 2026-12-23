@@ -1,0 +1,24 @@
+# Settings without secrets. Pods read tomato-secrets (your .env) first and this second, and the second wins,
+# so the addresses for programs on your computer in .env do no harm here.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: tomato-config }
+data:
+  # The password of the local Postgres, which nothing outside the cluster can reach.
+  DATABASE_URL: postgres://tomato:tomato@postgres:5432/tomato
+  REDIS_URL: redis://redis:6379
+  REDIS_CACHE_URL: redis://redis-cache:6379
+  KAFKA_BROKERS: kafka:9092
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: tomato
+  CLICKHOUSE_PASSWORD: tomato
+  # Through the edge, so that calls from inside are spread over all gateways too.
+  GATEWAY_URL: http://edge:8080
+  ADMIN_URL: http://admin:3000
+  ADMIN_PUBLIC_URL: http://localhost:8000
+  STANDIN_URL: http://provider-standin:9100
+  TRUST_PROXY: 'true'
+  LOG_LEVEL: info
+  NODE_ENV: development
+  # The load test spends more than a day's worth of play money.
+  DAILY_CAP_INR_EVAL: '100000'

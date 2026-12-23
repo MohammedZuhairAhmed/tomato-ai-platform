@@ -1,0 +1,47 @@
+# The front door. It knows the paths and spreads the requests over the gateways.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: edge }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: edge } }
+  strategy: { rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+  template:
+    metadata: { labels: { app: edge } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: edge } } }
+      containers:
+        - name: caddy
+          image: caddy:2
+          ports: [{ name: http, containerPort: 8000 }, { name: internal, containerPort: 8080 }]
+          volumeMounts:
+            - { name: caddyfile, mountPath: /etc/caddy, readOnly: true }
+            - { name: data, mountPath: /data }
+            - { name: data, mountPath: /config }
+          readinessProbe: { httpGet: { path: /edge-health, port: http }, periodSeconds: 3 }
+          livenessProbe: { httpGet: { path: /edge-health, port: http }, periodSeconds: 10, failureThreshold: 6 }
+          # Time for the others to notice that this pod is leaving. Then Caddy finishes the open requests.
+          lifecycle: { preStop: { exec: { command: [sleep, '10'] } } }
+          resources: { requests: { cpu: 200m, memory: 64Mi }, limits: { memory: 256Mi } }
+          # The caddy program carries this capability in its file and does not start without it.
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL], add: [NET_BIND_SERVICE] } }
+      volumes:
+        - { name: caddyfile, configMap: { name: edge-caddyfile } }
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: edge }
+spec:
+  selector: { app: edge }
+  ports: [{ name: http, port: 8000, targetPort: http }, { name: internal, port: 8080, targetPort: internal }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: edge }
+spec: { maxUnavailable: 1, selector: { matchLabels: { app: edge } } }

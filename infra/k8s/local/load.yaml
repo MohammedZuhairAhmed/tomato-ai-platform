@@ -1,0 +1,23 @@
+# The stress test, from inside the cluster, through the edge like a real caller. Started by `scripts/k8s.sh load`.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: load, namespace: tomato }
+spec:
+  backoffLimit: 0
+  template:
+    metadata: { labels: { app: load } }
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      containers:
+        - name: load
+          image: tomato/tools:local
+          command: [pnpm, -s, stress]
+          envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          env:
+            - { name: GATEWAYS, value: 'http://edge:8080' }
+            # Behind the edge there is no telling which gateway answers /metrics. `kubectl top pod` shows CPU.
+            - { name: GATEWAY_METRICS, value: 'false' }
+            - { name: LEVELS, value: '20,150,150,20' }
+            - { name: LEVEL_S, value: '60' }
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 1Gi } }

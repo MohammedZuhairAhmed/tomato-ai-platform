@@ -1,0 +1,9 @@
+# Everything the apps need, small, for one computer. In production these are managed services.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tomato
+labels: [{ pairs: { app.kubernetes.io/part-of: tomato-stores }, includeSelectors: false, includeTemplates: true }]
+resources: [namespace.yaml, config.yaml, stores.yaml, standin.yaml]
+configMapGenerator:
+  - name: clickhouse-small
+    files: [small.xml]

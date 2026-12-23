@@ -1,0 +1,86 @@
+# A StatefulSet and not a Deployment, because each gateway keeps usage events on disk while Kafka is away.
+# The disk belongs to the pod's name: when gateway-3 comes back, on any node, it finds and sends what
+# gateway-3 had not sent yet. The disks stay after scaling down (persistentVolumeClaimRetentionPolicy).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: gateway }
+spec:
+  serviceName: gateway-pods
+  # No `replicas` here: the autoscaler below owns the number.
+  # The pods do not depend on each other, so they start and stop together.
+  podManagementPolicy: Parallel
+  persistentVolumeClaimRetentionPolicy: { whenScaled: Retain, whenDeleted: Retain }
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata:
+      labels: { app: gateway }
+      annotations: { prometheus.io/scrape: 'true', prometheus.io/port: '8080', prometheus.io/path: /metrics }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      # 10 s for the edge to stop sending, 100 s for open streams to finish, 10 s to hand over the last events.
+      terminationGracePeriodSeconds: 120
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: gateway } } }
+        - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: gateway } } }
+      containers:
+        - name: gateway
+          image: tomato/gateway:local
+          ports: [{ name: http, containerPort: 8080 }]
+          envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          env:
+            - { name: INSTANCE_ID, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: PORT, value: '8080' }
+            - { name: SPOOL_DIR, value: /var/spool/tomato }
+            - { name: SHUTDOWN_DRAIN_MS, value: '100000' }
+            # Postgres connections per gateway. Times the most gateways, it must fit into max_connections.
+            - { name: PG_POOL_MAX, value: '10' }
+            - { name: NODE_OPTIONS, value: --max-old-space-size=512 }
+          volumeMounts: [{ name: spool, mountPath: /var/spool/tomato }]
+          startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 1, failureThreshold: 60 }
+          # Ready = configuration is loaded and the pod is not leaving. Only ready pods are in the edge's list.
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 2, timeoutSeconds: 2, failureThreshold: 2 }
+          # Deliberately slow to act: a busy gateway needs help from the autoscaler, not a restart.
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 }
+          lifecycle: { preStop: { exec: { command: [sleep, '10'] } } }
+          # One Node process uses one core. No CPU limit: throttling would show up as latency.
+          resources: { requests: { cpu: '1', memory: 384Mi }, limits: { memory: 768Mi } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+  volumeClaimTemplates:
+    - metadata: { name: spool }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+# Headless: its DNS name returns the address of every ready pod. The edge reads it.
+apiVersion: v1
+kind: Service
+metadata: { name: gateway-pods }
+spec: { clusterIP: None, selector: { app: gateway }, ports: [{ name: http, port: 8080, targetPort: http }] }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: gateway }
+spec: { maxUnavailable: 1, selector: { matchLabels: { app: gateway } } }
+---
+# Scaling. Measured with `pnpm stress` (docs/TEST_REPORT.md): one gateway carries 200 streams with 0.8 of a
+# core and adds under 50 ms at p95. At 60 % of a core it carries about 150, which leaves room for the
+# minute until new pods are ready.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: gateway }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: StatefulSet, name: gateway }
+  minReplicas: 2
+  maxReplicas: 12
+  metrics:
+    - { type: Resource, resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } } }
+  behavior:
+    # Up at once, and by as much as doubling every 30 seconds.
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies: [{ type: Percent, value: 100, periodSeconds: 30 }, { type: Pods, value: 2, periodSeconds: 30 }]
+    # Down slowly: after five quiet minutes, one pod a minute. Its open streams finish first.
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]

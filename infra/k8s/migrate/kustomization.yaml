@@ -1,0 +1,8 @@
+# Tables, topics and seed data. Run it and wait for it before the apps of a new version:
+#   kubectl -n tomato delete job migrate --ignore-not-found
+#   kubectl apply -k infra/k8s/migrate && kubectl -n tomato wait --for=condition=complete job/migrate --timeout=5m
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tomato
+labels: [{ pairs: { app.kubernetes.io/part-of: tomato }, includeSelectors: false, includeTemplates: true }]
+resources: [job.yaml]

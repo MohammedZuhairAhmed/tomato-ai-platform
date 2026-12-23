@@ -1,0 +1,53 @@
+# The same paths as infra/caddy/Caddyfile. Only the way to find the gateways is different: their number
+# changes, so Caddy asks the cluster's DNS for the pods that are ready, every two seconds.
+{
+	auto_https off
+	admin off
+}
+
+(gateways) {
+	reverse_proxy {
+		# A plain Service would spread connections, not requests, and long streams would pile up on a few pods.
+		dynamic a {
+			name gateway-pods.tomato.svc.cluster.local
+			port 8080
+			refresh 2s
+		}
+		# In turn, and not to the one with the fewest open requests: a pod that crashed stays in DNS for some
+		# seconds, has none open, and would get everything until it is gone from the list.
+		lb_policy round_robin
+		lb_try_duration 5s
+		lb_try_interval 50ms
+		transport http {
+			dial_timeout 1s
+		}
+		flush_interval -1
+	}
+}
+
+:8000 {
+	handle /edge-health {
+		respond 200
+	}
+	@gateway path /v1/* /api/eval/* /healthz
+	handle @gateway {
+		import gateways
+	}
+	handle /mcp {
+		reverse_proxy mcp-server:3002
+	}
+	redir /agent /agent/
+	handle_path /agent/* {
+		reverse_proxy refund-agent:3001 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy admin:3000
+	}
+}
+
+# For pods inside the cluster: the refund agent, the eval runner and the load test.
+:8080 {
+	import gateways
+}

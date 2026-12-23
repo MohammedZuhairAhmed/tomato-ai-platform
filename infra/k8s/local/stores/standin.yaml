@@ -1,0 +1,28 @@
+# Pretends to be OpenAI and Anthropic, at the pace of a real one. Used while USE_STANDIN=true in .env.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: provider-standin }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: provider-standin } }
+  template:
+    metadata: { labels: { app: provider-standin } }
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      containers:
+        - name: provider-standin
+          image: tomato/provider-standin:local
+          env:
+            - { name: PORT, value: '9100' }
+            - { name: HOST, value: 0.0.0.0 }
+            - { name: STANDIN_TTFB_MS, value: '200' }
+            - { name: STANDIN_CHUNK_MS, value: '20' }
+          ports: [{ containerPort: 9100 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 9100 }, periodSeconds: 3 }
+          resources: { requests: { cpu: 100m, memory: 96Mi }, limits: { memory: 384Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: provider-standin }
+spec: { selector: { app: provider-standin }, ports: [{ port: 9100 }] }
