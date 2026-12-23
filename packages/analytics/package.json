@@ -1,0 +1,9 @@
+{
+  "name": "@tomato/analytics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p ." },
+  "dependencies": { "@clickhouse/client": "^1.26.0", "@tomato/shared": "workspace:*" }
+}
