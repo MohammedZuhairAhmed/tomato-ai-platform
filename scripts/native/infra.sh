@@ -42,6 +42,8 @@ up_kafka() {
     gateway.usage.dlq:1 gateway.traces.dlq:1 config.prompts:1 config.teams:1 config.keys:1 config.pricing:1 config.budget-status:1 \
     > "$D/kafka.log" 2>&1 & echo $! > "$D/kafka.pid"
   wait_for test -s "$D/kafka.addr"
+  # A new stand-in starts empty. Positions from the last one would skip its first messages (see scripts/topics.ts).
+  psql -h 127.0.0.1 -p "$PG_PORT" -U tomato -d tomato -qc 'delete from consumer_offsets' 2>/dev/null || true
 }
 down_kafka() { kill -USR1 "$(cat "$D/kafka.pid")"; }
 up_clickhouse() { nohup "$PY" scripts/native/clickhouse-http.py "$D/clickhouse" "$CH_PORT" > "$D/clickhouse.log" 2>&1 & echo $! > "$D/clickhouse.pid"; wait_for curl -sf "http://127.0.0.1:$CH_PORT/ping"; }

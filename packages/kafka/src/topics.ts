@@ -56,10 +56,3 @@ export async function ensureTopics(): Promise<string[]> {
     admin.disconnect();
   }
 }
-
-// The file name is checked, not `import.meta.url`: inside an app bundle that would be the app itself.
-if (/[\\/]topics\.(ts|js)$/.test(process.argv[1] ?? '')) {
-  const created = await ensureTopics();
-  console.log(created.length ? `Created topics: ${created.join(', ')}` : 'All topics exist.');
-  process.exit(0);
-}

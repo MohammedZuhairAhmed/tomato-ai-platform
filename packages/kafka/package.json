@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc -p .", "topics": "tsx src/topics.ts" },
+  "scripts": { "typecheck": "tsc -p ." },
   "dependencies": { "@confluentinc/kafka-javascript": "^1.11.1", "@tomato/shared": "workspace:*" }
 }

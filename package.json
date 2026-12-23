@@ -19,8 +19,10 @@
     "test:failures": "vitest run --project failures",
     "db:migrate": "pnpm --filter @tomato/db migrate",
     "db:seed": "pnpm --filter @tomato/db seed",
-    "topics": "pnpm --filter @tomato/kafka topics",
+    "topics": "tsx scripts/topics.ts",
     "smoke": "bash scripts/smoke.sh",
+    "trace": "tsx scripts/trace.ts",
+    "stress": "tsx scripts/stress.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
     "check:kafka": "tsx scripts/check-kafka.ts"
