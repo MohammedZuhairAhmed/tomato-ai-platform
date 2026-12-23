@@ -1,0 +1,80 @@
+/** Takes eval runs from the BullMQ queue. One run at a time; inside a run, cases run in parallel. */
+import { schema } from '@tomato/db';
+import { createBlockingRedis } from '@tomato/redis';
+import { DelayedError, type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
+import { asc, inArray } from '@tomato/db';
+import { RunError } from './gateway-client.ts';
+import { executeRun, markFailed, type RunDeps } from './run.ts';
+
+export const QUEUE_NAME = 'evals';
+export interface EvalJob {
+  run_id: string;
+}
+
+const STOPPING = new Error('the eval runner is shutting down');
+
+export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Worker<EvalJob>; stop: () => Promise<void> } {
+  const stopping = new AbortController();
+  const connection = createBlockingRedis();
+
+  const process = async (job: Job<EvalJob>, token?: string): Promise<void> => {
+    const runId = job.data.run_id;
+    try {
+      const outcome = await executeRun(deps, runId, stopping.signal);
+      console.log(`eval run ${runId}: ${outcome}`);
+    } catch (e) {
+      if (e === STOPPING) {
+        // Back into the queue, so the next process continues where this one stopped.
+        await job.moveToDelayed(Date.now() + 1000, token);
+        throw new DelayedError();
+      }
+      const message = (e as Error).message;
+      console.error(`eval run ${runId} failed: ${message}`);
+      const final = e instanceof RunError || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      if (final) await markFailed(deps.db, runId, message);
+      if (e instanceof RunError) throw new UnrecoverableError(message);
+      throw e;
+    }
+  };
+
+  const worker = new Worker<EvalJob>(queueName, process, {
+    connection,
+    concurrency: 1,
+    // A crashed process leaves its job locked. After this time another process takes it over.
+    lockDuration: 60_000,
+    maxStalledCount: 5,
+  });
+  worker.on('error', (e) => console.error('queue error:', e.message));
+
+  return {
+    worker,
+    async stop() {
+      stopping.abort(STOPPING);
+      await worker.close();
+      connection.disconnect();
+    },
+  };
+}
+
+/**
+ * Runs that were waiting when Redis lost its data would wait forever. Adding them again is safe: the
+ * run id is the job id, and BullMQ ignores an id it already has.
+ */
+export async function requeueUnfinished(deps: Pick<RunDeps, 'db'>, queueName = QUEUE_NAME): Promise<number> {
+  const { evalRuns } = schema;
+  const runs = await deps.db.select({ id: evalRuns.id }).from(evalRuns).where(inArray(evalRuns.status, ['queued', 'running'])).orderBy(asc(evalRuns.createdAt));
+  const connection = createBlockingRedis();
+  const queue = new Queue<EvalJob>(queueName, { connection });
+  try {
+    for (const r of runs) {
+      // A job that BullMQ gave up on still occupies the id, so it is removed first.
+      const old = await queue.getJob(r.id);
+      if (old && (await old.isFailed())) await old.remove();
+      await queue.add('run', { run_id: r.id }, { jobId: r.id });
+    }
+  } finally {
+    await queue.close();
+    connection.disconnect();
+  }
+  return runs.length;
+}
