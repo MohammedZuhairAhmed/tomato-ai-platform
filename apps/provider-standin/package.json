@@ -1,0 +1,19 @@
+{
+  "name": "@tomato/provider-standin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist/index.js",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16"
+  }
+}
