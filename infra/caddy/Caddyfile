@@ -1,0 +1,43 @@
+# One public address for everything. Paths decide which service answers.
+#   /v1/*  /api/eval/*   gateway (two of them, the one with fewer open requests gets the next)
+#   /agent/              refund agent
+#   /mcp                 MCP server (needs its token)
+#   everything else      admin app, including /api/admin/*
+# Not reachable from outside: /metrics, health details, the provider stand-in and all stores.
+
+(gateways) {
+	reverse_proxy {$GATEWAYS:gateway-1:8080 gateway-2:8080} {
+		lb_policy least_conn
+		# A gateway that is stopping says so on /readyz and gets no new requests.
+		health_uri /readyz
+		health_interval 2s
+		health_timeout 2s
+		lb_try_duration 3s
+		# Streams: pass every piece on at once.
+		flush_interval -1
+	}
+}
+
+{$SITE_ADDRESS::8000} {
+	@gateway path /v1/* /api/eval/* /healthz
+	handle @gateway {
+		import gateways
+	}
+	handle /mcp {
+		reverse_proxy {$MCP:mcp-server:3002}
+	}
+	redir /agent /agent/
+	handle_path /agent/* {
+		reverse_proxy {$AGENT:refund-agent:3001} {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy {$ADMIN:admin:3000}
+	}
+}
+
+# Inside the Docker network only: the agent and the eval runner reach the gateways through here.
+:8080 {
+	import gateways
+}

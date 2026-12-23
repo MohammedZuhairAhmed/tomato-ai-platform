@@ -1,0 +1,214 @@
+# The whole platform on one machine:  docker compose -f infra/docker-compose.yml up -d --build --wait
+# Everything is reachable through Caddy on http://localhost:8000. The other ports are open on this
+# computer only, for tests and for looking around. Memory limits add up to about 7 GB.
+name: tomato
+
+x-logging: &logging { driver: json-file, options: { max-size: 10m, max-file: '3' } }
+
+x-app: &app
+  restart: unless-stopped
+  logging: *logging
+  env_file: [{ path: ../.env, required: true }]
+  depends_on: { migrate: { condition: service_completed_successfully } }
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://tomato:${POSTGRES_PASSWORD:-tomato}@postgres:5432/tomato
+  REDIS_URL: redis://redis:6379
+  REDIS_CACHE_URL: redis://redis-cache:6379
+  KAFKA_BROKERS: kafka:9092
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-tomato}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-tomato}
+  GATEWAY_URL: http://caddy:8080
+  ADMIN_URL: http://admin:3000
+  ADMIN_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
+  STANDIN_URL: http://provider-standin:9100
+
+x-gateway: &gateway
+  <<: *app
+  image: ${IMAGE_PREFIX:-tomato}/gateway:${IMAGE_TAG:-local}
+  mem_limit: 512m
+  # Longer than the 30 s in which open streams may finish.
+  stop_grace_period: 45s
+  healthcheck: &app-health
+    test: [CMD, node, -e, "fetch('http://127.0.0.1:'+process.env.HEALTH).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+
+services:
+  # ---------- stores ----------
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    logging: *logging
+    environment: { POSTGRES_USER: tomato, POSTGRES_PASSWORD: '${POSTGRES_PASSWORD:-tomato}', POSTGRES_DB: tomato }
+    command: [postgres, -c, max_connections=200, -c, shared_buffers=256MB]
+    volumes: ['postgres:/var/lib/postgresql/data']
+    ports: ['127.0.0.1:5432:5432']
+    mem_limit: 1g
+    healthcheck: { test: [CMD-SHELL, 'pg_isready -U tomato -d tomato'], interval: 3s, timeout: 3s, retries: 30 }
+
+  # Limits, breakers and jobs. It must never throw a key away, so it refuses writes when it is full.
+  redis:
+    image: redis:7-bookworm
+    restart: unless-stopped
+    logging: *logging
+    command: [redis-server, --maxmemory, 256mb, --maxmemory-policy, noeviction, --appendonly, 'yes', --appendfsync, everysec]
+    volumes: ['redis:/data']
+    ports: ['127.0.0.1:6379:6379']
+    mem_limit: 384m
+    healthcheck: &redis-health { test: [CMD, redis-cli, ping], interval: 3s, timeout: 3s, retries: 30 }
+
+  # The exact cache. It may throw away what is used least, and it can be lost at any time.
+  redis-cache:
+    image: redis:7-bookworm
+    restart: unless-stopped
+    logging: *logging
+    command: [redis-server, --maxmemory, 128mb, --maxmemory-policy, volatile-lfu, --save, '', --appendonly, 'no']
+    ports: ['127.0.0.1:6380:6379']
+    mem_limit: 192m
+    healthcheck: *redis-health
+
+  # One broker that is also its own controller. In production: three brokers and replication factor 3.
+  kafka:
+    image: apache/kafka:4.1.2
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # Two doors: containers use kafka:9092, programs on this computer use localhost:29092. A client is
+      # told to come back to the address of the door it used, so both have to be right.
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics are made on purpose, with the right settings, by packages/kafka/src/topics.ts.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx512m
+    volumes: ['kafka:/var/lib/kafka/data']
+    ports: ['127.0.0.1:29092:29092']
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD-SHELL, '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1']
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 15s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    restart: unless-stopped
+    logging: *logging
+    environment: { CLICKHOUSE_USER: '${CLICKHOUSE_USER:-tomato}', CLICKHOUSE_PASSWORD: '${CLICKHOUSE_PASSWORD:-tomato}' }
+    volumes: ['clickhouse:/var/lib/clickhouse', './clickhouse/small.xml:/etc/clickhouse-server/config.d/small.xml:ro']
+    ports: ['127.0.0.1:8123:8123']
+    mem_limit: 2g
+    ulimits: { nofile: { soft: 262144, hard: 262144 } }
+    healthcheck: { test: [CMD-SHELL, 'wget -q -O- http://127.0.0.1:8123/ping | grep -q Ok'], interval: 5s, timeout: 3s, retries: 30 }
+
+  # ---------- one-time job: tables, topics, seed data ----------
+  migrate:
+    build: { context: .., dockerfile: infra/Dockerfile, target: tools }
+    image: ${IMAGE_PREFIX:-tomato}/tools:${IMAGE_TAG:-local}
+    logging: *logging
+    env_file: [{ path: ../.env, required: true }]
+    environment: { <<: *app-env, NODE_ENV: '${SEED_NODE_ENV:-development}' }
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      redis-cache: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+
+  # ---------- apps ----------
+  gateway-1:
+    <<: *gateway
+    build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: gateway } }
+    environment: { <<: *app-env, PORT: 8080, INSTANCE_ID: gateway-1, TRUST_PROXY: 'true', SPOOL_DIR: /var/spool/tomato, HEALTH: 8080/readyz }
+    volumes: ['spool-1:/var/spool/tomato']
+    ports: ['127.0.0.1:8080:8080']
+  # The same image as gateway-1, which is built only once.
+  gateway-2:
+    <<: *gateway
+    pull_policy: never
+    environment: { <<: *app-env, PORT: 8080, INSTANCE_ID: gateway-2, TRUST_PROXY: 'true', SPOOL_DIR: /var/spool/tomato, HEALTH: 8080/readyz }
+    volumes: ['spool-2:/var/spool/tomato']
+    ports: ['127.0.0.1:8081:8080']
+
+  worker:
+    <<: *app
+    build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: worker } }
+    image: ${IMAGE_PREFIX:-tomato}/worker:${IMAGE_TAG:-local}
+    environment: { <<: *app-env, HEALTH: 9201/healthz }
+    mem_limit: 512m
+    stop_grace_period: 30s
+    healthcheck: *app-health
+
+  eval-runner:
+    <<: *app
+    build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: eval-runner } }
+    image: ${IMAGE_PREFIX:-tomato}/eval-runner:${IMAGE_TAG:-local}
+    environment: { <<: *app-env, HEALTH: 9202/healthz }
+    mem_limit: 384m
+    healthcheck: *app-health
+
+  refund-agent:
+    <<: *app
+    build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: refund-agent } }
+    image: ${IMAGE_PREFIX:-tomato}/refund-agent:${IMAGE_TAG:-local}
+    environment: { <<: *app-env, HEALTH: 3001/healthz }
+    ports: ['127.0.0.1:3001:3001']
+    mem_limit: 384m
+    healthcheck: *app-health
+
+  mcp-server:
+    <<: *app
+    build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: mcp-server } }
+    image: ${IMAGE_PREFIX:-tomato}/mcp-server:${IMAGE_TAG:-local}
+    environment: { <<: *app-env, HEALTH: 3002/healthz }
+    ports: ['127.0.0.1:3002:3002']
+    mem_limit: 256m
+    healthcheck: *app-health
+
+  admin:
+    <<: *app
+    build: { context: .., dockerfile: infra/Dockerfile, target: admin }
+    image: ${IMAGE_PREFIX:-tomato}/admin:${IMAGE_TAG:-local}
+    environment: { <<: *app-env, HEALTH: 3000/healthz }
+    ports: ['127.0.0.1:3000:3000']
+    mem_limit: 512m
+    healthcheck: *app-health
+
+  provider-standin:
+    <<: *app
+    build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: provider-standin } }
+    image: ${IMAGE_PREFIX:-tomato}/provider-standin:${IMAGE_TAG:-local}
+    environment: { PORT: 9100, HOST: 0.0.0.0, STANDIN_TTFB_MS: '${STANDIN_TTFB_MS:-200}', STANDIN_CHUNK_MS: '${STANDIN_CHUNK_MS:-20}', HEALTH: 9100/healthz }
+    depends_on: {}
+    ports: ['127.0.0.1:9100:9100']
+    mem_limit: 256m
+    healthcheck: *app-health
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    logging: *logging
+    environment: { SITE_ADDRESS: '${SITE_ADDRESS:-:8000}' }
+    volumes: ['./caddy/Caddyfile:/etc/caddy/Caddyfile:ro', 'caddy:/data']
+    ports: ['127.0.0.1:8000:8000', '${HTTP_PORT:-127.0.0.1:8880}:80', '${HTTPS_PORT:-127.0.0.1:8443}:443']
+    mem_limit: 128m
+    depends_on: { gateway-1: { condition: service_healthy }, gateway-2: { condition: service_healthy } }
+
+volumes: { postgres: {}, redis: {}, kafka: {}, clickhouse: {}, spool-1: {}, spool-2: {}, caddy: {} }
