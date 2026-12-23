@@ -1,0 +1,84 @@
+# Technical decisions made while building
+
+[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D24. This page records what changed while the code was written, and the facts about the providers that the code relies on.
+
+## 1. Where the first design changed
+
+| Decision | First idea | What the code does | Why |
+|---|---|---|---|
+| D6 Routing | One policy per team | Default policy plus optional named routes, picked by the `model` name | The brief asks for a policy per route |
+| D7 Rate limit | GCRA token bucket | Bucket **plus** a count per minute, in the same Redis key and call | The bucket refills while calls run. At rpm 5 and 3 s per call, a sixth request passed within the minute |
+| D8 Budgets | Ledger pushes allow or deny | The same, plus a shared spend counter that the rate limit call reads | The ledger is 1 to 2 s late, so the next request after the budget ran out still passed |
+| D9 Credits | Whole credits | Thousandths of a credit | A ₹0.0013 request rounded up to 2 credits costs 54% too much |
+| D14 Gateway start | Rebuild configuration from Kafka | Load from Postgres, then follow Kafka | A gateway could not start while Kafka was down |
+| D17 Cache | HNSW index | Exact scan over the rows that match all filters | Measured: with many teams in one table the index collected 40 rows of other teams, filtered them all out and found nothing |
+| D17 Cache | Temperature must be ≤ 0.3 | A request without a temperature is cacheable too | Most callers never send one. An explicit 0.7 is still never cached |
+| D18 Aadhaar | Only numbers with a valid checksum | Every 12-digit number | Nine of ten made-up numbers fail the checksum and would have reached the provider |
+| D24 Provider keys | One key per provider | A small ordered pool | A revoked key or an empty account should not take a provider away |
+
+## 2. Rules that are easy to miss
+
+- **Usage events have their own id.** The trace id can come from the caller (`traceparent`). Deduplicating on it would let a caller repeat it and pay once.
+- **Settling happens before the last byte.** The spend counter and the exact cache entry are written first, so the caller's very next request sees both.
+- **The embedding call waits for a reason.** It starts together with a cheap "is there anything to compare with?" query. If there is nothing, the request goes on at once.
+- **`x-tomato-cache` is only `hit` or `miss`.** A request that may not use the cache says `miss`. The trace says why.
+- **`x-tomato-fallback` is true only when the provider differs** from the policy's first choice, not when a second key or a second model of the same provider answered.
+- **`fastest` tries an unmeasured model 5% of the time.** Otherwise a provider that became faster would never be noticed.
+- **On a price tie, `cheapest` takes the model with the higher quality rank.** Today that is `claude-haiku-5-5` before `gpt-6-luna`.
+- **Caller errors never touch a breaker,** whether the provider reports them or our own translation finds them.
+- **An unknown message field is not passed on.** It could carry personal data past the redaction.
+- **Promotion looks at the newest eval result of every model.** A failure on one model cannot be hidden by a later run on another.
+- **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
+
+## 3. What the platform cannot catch
+
+- **Blocked topics** are matched by words. "Which leader is best for our country?" passes a block on "politics".
+- **Names and postal addresses** are not detected as personal data.
+- **A burst of simultaneous requests** can pass a nearly empty budget by what those requests cost. It is carried over as debt.
+- **The semantic cache** rests on a 0.95 similarity plus guards for numbers, signs, negations and short questions. Two long questions that differ only in a name could still be that close with a real embedding model. Tested only with the stand-in's embeddings, so check the threshold with real ones, and raise it per team where a wrong answer is expensive.
+- **The refund agent** has no login, so it cannot know whose order it is talking about.
+
+## 4. Provider facts used by the code
+
+Read on the providers' own pages on **23 December 2026**. The gateway has **not** been run against the real APIs yet. The stand-in enforces the rules below as they were read.
+
+Prices in USD per million tokens. The first rate card uses ₹90 per dollar (`FX_USD_INR`), which is a placeholder to set.
+
+| Model | Input | Cached input | Cache write | Output | Long prompts |
+|---|---|---|---|---|---|
+| `gpt-6-luna` | 0.10 | 0.01 | none | 0.50 | above 272K: 0.20 / 0.02 / 0.75 |
+| `gpt-6-sol` | 2.00 | 0.20 | none | 10.00 | |
+| `claude-haiku-5-5` | 0.10 | 0.01 | 0.125 | 0.50 | above 100K: 0.50 / 0.05 / 0.625 / 2.50 |
+| `claude-sonnet-5-6` | 2.00 | 0.10 | 2.50 | 10.00 | |
+| `text-embedding-3-small` | 0.02 | | | | |
+
+GPT-4o and GPT-4.1 models were not used because they shut down on 14 January 2027, before the link has to stay up until 31 January.
+
+| Provider | Rule | What the gateway does |
+|---|---|---|
+| OpenAI | GPT-6 takes tools and `temperature` only with `reasoning_effort: "none"` | Sends that |
+| OpenAI | `stop`, `n`, penalties and `logit_bias` are refused | Cuts at `stop` itself; answers 400 for `n` above 1; leaves the others out and notes them on the trace |
+| OpenAI | No credit is a 429 with the code `insufficient_quota` | Treats it as an empty account, not as a rate limit |
+| Anthropic | `temperature` and `top_p` are refused | Leaves them out and notes them on the trace |
+| Anthropic | Sonnet 5.6 refuses a forced tool call and always thinks | Sends `auto` with an instruction, low effort and 2,048 extra tokens |
+| Anthropic | JSON output takes only part of JSON Schema | Sends the part it takes, checks the full schema itself |
+| Anthropic | 529 means overloaded; no credit is a 400 or 402 | Retries the first; treats the second as an empty account |
+| Both | Rate limits count per organisation, not per key | Pauses all keys of that organisation together |
+
+Sources: the pricing and model pages on `developers.openai.com`; pricing, models, migration, errors, structured output, thinking and tool use pages on `platform.claude.com`.
+
+## 5. Tools
+
+| Choice | Reason |
+|---|---|
+| TypeScript, no compile step inside the workspace | Packages are read as source; each service is bundled once with esbuild |
+| Fastify, zod, Drizzle, ioredis, undici | Small, common, readable |
+| `@confluentinc/kafka-javascript` | Maintained by Confluent, on librdkafka, with ready-made ARM binaries |
+| RE2 (`re2js`) for team patterns and schema patterns | No pattern can hang the gateway |
+| Two Redis servers | The cache may evict, limits must not |
+| A provider stand-in as a real server | Tests go through real HTTP and SSE, and see exactly what would have left the building |
+| Biome without its formatter | Linting only; the line width follows the content |
+
+## 6. Not built
+
+Shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage · the AWS deployment itself.

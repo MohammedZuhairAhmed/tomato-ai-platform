@@ -4,6 +4,8 @@ An internal LLM platform for Tomato's product teams: one **OpenAI-compatible gat
 
 This document records **what** the system does, **how** it works and **why** each design choice was made. Section 3 is the decision log; the rest goes deeper.
 
+It describes the code in this repository. Where building it showed that a first idea did not hold, the text gives the final form, and [docs/DECISIONS.md](docs/DECISIONS.md) says what changed and why. Parts that are designed and not built are marked **(not built)**. What was tested, and what could not be, is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+
 ---
 
 ## Contents
@@ -43,7 +45,7 @@ Tomato has 40 product teams calling 5 LLM providers directly:
 | Pain | Platform answer |
 |---|---|
 | The bill is unpredictable | Per-team budgets in credits/₹, a central ledger, a semantic cache, cost per request on every trace |
-| One provider outage took support down for 3 hours | Routing with retries, fallback across providers, and per-provider circuit breakers |
+| One provider outage took support down for 3 hours | Routing with retries, fallback across providers, per-provider circuit breakers, and a small pool of keys per provider |
 | Nobody knows which prompt version is live | A versioned prompt registry with promote/rollback/revoke and no redeploys |
 | Customer phone numbers leak into logs | PII redaction before providers **and** before any log or trace |
 
@@ -79,7 +81,7 @@ Tomato has 40 product teams calling 5 LLM providers directly:
 | Added latency | p95 < 50 ms, p99 < 100 ms (provider time excluded) |
 | Availability | Keeps serving if one provider, Kafka, the trace pipeline, admin, Postgres or Redis is down (degraded, never hard down) |
 | Correctness | No cross-team cache hits; no unredacted PII to providers or storage; no double charges |
-| Config consistency | Changes live on every gateway in ~1 s; 60 s worst case |
+| Config consistency | Changes live on every gateway in ~1 s; 60 s worst case. A new API key works at once |
 | Scalability | Hot path scales horizontally; no team can starve another |
 | Durability | Usage and traces survive any single process crash |
 | Security | Keys stored only as hashes; tenant isolation on every lookup; no secrets in git |
@@ -87,7 +89,7 @@ Tomato has 40 product teams calling 5 LLM providers directly:
 
 ### 2.3 Out of scope (documented, not built)
 
-Multi-region active-active · bring-your-own-key · fine-tuning or model hosting · RAG (the only vectors are the semantic cache) · per-end-user limits inside a team (teams may pass `x-tomato-user` for trace attribution only) · invoicing.
+Multi-region active-active · bring-your-own-key (the provider key pool of §8.4 belongs to the platform) · fine-tuning or model hosting · RAG (the only vectors are the semantic cache) · per-end-user limits inside a team (teams may pass `x-tomato-user` for trace attribution only) · invoicing.
 
 ---
 
@@ -100,24 +102,25 @@ Multi-region active-active · bring-your-own-key · fine-tuning or model hosting
 | D3 | Agent runtime | Mastra, pointed at the gateway via an OpenAI-compatible `baseURL` | Hand-rolled loop | Proves any team can adopt the gateway with a standard client |
 | D4 | Admin | Next.js app that is also the control-plane API | Separate Fastify control plane + SPA | Low-traffic control plane; the gateway never calls it |
 | D5 | Tenancy | Team only | Team + user | The brief's tenant is the team; per-user limits add a dimension to auth, keys and budgets |
-| D6 | Routing | One policy per team (`cheapest`/`fastest`/`best_quality`) | Ordered rules; confidence cascades | Simple and explainable; rules are a stretch goal; cascades rest on weak confidence signals and can't escalate mid-stream |
-| D7 | Rate limiting | GCRA token bucket in Redis, `burst = rpm`, local fallback | Fixed window; sliding counter; sliding log | O(1) memory, exact `Retry-After`, honest worst case; the log is too memory-heavy, the counter has the same worst case with less clarity, fixed windows spike 2× in 2 s |
-| D8 | Budget enforcement | Optimistic allow/deny from memory, async ledger (toll-gate model) | Synchronous reserve/settle per request | Zero hot-path I/O, no hot keys, survives ledger outages; overshoot is bounded by rate limits and recovered as debt |
-| D9 | Billing unit | Credits internally (1 credit = ₹0.001), ₹ on every contract surface | ₹ only | One unit for tokens, embeddings and judge calls; markup/price changes ship as new rate cards |
+| D6 | Routing | One policy per team (`cheapest`/`fastest`/`best_quality`), plus optional named routes in the same JSON, picked by the `model` name | Ordered rules; confidence cascades | Simple and explainable; named routes give the brief's "per-route policy"; cascades rest on weak confidence signals and can't escalate mid-stream |
+| D7 | Rate limiting | GCRA token bucket in Redis, `burst = rpm`, plus a count per minute in the same key; local fallback | Fixed window; sliding counter; sliding log | O(1) memory, exact `Retry-After`. The bucket stops the double burst at a minute's edge, the count stops a slow caller from getting refills within the minute; the log is too memory-heavy, the counter has the same worst case with less clarity, fixed windows spike 2× in 2 s |
+| D8 | Budget enforcement | Optimistic allow/deny (toll-gate model), async ledger as the authority, and a shared spend counter read in the rate limiter's Lua call | Synchronous reserve/settle per request | No extra round trip, survives ledger and Redis outages; the next request sees the last one's cost; overshoot is limited to what is in flight and recovered as debt |
+| D9 | Billing unit | Credits internally (1 credit = ₹0.001, stored in thousandths), ₹ on every contract surface | ₹ only | One unit for tokens, embeddings and judge calls; markup/price changes ship as new rate cards |
 | D10 | Metering vs rating | Gateway meters raw usage; aggregator rates authoritatively | Gateway computes the charge | One pricing authority; deterministic repricing by replay |
 | D11 | Debt | Carried into the next period; admin top-up | Reset each period; capped carry-over | Overshoot never leaks; capped carry-over and write-off are stretch goals |
 | D12 | Event bus | Apache Kafka (KRaft), self-hosted for the demo, MSK in production | Redis Streams; Redpanda | Durable, partitioned, replayable; compacted topics double as the config bus; matches the production path |
-| D13 | Billing safety | Usage and traces on separate topics; usage never dropped (memory → disk spool → replay); daily provider reconciliation | One topic, drop when full | Dropping events would mean unbilled usage |
+| D13 | Billing safety | Usage and traces on separate topics; usage never dropped (memory → disk spool → replay); daily provider reconciliation (partly built, §10.7) | One topic, drop when full | Dropping events would mean unbilled usage |
 | D14 | Prompt registry | Immutable versions + one live pointer; CAS promote; transactional outbox → compacted Kafka topic → in-memory | DB read per request; mutable "latest"; pub/sub | Zero I/O per request, atomic promotion, instant rollback, no lost or missed updates |
 | D15 | Prompt pinning | Client-side (`prompt@N` from the `x-tomato-prompt-version` header) | Gateway-side session pins | Keeps the gateway stateless |
 | D16 | Revocation | Separate audited action; **block** by default; **redirect** opt-in with a migration note | Redirect by default; auto-revoke on promote | Revocation means "this version is wrong"; safe by default; no hidden rewriting of conversations |
-| D17 | Cache | Exact layer (Redis) + semantic layer (pgvector); team-isolated; absolute TTL 1 h (0–7 d per team); versioned keys + `cache_epoch`; plain LFU at a per-team cap | Sliding TTL; decayed LFU; delete-based purge | Correctness via keys, freshness via TTL; decay is unnecessary when TTL bounds lifetime |
-| D18 | PII | Layered: global defaults always on (disabling is admin-only) + per-team RE2 custom detectors + allow-list; rehydration on by default | Global only | Teams need their own IDs protected and false positives exempted; RE2 prevents ReDoS on the hot path |
+| D17 | Cache | Exact layer (Redis) + semantic layer (pgvector); team-isolated; absolute TTL 1 h (0–7 d per team); versioned keys + `cache_epoch`; plain LFU at a per-team cap; exact vector scan over the matching rows | Sliding TTL; decayed LFU; delete-based purge | Correctness via keys, freshness via TTL; decay is unnecessary when TTL bounds lifetime |
+| D18 | PII | Layered: global defaults always on (disabling is admin-only; every 12-digit number counts as Aadhaar) + per-team RE2 custom detectors + allow-list; rehydration on by default | Global only | Teams need their own IDs protected and false positives exempted; RE2 prevents ReDoS on the hot path |
 | D19 | Traces | OpenTelemetry span trees in ClickHouse; agents propagate `traceparent`; redacted payloads on by default | Flat trace rows in Postgres | Agent debugging needs tool inputs/outputs; ClickHouse fits the event volume |
 | D20 | Retention | 14 days hot in ClickHouse; at scale, cold storage (S3) for months per compliance policy | Keep everything hot | Hot storage cost vs audit and compliance needs |
 | D21 | Eval gate | Optional per prompt; required for prompts marked `critical`; admin override with reason | Required everywhere; never | Safety where it matters without slowing trivial changes |
 | D22 | Admin auth | Login with roles (viewer / editor / admin) | Single shared token | Audit trails need identities; risky actions need the admin role |
 | D23 | Hosting | AWS EC2 + Docker Compose for the demo; ECS/MSK/RDS/ElastiCache as the documented production topology | PaaS; managed services in the demo | Real deployment practices within free credits; managed services would cost several times the budget |
+| D24 | Provider keys | A small pool per provider, in configured order; a failing key is switched off or paused and the next one takes over (§8.4) | One key per provider; spreading load over keys | Survives a revoked key or an empty account without a fallback to another provider. It does not raise rate limits: providers count those per organisation |
 
 ---
 
@@ -133,10 +136,10 @@ flowchart TB
     A1[Auth] --> A2[Prompt resolve] --> A3[Guardrails in] --> A4[Admit]
     A4 --> A5[Cache] --> A6[Route] --> A7[Execute] --> A8[Guardrails out] --> A9[Finalize]
   end
-  A4 <-->|GCRA, 1 Lua call| R[(Redis)]
-  A5 <-->|exact layer| R
+  A4 <-->|rate limit + spend, 1 Lua call| R[(Redis)]
+  A5 <-->|exact layer| RC[(Redis for the cache)]
   A5 <-->|semantic layer| PG[(Postgres + pgvector)]
-  A7 --> P[OpenAI / Anthropic]
+  A7 --> P[OpenAI / Anthropic, a few keys each]
   A9 -. async, never awaited .-> K[(Kafka)]
 ```
 
@@ -169,12 +172,15 @@ Two loops run through Kafka:
 
 | Service | Role | Scales by |
 |---|---|---|
-| `apps/gateway` | Data plane: `/v1/chat/completions`, `/api/eval/*`, `/healthz`, `/readyz`, `/metrics` | Replicas |
+| `apps/gateway` | Data plane: `/v1/chat/completions`, `/v1/models`, `/v1/traces`, `/api/eval/*`, `/healthz`, `/readyz`, `/metrics` | Replicas |
 | `apps/admin` | Next.js admin UI, dashboard and control-plane API (`/api/admin/*`) | 1–2 replicas |
 | `apps/worker` | One image, roles via `WORKER_ROLES`: `budget` (aggregator), `traces` (sink), `outbox` (relay) | Consumers per group, up to partition count |
 | `apps/eval-runner` | BullMQ worker running eval jobs through the gateway | Workers × concurrency |
 | `apps/refund-agent` | Mastra agent + chat page (reference app) | n/a |
 | `apps/mcp-server` | Read-only MCP tools over the platform (bonus) | n/a |
+| `apps/provider-standin` | Speaks both providers' wire formats with invented answers, for tests and keyless demos | n/a |
+| `packages/analytics` | ClickHouse tables, writes and dashboard queries | |
+| `packages/kafka` | Producer, group and broadcast consumers, topic definitions | |
 | `packages/shared` | Zod schemas, OpenAI types, errors, PII detectors, rating function, event schemas | |
 | `packages/db` | Drizzle schema, migrations, seed | |
 | `packages/redis` | Client, Lua scripts, key builders | |
@@ -184,10 +190,10 @@ Two loops run through Kafka:
 | Store | Holds | Why this store |
 |---|---|---|
 | Postgres 16 + pgvector | Config (teams, keys, prompts, rate cards), outbox, ledger + consumer offsets, eval data, cache vectors, admin users, audit | Transactions for config and ledger; pgvector keeps the cache in one database |
-| Redis 7 | GCRA rate-limit state, exact cache, breaker state, latency samples, BullMQ | Sub-ms atomic operations |
+| Redis 7, two servers | One for rate limits, spend counters, breakers, key states, latency samples and BullMQ (never evicts); one for the exact cache (evicts) | Sub-ms atomic operations. Separate, because a full cache must not push out a rate limit |
 | Kafka | Usage events, trace events, config topics, retry/DLQ | Durable, partitioned, replayable fan-out |
 | ClickHouse | Spans, payloads (redacted), rollups for the dashboard | Columnar analytics at event volume |
-| S3 (production) | Cold trace archive, large payloads | Cheap long-term retention |
+| S3 (production, not built) | Cold trace archive, large payloads | Cheap long-term retention |
 
 ---
 
@@ -199,23 +205,24 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 |---|---|---|---|
 | 1 | **Start:** ULID trace id, deadline `AbortSignal`, zod validation with passthrough for unknown OpenAI fields | none | 400 |
 | 2 | **Auth:** sha256 of the bearer key → in-memory key map (from `config.keys`) | none (warm) | 401 `invalid_api_key` |
-| 3 | **Prompt resolve:** `prompt_id` / `prompt_id@N` + `variables` → rendered system message | none (warm) | 400 / 404 / 409 `prompt_version_revoked` |
+| 3 | **Prompt resolve** (and compiling the output schema, so a broken one costs nothing): `prompt_id` / `prompt_id@N` + `variables` → rendered system message | none (warm) | 400 / 404 / 409 `prompt_version_revoked` |
 | 4 | **Guardrails in:** PII redaction → typed placeholders; blocked-topic check | CPU | 400 `blocked_topic` |
-| 5 | **Admit:** GCRA rate limit (one Redis Lua call); budget flag check (memory) | 1 Redis RTT | 429 `rate_limit_exceeded` / 429 `budget_exceeded` |
-| 6 | **Cache** (if cacheable): exact Redis lookup, then embedding + pgvector top-1 | 1 Redis + (1 HTTP + 1 PG) on exact miss | Cache hit → step 9 |
+| 5 | **Admit:** GCRA rate limit (one Redis Lua call); budget check, against the pushed balance in memory and the shared spend counter in the same call | 1 Redis RTT | 429 `rate_limit_exceeded` / 429 `budget_exceeded` |
+| 6 | **Cache** (if cacheable): exact Redis lookup, then embedding + pgvector top-1. When nothing comparable is stored, the request does not wait for the embedding | 1 Redis + 1 PG (+ 1 HTTP + 1 PG when there is something to compare) | Cache hit → step 9 |
 | 7 | **Route:** team policy → ordered `(provider, model)` list, minus open breakers | none | |
-| 8 | **Execute:** per-provider bulkhead → attempt → retries with jittered backoff → fallback. Streams can only fall back before the first byte | provider | 502/503/504 after all candidates fail |
+| 8 | **Execute:** per-provider bulkhead → attempt → retries with jittered backoff → fallback. Streams can only fall back before the first byte. Another key of the same provider is tried before a fallback | provider | 502/503/504 after all candidates fail |
 | 9 | **Guardrails out:** JSON-schema validation + one repair (non-stream); PII rehydration (stream-safe) | CPU (+1 provider call on repair) | 502 `invalid_model_output` |
-| 10 | **Finalize** (never awaited): emit usage + trace events, breaker outcome, latency sample, cache write | async | n/a |
+| 10 | **Settle:** shared spend counter and exact cache entry, written before the last byte so the caller's next request sees them | 1 Redis RTT | n/a |
+| 11 | **Finalize** (never awaited): usage + trace events, metrics, the vector row of the cache | async | n/a |
 
-**Off the hot path by design:** ledger updates, trace storage, cache writes, embeddings of responses, rollups, evals.
+**Off the hot path by design:** ledger updates, trace storage, vector writes, rollups, config propagation, evals.
 
 **Backpressure and lifecycle:**
 
-- **In-flight cap per instance** → 503 `overloaded` + `Retry-After: 1` so the load balancer tries another replica.
+- **In-flight caps:** 1,000 per instance and 100 per team → 503 `overloaded` + `Retry-After: 1`.
 - **Per-provider bulkheads:** a slow provider can only exhaust its own concurrency slots.
-- **Retry budget:** retries capped at ~20% of calls per provider per instance (no retry storms).
-- **Deadlines:** one `AbortSignal` carries the overall deadline into every attempt; a client disconnect aborts the upstream call.
+- **Retry budget:** retries capped at 20% of calls per provider per instance, but at least 3 per 10 s so that they also work at low traffic.
+- **Deadlines:** 45 s until the first byte (or the whole answer without streaming). A started stream may run as long as it keeps moving: 20 s without a new piece ends it. A client disconnect aborts the upstream call.
 - **Stream backpressure:** wait for `drain` before pulling the next upstream chunk.
 - **Graceful shutdown:** fail `/readyz`, stop accepting, drain in-flight requests (≤ 30 s), flush the event producer, exit.
 
@@ -230,7 +237,7 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 - `Authorization: Bearer <team_api_key>`
 - `stream: true` → SSE `data: {chunk}` events, final usage chunk when requested, then `data: [DONE]`
 - `tools` / `tool_choice`, with tool-call deltas when streaming
-- `model: "auto"` or any unknown model → routed by team policy; a known model goes first, then the policy order for fallback
+- `model: "auto"` or any unknown model → routed by team policy; a known model goes first, then the policy order for fallback; `cheapest`, `fastest`, `best_quality` or a route name of the team picks that policy
 - Extensions (all optional): `prompt_id`, `variables`, `response_format: {type: "json_schema", ...}`
 
 **Response headers:**
@@ -239,28 +246,31 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 |---|---|
 | `x-tomato-provider` | Provider that served the response |
 | `x-tomato-route` | Policy used, e.g. `search/fastest` |
-| `x-tomato-cache` | `hit` / `miss` |
+| `x-tomato-cache` | `hit` / `miss` (also `miss` when the cache was not used) |
 | `x-tomato-fallback` | `true` if a provider other than the first candidate served it |
 | `x-tomato-trace-id` | Trace id for the dashboard |
 | `x-tomato-prompt-version` | Prompt version used (clients pin to it) |
 | `x-tomato-prompt-redirected` | `true` when a revoked version was redirected |
-| `x-tomato-credits` | Provisional cost of the request |
+| `x-tomato-credits` | Provisional cost of the request. On streams, where headers go out first, it is on the trace instead |
 
 **Errors** use the OpenAI shape `{ "error": { "message", "type", "code" } }`:
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid_request` / `blocked_topic` / `missing_prompt_variables` / `unsupported_parameter` / `unknown_chaos_provider` | Bad input or policy |
+| 400 | `invalid_request` / `blocked_topic` / `missing_prompt_variables` / `unsupported_parameter` / `unknown_chaos_provider` / `system_message_not_allowed` | Bad input or policy |
+| 404 | `prompt_not_found` | Unknown prompt or version |
+| 413 | `request_too_large` | Body above 4 MB |
 | 401 | `invalid_api_key` | Missing, unknown or revoked key |
 | 409 | `prompt_version_revoked` | Pinned version revoked in `block` mode (body includes `live_version`) |
 | 429 | `rate_limit_exceeded` | GCRA limit hit; `Retry-After` = exact wait |
 | 429 | `budget_exceeded` | Team on deny; message states the budget in ₹ and when it resets |
 | 502 | `invalid_model_output` / `upstream_error` | Schema repair failed / provider error after all attempts |
-| 503 | `overloaded` / `all_providers_unavailable` | Instance saturated / every candidate failed |
+| 503 | `overloaded` / `all_providers_unavailable` | Instance or team saturated / every candidate failed |
+| 504 | `upstream_timeout` | Every candidate was too slow |
 
 ### 6.2 Test hooks (enabled when `EVAL_HOOKS_ENABLED=true`, which it is on the live deployment)
 
-- `POST /api/eval/team` `{ rpm?, budget_inr?, blocked_topics? }` → `{ "api_key": "..." }`. Creates a team with one key; `budget_inr` becomes a monthly budget (converted to credits); `budget_inr: 0` starts on deny.
+- `POST /api/eval/team` `{ rpm?, budget_inr?, blocked_topics? }` → `{ "api_key": "tmt_..." }`. Creates a team with one key; `budget_inr` becomes a monthly budget (converted to credits); `budget_inr: 0` starts on deny. An empty body works. Because anyone can call this, it is limited: 60 teams per minute and address, 5,000 a day, rpm ≤ 2,000, budget ≤ ₹1,000, 4,096 output tokens per answer, and a team ends after 7 days.
 - `GET /api/eval/providers` → `{ "providers": ["openai", "anthropic"] }`, exactly the names the chaos header accepts.
 
 ### 6.3 Chaos header
@@ -269,12 +279,13 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 
 - The named provider's attempt throws a synthetic 503 **before any network call** (no tokens, no charge).
 - It is non-retryable for that provider, so the gateway moves straight to the next candidate.
-- It is recorded on the attempt span (`chaos: true`) and sets `x-tomato-fallback: true`, but **is not reported to the circuit breaker**, so tests can't degrade real traffic.
+- It is recorded on the attempt span (`chaos: true`) and sets `x-tomato-fallback: true` when that provider was the first choice. It counts on a breaker that only this team's chaos requests see, so the breaker can be shown opening and tests can't degrade real traffic.
+- It bypasses the cache, and also applies to the schema repair call.
 - Unknown name → 400; if no candidate remains → 503.
 
 ### 6.4 Control plane (admin)
 
-`/api/admin/*` (session-authenticated, role-checked): teams (CRUD, routing policy, limits, PII rules, cache settings, purge cache), keys (create, shown once; revoke), budgets (limits, top-up), prompts (create, add version, promote, rollback, revoke, un-revoke), evals (datasets, runs, results), dashboard queries, audit log.
+`/api/admin/*` (session-authenticated, role-checked): teams (CRUD, routing policy, limits, PII rules, cache settings, purge cache), keys (create, shown once; revoke), budgets (limits, top-up), provider keys (state, switch back on), provider faults (for demos, end by themselves), prompts (create, add version, promote, rollback, revoke, un-revoke), evals (datasets, runs, results), dashboard queries, audit log.
 
 ---
 
@@ -288,9 +299,11 @@ interface ProviderAdapter {
 }
 ```
 
-The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close to passthrough (adds `stream_options.include_usage`); the Anthropic adapter translates both ways. Each provider uses a shared keep-alive HTTP agent (no TLS handshake per request).
+The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close to passthrough (adds `stream_options.include_usage`, and sends `reasoning_effort: "none"` because current models only accept tools and temperature that way); the Anthropic adapter translates both ways. Each provider uses a shared keep-alive HTTP agent (no TLS handshake per request).
 
-**Request mapping (OpenAI → Anthropic):** system messages → top-level `system` (joined) · `assistant.tool_calls` → `tool_use` blocks (`arguments` parsed; invalid JSON → 400) · `role: tool` → `user` message with `tool_result` blocks (consecutive results merged) · adjacent same-role messages merged (Anthropic requires alternation) · `parameters` → `input_schema` · `tool_choice` `auto`/`required`/named/`none` → `auto`/`any`/`tool`/`none` · `max_tokens` defaulted (required) · temperature clamped to 0–1 · `stop` → `stop_sequences` · `n > 1`, `logprobs` → 400 `unsupported_parameter`.
+**Request mapping (OpenAI → Anthropic):** system messages → top-level `system` (joined) · `assistant.tool_calls` → `tool_use` blocks (`arguments` parsed; invalid JSON → 400) · `role: tool` → `user` message with `tool_result` blocks (consecutive results merged) · adjacent same-role messages merged (Anthropic requires alternation) · `parameters` → `input_schema` · `tool_choice` `auto`/`required`/named/`none` → `auto`/`any`/`tool`/`none` · `max_tokens` defaulted (required) · `response_format` → `output_config.format`, with keywords Claude refuses taken out and checked by us instead · `stop` → `stop_sequences` · `n > 1`, `logprobs` → 400 `unsupported_parameter`.
+
+**Settings a model does not accept** (temperature on current Claude models, `stop` and penalties on GPT-6) are left out rather than refused, because the caller did not choose the model. `stop` is applied by the gateway itself; the others are listed on the trace as `tomato.dropped_params`.
 
 **Response mapping:** text → `content` · `tool_use` → `tool_calls` (input re-serialised) · `stop_reason` `end_turn`/`max_tokens`/`tool_use` → `stop`/`length`/`tool_calls` · usage → `prompt_tokens`/`completion_tokens` (+ cached).
 
@@ -298,7 +311,7 @@ The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close 
 
 **Verification:** golden fixtures (recorded provider streams → expected OpenAI chunks) and contract tests that drive the gateway with the official `openai` SDK.
 
-**Mock adapter:** configurable latency, TTFB, failure rate and token rate; captures outbound payloads (PII tests, load tests). Registered only when `MOCK_PROVIDER_ENABLED=true`, never listed by `/api/eval/providers`.
+**Provider stand-in** (`apps/provider-standin`, on with `USE_STANDIN=true`): a separate server that speaks both wire formats, rejects what the real APIs reject, fails on command and keeps the requests it received, which is the proof for redaction. It was written from the providers' documentation, not from the adapters, so that it finds their mistakes. A small `mock` adapter inside the gateway remains for load tests; it is never listed by `/api/eval/providers`.
 
 ---
 
@@ -306,21 +319,22 @@ The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close 
 
 ### 8.1 Policy
 
-Each team has one policy, stored as JSON (`{"default": "fastest"}`) so ordered rules can be added later without a migration:
+Each team has a default policy and may add named routes, stored as JSON (`{"default": "cheapest", "routes": {"chat": "fastest"}}`). A caller picks a route with the `model` name:
 
 | Policy | Ordering |
 |---|---|
 | `cheapest` | Blended price from the rate card |
-| `fastest` | Rolling p50 TTFB per provider/model (Redis samples; table default until samples exist) |
+| `fastest` | Rolling p50 TTFB per provider/model (Redis samples of the last 10 minutes, streams and full answers apart; table default until samples exist; 5% of requests try a model nobody measured lately) |
 | `best_quality` | `quality_rank` from the model table |
 
-The output is an ordered list of `(provider, model)`, one per provider. Teams may restrict allowed providers (data residency).
+The output is an ordered list of `(provider, model)`: the best model of each provider first, then the others, so that one provider alone still has a second model to offer. Teams may restrict allowed providers (data residency).
 
 ### 8.2 Retries and fallback
 
-- Retryable: 429, 5xx, timeouts, network errors. Non-retryable 4xx from a provider is returned to the caller.
+- Retryable: 429, 5xx, timeouts, network errors. Another 4xx means the request itself is bad: the next provider may still accept it, otherwise it is returned to the caller. It never counts against the provider.
+- A provider's rejection of **our key** (401, no credit) is never the caller's error: another key or provider takes over (§8.4).
 - Up to 2 retries per provider: exponential backoff (base 200 ms, ×2, cap 2 s) with full jitter, within the retry budget.
-- Timeouts: 20 s per non-stream attempt, 8 s to first byte for streams, 45 s overall deadline.
+- Timeouts: 20 s per non-stream attempt, 8 s to first byte for streams, 45 s in total before the first byte.
 - Then fall back to the next candidate.
 - **Streaming caveat:** response headers are held until the first upstream chunk. Before that, failures fall back silently; after the first byte reaches the client, a failure ends the stream with an error chunk (no fallback). This is an inherent trade-off of streaming.
 
@@ -333,7 +347,22 @@ State in Redis (`cb:{provider}`), read through a 1 s in-memory snapshot:
 - **half-open → closed** on probe success; **→ open** on probe failure.
 - If every candidate is open, try the one that opened longest ago rather than failing outright.
 - Breaker thresholds and retry settings are **platform-wide per provider**: breaker state is a fact about the provider, not the team.
-- Chaos failures are never recorded.
+- Chaos failures, caller errors and callers who hang up are never recorded.
+- When Redis is down, every gateway runs the same rules on its own numbers.
+
+### 8.4 Provider key pool
+
+Each provider has one or more platform keys, in order: `OPENAI_API_KEYS="key-1|org-a,key-2|org-b"`. The first usable key is always taken; the others are spares.
+
+| The provider says | What happens |
+|---|---|
+| 401, or 403 about the key | The key is switched **off** until an admin switches it back on. If it is the only usable one it is paused for 60 s instead, because nobody may be there to press the button |
+| No credit, spend cap reached | All keys of that organisation pause for 5 minutes |
+| 429 | All keys of that organisation pause for the `Retry-After` time (at most 60 s) |
+
+The next usable key takes over within the same request, without a new attempt on another provider. The state lives in Redis, so all gateways agree within about a second, and it raises an alert on the dashboard. Only when no key is left does the provider count as failing, which feeds the breaker and starts the fallback. Keys never appear in logs, traces or Redis: they go by a label like `openai-1-3f9a`.
+
+**What this does not do:** providers count rate limits per organisation. Two keys of one organisation share the same limit, so a pool adds safety, not throughput. More throughput needs a second organisation or a higher tier.
 
 ---
 
@@ -342,18 +371,22 @@ State in Redis (`cb:{provider}`), read through a 1 s in-memory snapshot:
 **Algorithm: GCRA (Generic Cell Rate Algorithm),** a token bucket stored as one timestamp per key.
 
 ```
-T   = 60000 / rpm            # ms between requests at the steady rate
-tau = (burst - 1) × T        # allowed burst
-now = redis TIME             # one clock for all replicas
-tat = max(stored_tat, now)
-if tat - now > tau: reject, Retry-After = tat - now - tau
-else:               stored_tat = tat + cost × T
+T    = 60000 / rpm            # ms between requests at the steady rate
+tau  = (burst - 1) × T        # allowed burst
+now  = redis TIME             # one clock for all replicas
+tat  = max(stored_tat, now)
+start, count = stored minute  # begins with the first request, starts again after 60 s
+wait = tat - now - tau
+if count >= burst: wait = max(wait, start + 60000 - now)
+if wait > 0: reject, Retry-After = wait
+else:        store tat + T, start, count + 1
 ```
 
-- **`burst = rpm` by default**, so "rpm 5: five pass, the sixth gets 429" holds exactly.
+- **`burst = rpm`**, so "rpm 5: five pass, the sixth gets 429" holds exactly.
+- **Why the extra count:** the bucket alone refills while calls are running. At rpm 5 and 3 s per call, a sixth call within the same minute would pass, which is not what "5 per minute" says. **Why not only the count:** that is a fixed window, which lets twice the limit through at the edge of two minutes. The bucket stops that.
 - Configurable **per team** (default) and **per key** (override); the eval hook's `rpm` sets the team default.
-- Optional **tokens-per-minute per team** with the same code (cost = estimated tokens).
-- **Worst case:** steady rate is exactly rpm; after an idle period a single minute can admit up to burst + rpm; over longer windows the excess stays one burst.
+- Optional **tokens-per-minute per team** with the bucket alone (cost = estimated tokens).
+- **Worst case:** never more than rpm requests in a minute that starts with a request, and after a full burst the next minute's burst is spread out by the bucket.
 - **Why not the alternatives:** fixed windows allow 2× within two seconds at the boundary; a sliding-window counter has the same ~2× adversarial worst case with an approximation on top; a sliding-window log is exact but stores every request (memory grows with the limit).
 - **Redis unavailable:** fall back to a local per-instance limiter (rpm ÷ instance count). Approximate, but bounded.
 
@@ -363,7 +396,7 @@ else:               stored_tat = tat + cost × T
 
 ### 10.1 Unit: credits
 
-- **1 credit = ₹0.001** (`CREDIT_INR_RATE`). Integer maths everywhere; precise enough for cheap models.
+- **1 credit = ₹0.001.** The ledger counts in **thousandths of a credit** with integer maths: a request for ₹0.0013 would otherwise round up to 2 credits, 54% too much.
 - Credits price everything the platform does (LLM tokens, embeddings, judge calls) in one unit; provider price, FX or markup changes ship as a new rate card.
 - **₹ on every contract surface:** `budget_inr` in; traces carry `cost_inr` and `cost_credits`; 429 messages, eval results and the dashboard show ₹ first.
 
@@ -372,8 +405,8 @@ else:               stored_tat = tat + cost × T
 There is no single token→credit ratio (output costs more than input; models differ by 10–50×; cached input is discounted). Per model, per pricing version:
 
 ```
-credits = ceil((input × r_in + output × r_out + cached × r_cached) / 1,000,000)
-r = provider USD per 1M tokens × FX (frozen in the version) × 1000 × (1 + markup)
+millicredits = ceil((input × r_in + output × r_out + cached × r_cached + cache_write × r_write) / 1,000,000)
+r = provider USD per 1M tokens × FX (frozen in the version) × 1,000,000 × (1 + markup)
 ```
 
 Pricing versions carry `effective_from`; the event timestamp selects the version, so repricing is a deterministic replay. Markup defaults to 0.
@@ -395,19 +428,25 @@ The gateway also computes a **provisional** cost with the same pure function fro
 Modelled on electronic toll gates: the gate checks a locally held list and opens; the debit happens asynchronously.
 
 ```
-balance > 0 → allow   (in-memory flag, 0 network calls)
+balance > 0 → allow
 balance ≤ 0 → deny    (429 budget_exceeded)
 ```
 
-- The aggregator consumes `gateway.usage` (partitioned by `team_id`, so **one consumer owns each team's balance**: no locks, no hot keys), updates balances, and publishes to `config.budget-status` **only on transitions**.
-- **Overshoot is bounded by the rate limit:** at most the requests admitted in the ~1 s before the deny flag reaches every gateway.
+The balance is known from three sources, and any of them can refuse:
+
+1. **The ledger's balance,** pushed over Kafka into memory. Exact, 1 to 2 s old.
+2. **A shared spend counter** per team and period in Redis, read in the same Lua call as the rate limit, so it costs no extra round trip. Every request adds its cost before its last byte, so the caller's next request already sees it, on any gateway.
+3. **What this gateway spent** since the last pushed balance, for when Redis and Kafka are down.
+
+- The aggregator consumes `gateway.usage` (partitioned by `team_id`, so **one consumer owns each team's balance**: no locks, no hot keys), updates balances, and publishes to `config.budget-status` when a team changes between allow and deny, gets a new grant, or comes close to its limit; a timer repeats recent states in case a publish was lost.
+- **Overshoot is bounded by what is in flight:** requests that started before the budget ran out finish. At most 100 run at once per team, fewer with a lower rpm.
 - **Overshoot is recovered as debt** carried into the next period (§10.6).
-- **Kafka or aggregator down:** each flag carries a balance snapshot; every gateway adds its own provisional spend for that team since the snapshot and denies locally when it reaches zero. Overshoot grows with the number of gateways but stays bounded by rate limits and is recovered later.
+- **Kafka or aggregator down:** each flag carries a balance snapshot; every gateway adds its own provisional spend for that team since the snapshot and denies locally when it reaches zero. With Redis down as well, overshoot grows with the number of gateways, stays bounded by rate limits and is recovered later.
 - **Why not synchronous reserve/settle:** output length is unknown at request time, so reservations must hold the worst case (`max_tokens`), refusing teams that still have money; every request would pay a Redis round trip; a busy team becomes a hot key; and a Redis outage would force a choice between failing closed and not enforcing at all.
 
 ### 10.5 Aggregator
 
-Per event: dedupe by `event_id` (= trace id) → period from the event timestamp (not arrival time) → update in-memory balances (credits and tokens, daily and monthly) → persist in batches (~200 events or 1 s) **with the consumed Kafka offsets in the same Postgres transaction** (effectively exactly-once) → publish a flag on a zero crossing.
+Per event: dedupe by `event_id` (made by the gateway; the trace id can come from the caller, who could repeat it to get free usage) → period from the event timestamp (not arrival time) → update in-memory balances (credits and tokens, daily and monthly) → persist in batches (~200 events or 1 s) **with the consumed Kafka offsets in the same Postgres transaction** (effectively exactly-once) → publish a flag on a zero crossing.
 
 ### 10.6 Debt and top-ups
 
@@ -420,9 +459,9 @@ Per event: dedupe by `event_id` (= trace id) → period from the event timestamp
 - **Usage** (~300 bytes, billing) and **traces** (KBs, observability) go to **separate topics**; only traces may ever be dropped or sampled.
 - Producer: `acks=all`, idempotent, small batching window.
 - When Kafka is slow or down, usage events overflow from memory to a **local append-only disk spool** and are replayed when Kafka returns (duplicates are harmless thanks to dedupe).
-- A **daily reconciliation** compares ledger totals per provider with the providers' own usage reports and alerts on gaps.
+- **Reconciliation:** every hour a job compares each open balance with the ledger lines it was built from, and raises an alert on any difference. The daily comparison with the providers' own usage reports is prepared (the comparison is written and tested), but **fetching those reports is not built**: the APIs need a provider admin key.
 - Remaining exposure: a hard crash loses events still in the producer's batching window (~10 ms). Writing every usage event to the spool first is the documented option if that ever matters.
-- A **global daily ₹ cap** stops all non-admin traffic if total spend runs away (the eval hook is open to the internet).
+- Two **global daily ₹ caps**, one for teams from the eval hook and one for all other teams, so that a flood of test teams cannot stop the real ones.
 
 ---
 
@@ -430,29 +469,31 @@ Per event: dedupe by `event_id` (= trace id) → period from the event timestamp
 
 ### 11.1 PII redaction
 
-**Detectors (always on):** Indian phone (`+91`/`0` prefixes, 10 digits starting 6–9) · email · **Aadhaar** (12 digits, optional spaces, first digit 2–9, **Verhoeff checksum** to cut false positives) · **PAN** (`[A-Z]{5}[0-9]{4}[A-Z]`).
+**Detectors (always on):** Indian phone (`+91`/`0` prefixes, 10 digits starting 6–9) · email · **Aadhaar** (any 12 digits, plain or in groups of four; the **Verhoeff checksum** decides whether it is also found right next to other numbers) · **PAN** (`[A-Z]{5}[0-9]{4}[A-Z]`). Devanagari and full-width digits count as digits, and ten dictated Hindi digit words ("नौ आठ सात …") as a phone number.
+
+Made-up Aadhaar numbers fail the checksum nine times in ten. Requiring it would have let most test numbers, and typos of real ones, reach the provider, so an unverified 12-digit number is redacted as well. The price is a false positive on other 12-digit numbers, which the caller does not notice because the value is put back into the answer.
 
 **Per-team configuration:**
 
 | Setting | Who | Notes |
 |---|---|---|
 | Custom detectors (regex + label, e.g. `EMPLOYEE_ID`) | Editor | Run on **RE2** (linear time, no catastrophic backtracking); compiled and test-run with a time budget on save; ≤ 10 per team, ≤ 200 chars each |
-| Allow-list (exact strings or patterns never redacted, e.g. the public support number) | Editor | ≤ 10 per team |
+| Allow-list (exact strings or patterns never redacted, e.g. the public support number) | Editor | ≤ 10 per team; a pattern that matches ordinary personal data, like `.*`, is refused |
 | Disable a default detector | **Admin only**, reason required, audited | |
 
 **Pipeline per message:** fixed detector order (Aadhaar → PAN → phone → email → custom) → overlapping matches resolved by longest match, then detector order → allow-listed matches dropped → typed placeholders (`[PHONE_1]`) → per-type counts on the trace.
 
-Applied to the provider payload, every trace and payload, **and** the log serializer. The placeholder → value map lives only in request memory.
+Applied to messages, tool calls and results, refusals, links to pictures, prompt variables, and the descriptions and listed values of tools and schemas. The trace sink and the log serializer run the detectors again. The placeholder → value map lives only in request memory.
 
 **Rehydration** (on by default, per-team flag): placeholders in `content` and `tool_calls[].function.arguments` are replaced with the original values in the response to the caller. While streaming, text after an unclosed `[` is held back (up to the longest placeholder) so a placeholder split across chunks is still replaced. Rehydrated values are never stored or cached.
 
 ### 11.2 Blocked topics
 
-Per-team list (also settable through the eval hook). Normalised keyword/phrase match on user messages → 400 `blocked_topic` with a clear message, and a trace. Embedding-similarity matching is future work.
+Per-team list (also settable through the eval hook). Normalised phrase match on user messages, with plurals and a short list of close words for common topics ("politics" also stops "who should I vote for") → 400 `blocked_topic` with a clear message, and a trace. It is a keyword policy: a question that uses none of the words gets through. A classifier is future work.
 
 ### 11.3 JSON-schema output
 
-When `response_format` is `json_schema` (or the team policy sets a schema): validate the output with ajv; on failure make **one repair call** with the validation errors appended; then return valid JSON or 502 `invalid_model_output`. Repair applies to non-streaming requests; streaming responses are validated at the end and the result reported on the trace.
+When `response_format` is `json_schema` (or the team policy sets a schema): validate the output with ajv, on the real values and not the placeholders; on failure make **one repair call** with the validation errors appended; then return valid JSON or 502 `invalid_model_output`. Repair applies to non-streaming requests; streaming responses are validated at the end and the result reported on the trace.
 
 ---
 
@@ -460,22 +501,29 @@ When `response_format` is `json_schema` (or the team policy sets a schema): vali
 
 ### 12.1 Eligibility
 
-Cacheable only when temperature ≤ 0.3, there are no tools, no PII was detected, no schema repair was needed, and the team has the cache enabled. Never stored: errors, truncated answers (`finish_reason: length`), schema-invalid outputs.
+Cacheable only when temperature is ≤ 0.3 or not sent, there are no tools and no pictures, no PII was detected in the question, no chaos header is set, and the team has the cache enabled. Never stored: errors, truncated answers (`finish_reason: length`), schema-invalid or repaired outputs, answers that contain PII, and **answers from a fallback model**, which would live on under the name of the model that was asked for.
+
+A request without a temperature counts as cacheable because most callers never send one, and a platform where a repeated question never hits would be no cache at all. `CACHE_MISSING_TEMPERATURE=false` turns that off.
 
 ### 12.2 Lookup
 
 ```
-key = sha256(team_id, cache_epoch, prompt_id@version, system_hash, route/model, temperature, normalised messages)
+scope = cache_epoch, prompt_id@version, system_hash, route (with the model or policy asked for),
+        context_hash (earlier turns), params_hash (temperature, max_tokens, response_format, stop, …)
+key   = sha256(team_id, scope, the question exactly as written)
 
 L1 exact (Redis):   GET cache:x:{team}:<key>                      → hit (~1 ms)
 L2 semantic:        embed the question text (300 ms timeout)
-                    WHERE team_id, cache_epoch, system_hash, prompt_version, route match
+                    WHERE team_id, every part of the scope and guard_tokens match
                       AND expires_at > now()
                     ORDER BY cosine distance LIMIT 1
                     hit if similarity ≥ threshold (default 0.95, per team)
-                    prompts < ~40 chars also need exact normalised text equality
-miss → provider → store asynchronously
+                    questions < 40 chars also need the same words
+                    indented text and code need the exact same text
+miss → provider → exact entry before the last byte, vector row in the background
 ```
+
+**Guard tokens** are the parts of a question that change its answer while hardly moving its embedding: numbers, signs (`+ - * / < >`, currency), negations and opposites ("before"/"after", "nahi"). They must be equal. "Can I return it after 7 days?" and "… after 10 days?" are nearly the same vector and never share an answer.
 
 Streaming hits are replayed as SSE chunks. `system_hash` covers the final system text (rendered registry prompt plus any client system message).
 
@@ -485,7 +533,7 @@ Streaming hits are replayed as SSE chunks. `system_hash` covers the final system
 2. Every vector query filters `team_id = $1`.
 3. Before serving, code asserts `row.team_id === ctx.team.id`; a mismatch is refused and logged as a security event.
 
-Filtered HNSW search can lower **recall** (a missed hit), never correctness; pgvector's iterative scan or partitioning by team addresses it at scale.
+**No approximate index.** The first design had an HNSW index. Measured with many teams in one table, a filtered HNSW search collected its 40 nearest rows over all teams, filtered them by team and was often left with none. An ordinary index on the filter columns finds a team's comparable rows, and the distance is computed exactly for those: about 2 to 4 ms for 2,000 rows. For one very large team the next step is a partition per team with its own HNSW index, or pgvector's iterative scan.
 
 ### 12.4 Freshness and invalidation
 
@@ -493,13 +541,13 @@ Filtered HNSW search can lower **recall** (a missed hit), never correctness; pgv
 |---|---|
 | Prompt version | Automatic miss (version in the key); old entries become valid again on rollback |
 | System prompt text / variables | Automatic miss (hash in the key) |
-| Model or route (including fallback provider) | Automatic miss |
+| Model or route | Automatic miss. Answers from a fallback are never stored |
 | Admin purge | Bump the team's `cache_epoch` (O(1), instant on every gateway, no race with in-flight writes); a global epoch exists for incidents |
 | Real-world facts changed | Only TTL can catch this |
 
 - **TTL:** absolute from creation; default 1 hour, per team 0 (off) to 7 days. Sliding TTL is rejected because it would keep the most popular answers alive forever.
 - **Eviction** only at a per-team cap (e.g. 50k entries): Redis L1 uses `maxmemory-policy volatile-lfu`; for L2 a cleanup job deletes expired rows, then the lowest `hit_count` rows (oldest first on ties) for teams over the cap. `hit_count` is updated asynchronously in batches. No decay is needed because TTL bounds every entry's lifetime.
-- **Metrics:** hit/miss per team per day → dashboard tile.
+- **Metrics:** hit rate per team → dashboard tile, over requests that could have used the cache.
 
 Note: tool-using requests (such as the refund agent's) are never cached, by design.
 
@@ -525,13 +573,13 @@ An agent is **prompt + routing + tools + loop**. Changing behaviour means promot
 
 - **Add version:** a new immutable row; version number assigned inside a transaction (unique constraint as backstop); **not live**.
 - **Promote:** one transaction: `UPDATE prompts SET live_version = $v, revision = revision + 1 WHERE id = $id AND revision = $expected` (409 on conflict) + `prompt_events` row + **outbox row**.
-- **Rollback:** promote the previously live version (same path).
+- **Rollback:** promote the version that was live before (same path, no eval gate). A second rollback goes one more step back.
 - **Transactional outbox:** the change and its announcement commit together; the relay publishes outbox rows to Kafka (at least once; consumers dedupe by revision).
 
 ### 13.3 Propagation and resolution
 
 - Compacted topic `config.prompts`, keyed by `prompt_id`; events carry the template inline.
-- Each gateway reads every partition (broadcast). On boot it rebuilds state from the compacted topic before reporting ready; afterwards it applies an event only if its `revision` is newer; every 60 s it reconciles a checksum against Postgres.
+- Each gateway reads every partition (broadcast). On boot it loads everything from Postgres, so it can start while Kafka is down, and then follows the topic; it applies an event only if its `revision` is newer; every 60 s it reads the state from Postgres again.
 - `name` → in-memory live map; `name@N` → immutable version cache (one Postgres read on a miss, then cached indefinitely). **No network I/O per request.**
 - Rendering is strict `{{var}}` substitution (no logic); missing or unknown variables → 400 listing them.
 - **Consistency window:** ~100 ms–1 s; 60 s worst case if the bus is down.
@@ -555,7 +603,7 @@ Every turn of a conversation re-sends `prompt_id`. To keep a conversation on one
 - Promoting **never** revokes older versions (pinned sessions, evals and rollback need them).
 - **Revoke** is a separate, audited action with a reason; the promote dialog offers "promote and revoke the previous live version".
 - **`block` (default):** 409 `prompt_version_revoked` with `live_version`; a well-behaved client summarises the conversation and restarts on the live version.
-- **`redirect` (opt-in, requires a migration note):** the live version is served; on the first redirected turn the admin-authored note (e.g. "the refund window is now 10 days; earlier statements about 7 days are superseded") is inserted before the latest user message; headers flag the redirect.
+- **`redirect` (opt-in, requires a migration note):** the live version is served; on every redirected turn (the gateway keeps no session, so it cannot know which one is the first) the admin-authored note (e.g. "the refund window is now 10 days; earlier statements about 7 days are superseded") is inserted before the latest user message; headers flag the redirect.
 - The live version can't be revoked; a revoked version can't be promoted without an audited un-revoke.
 - A redirect changes the prompt prefix, so it costs one provider prompt-cache miss for that conversation (metered correctly).
 - **Why block by default:** revocation means the version is wrong; continuing a conversation built on wrong instructions risks the model anchoring on or silently contradicting earlier answers. Redirect is the better experience only when someone has written down what changed.
@@ -564,11 +612,11 @@ Every turn of a conversation re-sends `prompt_id`. To keep a conversation on one
 
 ## 14. Evals
 
-- **Dataset (synthetic):** ~20 refund queries with expected outcomes (`eligible`, `not_eligible`, `escalate`, `ask_for_order_id`), including PII cases and mid-conversation rule-change cases; cases can be tagged `critical`.
+- **Dataset (synthetic):** 24 refund queries with expected outcomes (`eligible`, `not_eligible`, `escalate`, `ask_for_order_id`), including PII cases and mid-conversation rule-change cases; 8 cases are `critical`. Tools are simulated during evals, so no case can change data that the next one reads.
 - **Run:** dataset × prompt versions × models, enqueued as a BullMQ job; the runner calls the **gateway** with the `eval-runner` team key, pinned model and `prompt_id@N`, so evals share limits, budgets and traces with everyone else and can't starve production.
-- **Scorers:** structured match on the decision label; tool-call correctness (eligibility checked before refund, escalation above the threshold); regex; LLM-as-judge with a rubric (a different model from the candidate, temperature 0, versioned judge prompt).
+- **Scorers:** structured match on the decision label; tool-call correctness (eligibility checked before refund, escalation above the threshold); regex; LLM-as-judge with a rubric (a different model from the candidate, fixed judge prompt).
 - **Results** per (version × model): accuracy, p50/p95 latency, mean cost (₹ and credits); counts shown alongside percentages given the small sample.
-- **Gate:** optional per prompt, **required for prompts marked `critical`** (`refund-resolution` is seeded critical). Promotion requires candidate accuracy ≥ live − tolerance (2 points) **and** every critical case passing. Admins can override with a mandatory reason.
+- **Gate:** optional per prompt, **required for prompts marked `critical`** (`refund-resolution` is seeded critical). Promotion requires, for the newest result of every model tested, candidate accuracy ≥ live − tolerance (2 points or one case, whichever is more) **and** every critical case passing. Admins can override with a mandatory reason.
 
 ---
 
@@ -579,7 +627,7 @@ Every turn of a conversation re-sends `prompt_id`. To keep a conversation on one
 OpenTelemetry model: a trace is a tree of spans.
 
 - Gateway spans: `auth` → `admit` → `guardrails.in` → `cache.lookup` → `route` → `provider.attempt` (one per retry/fallback, with outcome and chaos flag) → `guardrails.out` / `repair` → `finalize`.
-- Agents send a W3C `traceparent`; each gateway request becomes a child span of the agent's turn, next to the agent's own tool spans (`get_order`, …), so a chat turn opens as one tree.
+- Agents send a W3C `traceparent`, and their own spans to `POST /v1/traces` (OTLP as JSON) with their team key; each gateway request becomes a child span of the agent's turn, next to the agent's own tool spans (`get_order`, …), so a chat turn opens as one tree.
 - Attributes follow OTel GenAI conventions (`gen_ai.request.model`, `gen_ai.usage.input_tokens`, …) plus team, key prefix, route, cache hit, fallback, prompt id/version, redaction counts, `cost_inr`, `cost_credits`, `pricing_version`, `usage_estimated`.
 
 ### 15.2 Payloads
@@ -592,7 +640,7 @@ OpenTelemetry model: a trace is a tree of spans.
 ### 15.3 Retention
 
 - **Hot:** 14 days in ClickHouse (table TTL), queryable from the dashboard.
-- **At scale and for compliance:** spans and payloads are exported to **cold storage (S3)** before expiring from ClickHouse and kept for the period the data-retention policy requires (months), with lifecycle rules for archive tiers and deletion. Large payloads can live in S3 from the start with a pointer on the span.
+- **At scale and for compliance (not built):** spans and payloads are exported to **cold storage (S3)** before expiring from ClickHouse and kept for the period the data-retention policy requires (months), with lifecycle rules for archive tiers and deletion. Large payloads can live in S3 from the start with a pointer on the span.
 
 ### 15.4 Pipeline
 
@@ -600,7 +648,7 @@ Gateway → `gateway.traces` (async) → trace sink (consumer group, batched ins
 
 ### 15.5 Dashboard
 
-p50/p95 latency and error rate (per team, provider, model) · spend by team (₹ and credits) and debt · cache hit rate per team · fallback count · circuit-breaker states (live from Redis) · DLQ size · usage spool depth · prompt traffic per version · trace explorer with span trees.
+p50/p95 latency, gateway overhead and error rate (per team, provider, model) · spend by team (₹ and credits) and debt · cache hit rate per team · fallback count · circuit-breaker and provider key states (live from Redis) · alerts · DLQ size · usage spool depth · prompt traffic per version · trace explorer with span trees.
 
 ---
 
@@ -629,7 +677,7 @@ Client: `@confluentinc/kafka-javascript`. Event payloads carry a `schema_version
 | `config.pricing` | `pricing_version` | compacted | outbox relay → gateways, aggregator |
 | `config.budget-status` | `team_id` | compacted | aggregator → all gateways |
 
-**Partitioning:** `hash(team_id) % N` (12 partitions in the demo, 48–96 in production, chosen up front because adding partitions remaps keys). Many teams share a partition; each team's events stay ordered and are owned by one consumer.
+**Partitioning:** `hash(team_id) % N` for the event topics (12 partitions in the demo, 48–96 in production, chosen up front because adding partitions remaps keys). Config topics have one partition: they are small, and every gateway reads all of them. Retention is limited by size as well as by age, so a small disk cannot fill up. Many teams share a partition; each team's events stay ordered and are owned by one consumer.
 
 **Read patterns:** work-sharing consumer groups (`budget-aggregator`, `trace-sink`) for events; broadcast (no group, every partition) for config topics, because every gateway needs every change.
 
@@ -651,6 +699,72 @@ Nothing on the synchronous request path waits for Kafka. Postgres, not Kafka, is
 
 **Postgres:**
 
+```mermaid
+erDiagram
+  teams ||--o{ api_keys : has
+  teams ||--o{ budgets : has
+  teams ||--o{ balances : has
+  teams ||--o{ ledger_entries : "is charged by"
+  teams ||--o{ cache_entries : owns
+  prompts ||--o{ prompt_versions : has
+  prompts ||--o{ prompt_events : records
+  prompts ||--o{ eval_runs : "is tested by"
+  eval_datasets ||--o{ eval_cases : has
+  eval_datasets ||--o{ eval_runs : "is used by"
+  eval_runs ||--o{ eval_results : has
+  eval_cases ||--o{ eval_results : has
+  admin_users ||--o{ admin_sessions : has
+  demo_orders ||--o| demo_refunds : "is refunded once"
+  demo_orders ||--o{ demo_escalations : has
+  teams {
+    text id PK
+    jsonb routing
+    int rpm
+    jsonb pii
+    int cache_epoch
+    int revision
+  }
+  api_keys {
+    text id PK
+    text key_hash UK
+    text team_id FK
+    timestamptz revoked_at
+  }
+  ledger_entries {
+    text event_id PK
+    int line PK
+    text team_id
+    text kind
+    bigint amount_mc
+    text pricing_version
+  }
+  balances {
+    text team_id PK
+    text period PK
+    text period_key PK
+  }
+  prompts {
+    text id PK
+    text name UK
+    int live_version
+    int revision
+  }
+  prompt_versions {
+    text prompt_id PK
+    int version PK
+    text template
+  }
+  cache_entries {
+    text id PK
+    text team_id
+    text guard_tokens
+    vector embedding
+    timestamptz expires_at
+  }
+```
+
+Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `platform_settings`, `audit_log`. `ledger_entries` and `cache_entries` keep the team id without a foreign key, because they are written in bulk and off the request path.
+
 | Table | Purpose |
 |---|---|
 | `teams` | Name, routing policy (JSON), rpm/tpm defaults, PII config, cache settings (`enabled`, `ttl`, `threshold`, `cache_epoch`), `blocked_topics`, `registry_only`, `pii_rehydrate`, `payload_logging`, `allowed_providers`, `created_via_eval_hook` |
@@ -663,13 +777,14 @@ Nothing on the synchronous request path waits for Kafka. Postgres, not Kafka, is
 | `prompts`, `prompt_versions`, `prompt_events` | Registry (§13) |
 | `config_outbox` | Transactional outbox |
 | `eval_datasets`, `eval_cases`, `eval_runs`, `eval_results` | Evals (§14) |
-| `cache_entries` | Team, epoch, system hash, prompt version, route, key text, `embedding vector(1536)`, response, `hit_count`, `created_at`, `expires_at`; HNSW index on embedding, btree on `(team_id, system_hash)` |
-| `admin_users`, `audit_log` | Admin identities, roles, every control-plane change |
+| `cache_entries` | Team, epoch, system hash, prompt version, route, key text, `embedding vector(1536)`, response, `hit_count`, `created_at`, `expires_at`; btree on the filter columns, no vector index (§12.3) |
+| `admin_users`, `admin_sessions`, `audit_log` | Admin identities, roles, logins, every control-plane change |
+| `platform_settings` | Values for all teams, such as the global cache epoch |
 | `demo_orders`, `demo_refunds`, `demo_escalations` | Synthetic data for the refund agent |
 
 **ClickHouse:** `spans` (partitioned by day, TTL 14 days), `payloads` (or S3 pointers), materialised rollups per team/provider/model/minute for the dashboard.
 
-**Redis keys:** `rl:{t:<team>}:k:<key>` (GCRA) · `cache:x:{t:<team>}:<hash>` · `cb:<provider>` · `lat:<provider>:<model>` · `bull:*`.
+**Redis keys:** `rl:{t:<team>}:k:<key>` (rate limit) · `bg:{t:<team>}:<period>` (spend) · `pk:<provider>` (key states) · `cache:x:{t:<team>}:<hash>` · `cb:<provider>` · `lat:<provider>:<model>` · `bull:*`.
 
 ---
 
@@ -694,13 +809,14 @@ Nothing on the synchronous request path waits for Kafka. Postgres, not Kafka, is
 | Failure | Behaviour | Notes |
 |---|---|---|
 | One provider down or slow | Breaker opens; bulkhead contains slowness; traffic falls back | Core requirement |
+| A provider key revoked or out of credit | The next key takes over in the same request; alert on the dashboard | §8.4 |
 | All providers down | 503 with every attempt on the trace | Nothing left to try |
-| Redis down | Rate limits fall back to local per-instance limiters; exact cache skipped; budget enforcement unaffected (in-memory flags) | Never fail closed |
-| Kafka down | Requests continue; usage spools to disk; config stays at last known state; budgets enforced by local accumulators; config changes queue in the outbox | Replay on recovery |
+| Redis down | Rate limits fall back to local per-instance limiters; exact cache skipped; budgets enforced from the pushed balance and each gateway's own count; breakers run per gateway | Never fail closed |
+| Kafka down | Requests continue; usage spools to disk; config stays at last known state; budgets enforced by the shared counter; config changes queue in the outbox and reach gateways with the 60 s read from Postgres | Replay on recovery. A gateway can start without Kafka |
 | Aggregator down | Usage waits in Kafka; flags stop changing; local accumulators bound overshoot | Catches up from offsets |
 | Trace sink / ClickHouse down | Traces wait in Kafka; no effect on latency | |
-| Postgres down | Warm requests continue (config in memory); semantic cache skipped; admin unavailable; ledger persistence waits | Cold keys can't be resolved |
-| Embedding API slow | 300 ms timeout → cache skipped | The cache never adds latency |
+| Postgres down | Warm requests continue (config in memory); semantic cache skipped; admin unavailable; ledger persistence waits | Keys this gateway has never seen can't be resolved |
+| Embedding API slow | 300 ms timeout → semantic layer skipped | Adds at most 300 ms, and only when there is something to compare with |
 | Admin down | No effect on traffic | Gateways never call admin |
 | Gateway instance crash | Load balancer routes around it; in-flight streams on that instance fail; at most ~10 ms of unsent usage events lost | Graceful shutdown loses nothing |
 
@@ -708,13 +824,13 @@ Nothing on the synchronous request path waits for Kafka. Postgres, not Kafka, is
 
 ## 20. Scaling and bottlenecks
 
-**Warm path cost:** one Redis call before the provider, no Postgres (except a semantic-cache lookup on exact misses). A refund-agent turn is 2–4 gateway calls (tool loop). Gateway cost is dominated by open streams, not CPU per request.
+**Warm path cost:** one Redis call before the provider and one after it, no Postgres (except a semantic-cache lookup on exact misses of cacheable requests). A refund-agent turn is 2–4 gateway calls (tool loop). Gateway cost is dominated by open streams, not CPU per request.
 
 **Sketch at 20k requests/s peak** (≈5 s average stream → ~100k concurrent):
 
 | Component | Estimate | Scales by | Breaks first? |
 |---|---|---|---|
-| Provider quotas | Tokens/min per org key | Multiple keys, regions, per-team concurrency caps, queueing for batch callers | **First (outside our control)** |
+| Provider quotas | Tokens/min per org key | Higher tiers, more organisations (more keys of the same one do not help), per-team caps, queueing for batch callers | **First (outside our control)** |
 | Semantic cache reads | Up to one vector query per cacheable miss | Exact layer first, per-team opt-in, read replicas, dedicated vector store | **First of ours** |
 | Gateway | ~30–50 instances | Replicas | Linear |
 | Redis | Tens of k GCRA ops/s | Redis Cluster; team keys share a hash tag; split counters for a very hot team | Third |
@@ -728,6 +844,8 @@ Nothing on the synchronous request path waits for Kafka. Postgres, not Kafka, is
 ## 21. Deployment
 
 ### 21.1 Demo (live link until 31 Jan 2027)
+
+This is the plan. The files for it are in the repository (`infra/`, `.github/workflows/`); nothing has been deployed yet.
 
 - **One EC2 instance** (~2 vCPU / 8 GB, ARM, `ap-south-1`) running the same `docker compose` file as local development: gateway ×2, admin, worker, eval-runner, refund-agent, mcp-server, Postgres, Redis, Kafka, ClickHouse, Caddy.
 - **Caddy** terminates HTTPS (automatic certificates) and routes paths to services.
@@ -754,11 +872,12 @@ The application code is unchanged; only endpoints and credentials differ.
 ### 21.3 Local development
 
 ```
-docker compose -f infra/docker-compose.yml up -d postgres redis kafka clickhouse
-pnpm i && pnpm db:migrate && pnpm db:seed
-pnpm dev        # all apps in watch mode
-pnpm test       # Vitest with the mock provider, no real spend
+cp .env.example .env
+docker compose -f infra/docker-compose.yml up -d --build --wait     # everything, on http://localhost:8000
+scripts/smoke.sh
 ```
+
+`README.md` has the variants: only the stores in Docker with `pnpm dev`, or no Docker at all.
 
 ---
 
@@ -770,7 +889,9 @@ pnpm test       # Vitest with the mock provider, no real spend
 - Secrets: `.env` (gitignored) locally, SSM Parameter Store in AWS; `gitleaks` in a pre-commit hook and CI.
 - Admin: hashed passwords, roles, audit log; risky actions admin-only with reasons.
 - Custom regex runs on RE2 to prevent ReDoS.
-- The eval hook is protected by the global daily spend cap and provider spend caps.
+- The eval hook is protected by its own limits (§6.2), its own daily spend cap and provider spend caps.
+- Not public: `/metrics`, health details and all stores are only reachable inside the Docker network; the MCP server needs a token.
+- The refund agent is a public demo without a login. Whoever knows an order id can ask for its refund. The server checks window, amount and earlier refunds itself and pays each order at most once, but it cannot know who is asking. A real one would sit behind the customer's login.
 
 ---
 
@@ -784,6 +905,7 @@ pnpm test       # Vitest with the mock provider, no real spend
 | Config TTL vs push | Push over Kafka with a 60 s reconcile, instead of polling or short TTLs |
 | Postgres vs ClickHouse for traces | ClickHouse: traces are append-heavy analytics at event volume |
 | Block vs redirect on revoke | Block by default; defaults follow the cost of being wrong |
+| Redis vs Postgres for counters | Both, for different jobs. Redis counts on the request path: one atomic Lua call for rate limit and spend, under a millisecond. Postgres keeps the ledger: durable, exactly once, able to explain every rupee. The Redis number may be lost, and then the ledger's pushed balance still limits the team; the ledger may be a second or two late, and the Redis number covers that gap. Counting in Postgres alone would put a row lock per team on every request |
 | Credits vs ₹ | Credits internally for one unit across costs; ₹ externally as the brief requires |
 | Demo vs production infrastructure | Same code; managed services documented, not paid for |
 
@@ -793,23 +915,25 @@ pnpm test       # Vitest with the mock provider, no real spend
 
 - **Routing rules:** ordered, first-match rules per team plus escalation on schema failure; confidence cascades only with a reliable confidence signal.
 - **Debt policy:** daily budgets reset clean, capped monthly carry-over, write-off, unrecovered-debt alerts.
-- **Per-team concurrency caps** (protects shared provider quota; tightens the budget overshoot bound).
+- **Budget reservations:** a small hold per request would stop a burst of simultaneous requests from passing a nearly empty budget, for one more write per request.
+- **Topic classifier** for blocked topics: a cheap model call that also catches questions without the keywords.
+- **Fetching the providers' usage reports** for the daily reconciliation.
 - API key rotation with a grace window.
 - Cost-aware cache eviction; partitioned cache tables per team.
 - Write-ahead usage spool for every event.
 - Shadow traffic and A/B routing with online metrics.
-- Hindi PII detection (Devanagari digits, number words near "फ़ोन"/"मोबाइल").
+- Names and postal addresses as PII, which needs a model rather than patterns.
 - Schema registry for event schemas; multi-region.
 
 ---
 
 ## 25. Walkthrough answers
 
-1. **Where does the hot path start and end, and what is off it?** From request parsing to the last SSE byte: auth, prompt resolution, redaction, admit (one Redis call), cache, route, execute, output checks. Ledger updates, traces, cache writes, rollups, evals and config propagation are all asynchronous.
-2. **How does the circuit breaker work?** Per provider in Redis: opens on ≥ 5 failures in 30 s at ≥ 50% error rate (≥ 8 calls), half-opens after 20 s with 2 probes, closes on success. Shared across replicas, cached locally for 1 s, never fed by chaos tests.
-3. **How does the cache avoid wrong answers?** Strict eligibility, exact filters on team, epoch, system hash, prompt version and route, a 0.95 similarity threshold with an exact-text guard for short prompts, absolute TTLs, and invalidation by versioned keys.
-4. **How do budgets stay accurate with streaming and concurrency?** The gateway meters actual usage per attempt; one aggregator per team partition rates it exactly once; admission is optimistic, overshoot is bounded by rate limits and recovered as carried debt.
-5. **How is PII kept out of providers and logs?** Redaction runs before the provider call and again in the log serializer; traces and payloads only ever see redacted text; Aadhaar uses Verhoeff to reduce false positives; teams add detectors (RE2) and allow-list false positives.
+1. **Where does the hot path start and end, and what is off it?** From request parsing to the last SSE byte: auth, prompt resolution, redaction, admit (one Redis call), cache, route, execute, output checks, and one last Redis write for the spend counter and the exact cache entry. Ledger, traces, vector writes, rollups, evals and config propagation are all asynchronous.
+2. **How does the circuit breaker work?** Per provider in Redis: opens on ≥ 5 failures in 30 s at ≥ 50% error rate (≥ 8 calls), half-opens after 20 s with 2 probes, closes on success. Shared across replicas, cached locally for 1 s, never fed by chaos tests, caller errors or a bad key while another key works.
+3. **How does the cache avoid wrong answers?** Strict eligibility, exact filters on team, epoch, system text, prompt version, route, earlier turns and settings, equal numbers, signs and negations, a 0.95 similarity threshold with a same-words guard for short questions, no storing of fallback answers, absolute TTLs, and invalidation by versioned keys.
+4. **How do budgets stay accurate with streaming and concurrency?** The gateway meters actual usage per attempt; the cost is in a shared counter before the last byte, so the next request sees it; one aggregator per team partition writes the ledger exactly once; overshoot is limited to what was in flight and recovered as carried debt.
+5. **How is PII kept out of providers and logs?** Redaction runs before the provider call and again in the log serializer; traces and payloads only ever see redacted text; every 12-digit number is treated as Aadhaar; teams add detectors (RE2) and allow-list false positives.
 6. **How does prompt promotion work without a deploy?** Atomic pointer swap + outbox → compacted Kafka topic → in-memory map on every gateway; live in ~1 s, 60 s worst case; pinned clients keep their version unless it's revoked.
-7. **What breaks first at 10×?** Provider quotas, then semantic-cache vector reads; then a very hot team's Redis keys. Fixes: more provider keys and concurrency caps, a dedicated vector store or replicas, split counters.
+7. **What breaks first at 10×?** Provider quotas, then semantic-cache vector reads; then a very hot team's Redis keys. Fixes: higher tiers or more organisations, a dedicated vector store or replicas, split counters.
 8. **Why Fastify for the gateway and Mastra for the agent?** The gateway is infrastructure with strict latency and byte-level streaming needs; the agent is an application where a framework adds value. Pointing Mastra at the gateway's OpenAI-compatible `baseURL` proves any team can adopt the platform unchanged.
