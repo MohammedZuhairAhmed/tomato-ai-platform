@@ -1,0 +1,25 @@
+{
+  "name": "@tomato/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:@confluentinc/kafka-javascript --external:@node-rs/argon2 --external:pg-native \"--banner:js=import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url);\" --outfile=dist/index.js",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@confluentinc/kafka-javascript": "^1.11.1",
+    "@node-rs/argon2": "^2.2.2",
+    "@tomato/analytics": "workspace:*",
+    "@tomato/db": "workspace:*",
+    "@tomato/kafka": "workspace:*",
+    "@tomato/redis": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "prom-client": "^15.1.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}
