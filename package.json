@@ -1,0 +1,50 @@
+{
+  "name": "tomato-ai-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:e2e": "vitest run --project e2e",
+    "test:failures": "vitest run --project failures",
+    "db:migrate": "pnpm --filter @tomato/db migrate",
+    "db:seed": "pnpm --filter @tomato/db seed",
+    "topics": "pnpm --filter @tomato/kafka topics",
+    "smoke": "bash scripts/smoke.sh",
+    "loadtest": "tsx scripts/loadtest.ts",
+    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@tomato/analytics": "workspace:*",
+    "@tomato/db": "workspace:*",
+    "@tomato/kafka": "workspace:*",
+    "@tomato/redis": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "@types/node": "^22.20.8",
+    "openai": "^7.82.1",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.17",
+    "typescript": "5.9.3",
+    "undici": "^8.14.1",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@confluentinc/kafka-javascript",
+      "esbuild",
+      "sharp"
+    ]
+  }
+}
