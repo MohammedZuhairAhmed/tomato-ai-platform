@@ -24,7 +24,9 @@ export class RedactionSession {
 
   /** Length of the longest placeholder in use; the stream rehydrator never holds back more. */
   get maxPlaceholderLength(): number {
-    return Math.max(0, ...[...this.byPlaceholder.keys()].map((p) => p.length));
+    let max = 0;
+    for (const p of this.byPlaceholder.keys()) max = Math.max(max, p.length);
+    return max;
   }
 
   /** Skips numbers the caller already typed literally, e.g. a message that contains "[PHONE_1]". */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ApiError, blendedUsd, defaultRateCard, extractVariables, formatInr, inrToMc, makeUsage, matchBlockedTopic, newTraceId, newUlid,
+  type ApiError, blendedUsd, defaultRateCard, extractVariables, formatInr, inrToMc, makeUsage, matchBlockedTopic, newTraceId, newUlid,
   parsePromptRef, parseTraceparent, periodEnd, periodKey, rate, renderTemplate, selectCard,
 } from '../src/index.ts';
 

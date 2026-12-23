@@ -37,15 +37,18 @@ export function foldDigits(s: string): string {
 
 type Finder = (text: string) => Omit<PiiMatch, 'order'>[];
 
-const SEP = '[ \\-\\u00a0]?';
-// 12 digits, plain or grouped 4-4-4 with one separator style, not part of a longer number.
-const AADHAAR = /(?<![\d+])(?<!\d[ -])(\d{4})([ \-\u00a0]?)(\d{4})\2(\d{4})(?![ -]?\d)/g;
+const SEP = '[ \\-\\u00a0\\u2010-\\u2013]?';
+/** Between the large groups of a mobile number people also write a dot or two spaces. */
+const GAP = '(?:[ \\-\\u00a0\\u2010-\\u2013]{0,2}|\\.)';
+// 12 digits, plain or grouped 4-4-4 with one separator style. The lookahead finds overlapping candidates,
+// so that a number right before an Aadhaar number cannot hide it.
+const AADHAAR = /(?<![\d+])(?=(\d{4}([ \-\u00a0\u2010-\u2013.]{0,2})\d{4}\2\d{4})(?!\d))/g;
 const PAN = /(?<![A-Za-z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Za-z0-9])/gi;
 // Ways people group a ten-digit mobile number.
-const TEN = `[6-9]\\d{4}${SEP}\\d{5}|[6-9]\\d{2}${SEP}\\d{3}${SEP}\\d{4}|[6-9]\\d{3}${SEP}\\d{3}${SEP}\\d{3}|[6-9]\\d{3}${SEP}\\d{2}${SEP}\\d{4}|[6-9]\\d${SEP}\\d{4}${SEP}\\d{4}`;
+const TEN = `[6-9]\\d{4}${GAP}\\d{5}|[6-9]\\d{2}${GAP}\\d{3}${GAP}\\d{4}|[6-9]\\d{3}${SEP}\\d{3}${SEP}\\d{3}|[6-9]\\d{3}${SEP}\\d{2}${SEP}\\d{4}|[6-9]\\d${SEP}\\d{4}${SEP}\\d{4}`;
 const PHONE = new RegExp(
   // +91 or 0091 makes the intent explicit, so any ten digits count; otherwise the first must be 6-9.
-  `(?<!\\d)(?<!\\d\\.)(?:\\(?(?:\\+|00)91\\)?[ \\-\\u00a0]{0,2}\\d(?:${SEP}\\d){9}|(?:\\(?91\\)?[ \\-]?|0)?(?:${TEN}))(?!\\d)`,
+  `(?<!\\d)(?<!\\d\\.)(?:\\(?(?:\\+|00)91\\)?[ \\-\\u00a0]{0,2}\\d(?:${SEP}\\d){9}|(?:\\(?(?:\\+|00)?91\\)?[ \\-]{0,2}|0)?(?:${TEN}))(?!\\d)`,
   'g',
 );
 
@@ -55,12 +58,18 @@ function scan(re: RegExp, text: string, label: string): Omit<PiiMatch, 'order'>[
 }
 
 const findAadhaar: Finder = (text) =>
-  scan(AADHAAR, text, 'AADHAAR').flatMap((m) => {
-    const digits = text.slice(m.start, m.end).replace(/\D/g, '');
-    const verified = /^[2-9]/.test(digits) && verhoeffValid(digits);
+  [...text.matchAll(AADHAAR)].flatMap((m): Omit<PiiMatch, 'order'>[] => {
+    const value = m[1] as string;
+    const start = m.index;
+    const end = start + value.length;
+    const digits = value.replace(/\D/g, '');
+    const found = { start, end, label: 'AADHAAR' };
+    if (/^[2-9]/.test(digits) && verhoeffValid(digits)) return [{ ...found, verified: true }];
     // 91 + a mobile number is also twelve digits: leave it to the phone detector.
-    if (!verified && /^91[6-9]\d{9}$/.test(digits)) return [];
-    return [{ ...m, verified }];
+    if (/^91[6-9]\d{9}$/.test(digits)) return [];
+    // Without a valid check digit, three groups must stand alone: a card number has four of them.
+    const alone = !/\d[ -]$/.test(text.slice(Math.max(0, start - 2), start)) && !/^[ -]\d/.test(text.slice(end, end + 2));
+    return digits.length === value.length || (alone && /^[ \-\u00a0]?$/.test(m[2] as string)) ? [{ ...found, verified: false }] : [];
   });
 
 const LOCAL = /[\p{L}\p{N}._%+'-]/u;
@@ -135,10 +144,16 @@ export class PiiDetector {
       for (const m of finder(text)) all.push({ ...m, order });
     });
     if (all.length === 0) return all;
-    // Longest first, then detector order; keep a match only if it does not overlap a kept one.
-    all.sort((a, b) => b.end - b.start - (a.end - a.start) || a.order - b.order || a.start - b.start);
+    // Longest first, then detector order; keep a match only if it does not overlap a kept one. A kept
+    // match is at least as long, so an overlap always covers one of the two ends. That keeps this linear.
+    all.sort((a, b) => b.end - b.start - (a.end - a.start) || a.order - b.order || Number(b.verified ?? false) - Number(a.verified ?? false) || a.start - b.start);
+    const taken = new Uint8Array(text.length);
     const kept: PiiMatch[] = [];
-    for (const m of all) if (!kept.some((k) => m.start < k.end && k.start < m.end)) kept.push(m);
+    for (const m of all) {
+      if (taken[m.start] || taken[m.end - 1]) continue;
+      taken.fill(1, m.start, m.end);
+      kept.push(m);
+    }
     return kept
       .filter((m) => !this.isAllowed(text.slice(m.start, m.end)))
       .sort((a, b) => a.start - b.start);

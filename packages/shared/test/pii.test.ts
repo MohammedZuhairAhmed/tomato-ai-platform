@@ -11,6 +11,13 @@ describe('Aadhaar', () => {
   it.each(['1234 5678 9012', '2345-6789-0123', '234123412346', '2341 2341 2346', '123456789012'])('redacts %s', (n) => {
     expect(redact(`my id is ${n}, ok`)).toBe('my id is [AADHAAR_1], ok');
   });
+  it.each([
+    ['2341 2341 2346 9876543210', '[AADHAAR_1] [PHONE_1]'],
+    ['234123412346 987654321012', '[AADHAAR_1] [AADHAAR_2]'],
+    ['Aadhaar 2341 2341 2346 2 copies', 'Aadhaar [AADHAAR_1] 2 copies'],
+    ['order 1111 2341 2341 2346', 'order 1111 [AADHAAR_1]'],
+    ['2341.2341.2346', '[AADHAAR_1]'],
+  ])('is found next to other numbers: %s', (text, clean) => expect(redact(text)).toBe(clean));
   it('leaves card-length numbers, timestamps and long ids alone', () => {
     for (const s of ['4111 1111 1111 1111', '1766480000000', 'order 98765432109876', '2026-12-23 16:24:24']) expect(redact(s)).toBe(s);
   });
@@ -19,7 +26,7 @@ describe('Aadhaar', () => {
 describe('phone', () => {
   it.each([
     '9876543210', '98765 43210', '98765-43210', '+91 98765 43210', '+91-98765-43210', '+919876543210', '919876543210',
-    '09876543210', '987-654-3210', '9876 543 210', '(+91) 98765 43210', '+91 12345 67890', '00919876543210', '९८७६५४३२१०', '+९१ ९८७६५ ४३२१०',
+    '09876543210', '987-654-3210', '9876 543 210', '(+91) 98765 43210', '+91 12345 67890', '00919876543210', '98765.43210', '98765–43210', '+91 98765  43210', '९८७६५४३२१०', '+९१ ९८७६५ ४३२१०',
   ])('redacts %s', (n) => {
     expect(redact(`call ${n}.`)).toBe('call [PHONE_1].');
   });
@@ -38,6 +45,13 @@ describe('email and PAN', () => {
     expect(redact('Mail asha.rao+x@example.co.in. PAN ABCDE1234F')).toBe('Mail [EMAIL_1]. PAN [PAN_1]');
     expect(redact('pan abcde1234f')).toBe('pan [PAN_1]');
     expect(redact('@handle and a @ b and x@y')).toBe('@handle and a @ b and x@y');
+  });
+  it('stays linear with very many matches', () => {
+    const text = '9876543210,'.repeat(100_000);
+    const started = performance.now();
+    const s = new RedactionSession();
+    expect(s.redact(text).startsWith('[PHONE_1],[PHONE_1],')).toBe(true);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
   it('stays linear on hostile input', () => {
     const t = performance.now();
