@@ -4,6 +4,10 @@
  * GCRA is a token bucket stored as one number per key: the "theoretical arrival time" (tat) of the
  * next request if traffic were perfectly even. The clock is Redis's own, so replicas cannot disagree.
  *
+ * The bucket alone refills while slow calls are running: at 5 per minute and 3 s per call, a sixth
+ * call in the same minute would pass. So the request limit also counts within a minute that starts
+ * with the first request. The bucket in turn stops the double burst at the edge between two minutes.
+ *
  * KEYS  1 rpm key, 2 tpm key, 3 daily spend hash, 4 monthly spend hash   (all in one cluster slot)
  * ARGV  1 rpm interval ms, 2 rpm burst, 3 tpm interval ms (0 = no limit), 4 tpm burst, 5 token cost,
  *       6 daily rupee grant, 7 daily token grant, 8 monthly rupee grant, 9 monthly token grant ('' = none)
@@ -32,15 +36,23 @@ local function gcra(key, interval, burst, cost)
   return tat + cost * interval, 0
 end
 
-local rpm_tat, wait = gcra(KEYS[1], tonumber(ARGV[1]), tonumber(ARGV[2]), 1)
-if not rpm_tat then return {1, math.ceil(wait), 'rpm'} end
+-- The request limit is stored as "tat:start of the minute:requests in it".
+local rpm_state = redis.call('GET', KEYS[1]) or ''
+local tat, start, count = string.match(rpm_state, '^([%d.]+):([%d.]+):(%d+)$')
+tat, start, count = math.max(tonumber(tat or '0'), now), tonumber(start or '0'), tonumber(count or '0')
+if now - start >= 60000 then start, count = now, 0 end
+local burst = tonumber(ARGV[2])
+local wait = tat - now - (burst - 1) * tonumber(ARGV[1])
+if count >= burst then wait = math.max(wait, start + 60000 - now) end
+if wait > 0 then return {1, math.ceil(wait), 'rpm'} end
+local rpm_tat = tat + tonumber(ARGV[1])
 local tpm_tat = nil
 if tonumber(ARGV[3]) > 0 then
   tpm_tat, wait = gcra(KEYS[2], tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]))
   if not tpm_tat then return {1, math.ceil(wait), 'tpm'} end
 end
 -- Both limits passed: only now is anything written, so a refused request costs nothing.
-redis.call('SET', KEYS[1], string.format('%.3f', rpm_tat), 'PX', math.ceil(rpm_tat - now) + 1000)
+redis.call('SET', KEYS[1], string.format('%.3f:%.3f:%d', rpm_tat, start, count + 1), 'PX', math.ceil(math.max(rpm_tat, start + 60000) - now) + 1000)
 if tpm_tat then redis.call('SET', KEYS[2], string.format('%.3f', tpm_tat), 'PX', math.ceil(tpm_tat - now) + 1000) end
 return {0, 0, ''}
 `;

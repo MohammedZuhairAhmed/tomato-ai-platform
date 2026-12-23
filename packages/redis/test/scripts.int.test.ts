@@ -17,21 +17,39 @@ const admit = (team: string, over: Partial<Parameters<LimiterScripts['admit']>[1
   s.admit(k(team), { rpm: 5, tpm: null, tokens: 0, daily: none, monthly: none, ...over });
 
 describe('ADMIT', () => {
-  it('rpm 5: exactly five of twenty concurrent requests pass, and the wait is one interval', async () => {
+  it('rpm 5: exactly five of twenty concurrent requests pass, and the wait is the rest of the minute', async () => {
     const team = randomUUID();
     const r = await Promise.all(Array.from({ length: 20 }, () => admit(team)));
     expect(r.filter((x) => x.code === 0)).toHaveLength(5);
     const refused = r.filter((x) => x.code === 1);
-    for (const x of refused) expect(x.retryAfterMs).toBeGreaterThan(11_000);
-    for (const x of refused) expect(x.retryAfterMs).toBeLessThanOrEqual(12_000);
+    for (const x of refused) expect(x.retryAfterMs).toBeGreaterThan(59_000);
+    for (const x of refused) expect(x.retryAfterMs).toBeLessThanOrEqual(60_000);
   });
-  it('refills at the steady rate', async () => {
+  /** Moves the stored state into the past, which is the same as waiting. */
+  const wait = async (team: string, ms: number) => {
+    const [tat, start, n] = ((await redis.get(k(team).rpm)) as string).split(':').map(Number) as [number, number, number];
+    await redis.set(k(team).rpm, `${tat - ms}:${start - ms}:${n}`);
+  };
+  it('slow callers get no sixth request within the minute either', async () => {
     const team = randomUUID();
-    for (let i = 0; i < 600; i++) await admit(team, { rpm: 600 });
-    await new Promise((r) => setTimeout(r, 320));
-    let ok = 0;
-    for (let i = 0; i < 20; i++) if ((await admit(team, { rpm: 600 })).code === 0) ok++;
-    expect(ok).toBeGreaterThanOrEqual(3);
+    for (let i = 0; i < 5; i++) {
+      expect((await admit(team)).code).toBe(0);
+      await wait(team, 5000);
+    }
+    const sixth = await admit(team);
+    expect(sixth.code).toBe(1);
+    expect(sixth.retryAfterMs).toBeGreaterThan(34_000);
+    await wait(team, 35_000);
+    expect((await admit(team)).code).toBe(0);
+  });
+  it('gives no double burst at the edge of two minutes', async () => {
+    const team = randomUUID();
+    await admit(team);
+    await wait(team, 58_000);
+    for (let i = 0; i < 4; i++) expect((await admit(team)).code).toBe(0);
+    await wait(team, 3000);
+    const next = await Promise.all(Array.from({ length: 5 }, () => admit(team)));
+    expect(next.filter((r) => r.code === 0).length).toBeLessThanOrEqual(2);
   });
   it('checks budgets first and names the one that is used up', async () => {
     const team = randomUUID();
