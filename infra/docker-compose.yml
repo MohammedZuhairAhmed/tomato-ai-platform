@@ -1,4 +1,4 @@
-# The whole platform on one machine:  docker compose -f infra/docker-compose.yml up -d --build --wait
+# The whole platform on one machine:  docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
 # Everything is reachable through Caddy on http://localhost:8000. The other ports are open on this
 # computer only, for tests and for looking around. Memory limits add up to about 7 GB.
 name: tomato
@@ -56,7 +56,7 @@ services:
     logging: *logging
     command: [redis-server, --maxmemory, 256mb, --maxmemory-policy, noeviction, --appendonly, 'yes', --appendfsync, everysec]
     volumes: ['redis:/data']
-    ports: ['127.0.0.1:6379:6379']
+    ports: ['127.0.0.1:${REDIS_PORT:-6379}:6379']
     mem_limit: 384m
     healthcheck: &redis-health { test: [CMD, redis-cli, ping], interval: 3s, timeout: 3s, retries: 30 }
 
@@ -191,11 +191,12 @@ services:
     mem_limit: 512m
     healthcheck: *app-health
 
+  # Fast by default, as the tests expect. The load test sets 200 and 20 (see README).
   provider-standin:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: provider-standin } }
     image: ${IMAGE_PREFIX:-tomato}/provider-standin:${IMAGE_TAG:-local}
-    environment: { PORT: 9100, HOST: 0.0.0.0, STANDIN_TTFB_MS: '${STANDIN_TTFB_MS:-200}', STANDIN_CHUNK_MS: '${STANDIN_CHUNK_MS:-20}', HEALTH: 9100/healthz }
+    environment: { PORT: 9100, HOST: 0.0.0.0, STANDIN_TTFB_MS: '${STANDIN_TTFB_MS:-5}', STANDIN_CHUNK_MS: '${STANDIN_CHUNK_MS:-1}', HEALTH: 9100/healthz }
     depends_on: {}
     ports: ['127.0.0.1:9100:9100']
     mem_limit: 256m

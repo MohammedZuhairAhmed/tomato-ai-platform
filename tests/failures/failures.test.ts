@@ -16,12 +16,13 @@ const compose = process.env.INFRA === 'compose';
 const root = `${import.meta.dirname}/../..`;
 type Infra = 'postgres' | 'redis' | 'kafka' | 'clickhouse';
 type App = 'worker' | 'gateway-1' | 'gateway-2';
-const docker = (...args: string[]) => run('docker', ['compose', '-f', 'infra/docker-compose.yml', ...args], { cwd: root });
+const docker = (...args: string[]) => run('docker', ['compose', '--env-file', '.env', '-f', 'infra/docker-compose.yml', ...args], { cwd: root });
 const down = async (s: Infra) => (compose ? docker('stop', ...(s === 'redis' ? ['redis', 'redis-cache'] : [s])) : run('scripts/native/infra.sh', ['down', s], { cwd: root }));
 // The scripts leave servers running in the background, so their output must not be waited for.
 const up = async (s: Infra) => (compose ? docker('up', '-d', '--wait', ...(s === 'redis' ? ['redis', 'redis-cache'] : [s])) : run('bash', ['-c', `scripts/native/infra.sh up ${s} >/dev/null 2>&1`], { cwd: root }));
 const stopApp = async (a: App) => (compose ? docker('stop', a) : run('scripts/native/apps.sh', ['stop', a], { cwd: root }));
-const startApp = async (a: App) => (compose ? docker('up', '-d', '--wait', a) : run('bash', ['-c', `scripts/native/apps.sh start ${a} >/dev/null 2>&1`], { cwd: root }));
+// Without --no-deps, compose would also start the stores that a test has just stopped.
+const startApp = async (a: App) => (compose ? docker('up', '-d', '--wait', '--no-deps', a) : run('bash', ['-c', `scripts/native/apps.sh start ${a} >/dev/null 2>&1`], { cwd: root }));
 
 const { db, pool } = createDb({ name: 'failures' });
 let admin: AdminClient;
@@ -83,7 +84,7 @@ describe('Kafka down', () => {
       expect(statuses.at(-1)).toBe(429);
       await stopApp('gateway-2');
       await startApp('gateway-2');
-      expect((await ready(GATEWAY_2)).ready).toBe(true);
+      expect(await ready(GATEWAY_2)).toMatchObject({ ready: true, kafka: false });
       expect((await ask(warm, `restarted ${uid()}`, {}, {}, GATEWAY_2)).status).toBe(200);
     } finally {
       await up('kafka');

@@ -7,3 +7,9 @@ node_modules
 .env
 .data
 reports
+# Not used by any image. Without these lines, a new log or a changed test would rebuild all of them.
+logs
+docs
+infra
+tests
+*.md

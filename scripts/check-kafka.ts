@@ -2,7 +2,7 @@
  * Checks the parts of Kafka that the tests with the stand-in broker cannot: the real broker, the
  * Docker listeners, log compaction, and that messages survive a restart.
  *
- *   docker compose -f infra/docker-compose.yml up -d --wait kafka
+ *   docker compose --env-file .env -f infra/docker-compose.yml up -d --wait kafka
  *   pnpm check:kafka
  *
  * It uses its own temporary topic and removes it. It restarts the `kafka` container once.
@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { connect, connectionConfig, consumeBatch, ensureTopics, EventProducer, RdKafka, sleep } from '@tomato/kafka';
 import { CONFIG_TOPICS, envStr, TOPICS } from '@tomato/shared';
 
-const COMPOSE = ['compose', '-f', 'infra/docker-compose.yml'];
+const COMPOSE = ['compose', '--env-file', '.env', '-f', 'infra/docker-compose.yml'];
 const BIN = '/opt/kafka/bin';
 const topic = `check-${Date.now()}`;
 let failed = 0;
