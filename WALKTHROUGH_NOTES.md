@@ -44,7 +44,7 @@ Team isolation is checked three times: in the key, in the query, and in code bef
 2. **Vector lookups in Postgres.** Every cacheable miss compares against the team's stored questions. Next steps: a partition and index per large team, then read replicas or a separate vector store.
 3. **One very busy team in Redis.** All its counters sit in one slot. Split the counter.
 
-Gateways scale by adding copies. Kafka and ClickHouse are far from their limits.
+Gateways scale by adding copies: one core carries about 200 streams (measured), and the Kubernetes files add pods by themselves at 60% CPU. Kafka and ClickHouse are far from their limits.
 
 ## 5. How do budgets stay accurate with streaming and many requests at once?
 

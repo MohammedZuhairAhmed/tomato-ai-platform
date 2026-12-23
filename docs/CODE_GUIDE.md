@@ -43,6 +43,17 @@ Where things live and how one request travels. Read the files in this order and 
 | Error classes: whose fault is it? | `apps/gateway/src/providers/http.ts`, `types.ts` |
 | All numbers in one place | `apps/gateway/src/settings.ts` |
 
+## Tracing, logs, scaling
+
+| What | Where |
+|---|---|
+| Where the trace id comes from | `packages/shared/src/ids.ts` `incomingTrace` |
+| The log format, and what is cleaned | `packages/shared/src/log.ts`; the gateway writes it through `apps/gateway/src/logger.ts` |
+| The line for each request | `apps/gateway/src/steps/finalize.ts` `logRequest`; for each failed provider call `steps/execute.ts` |
+| Everything about one id | `scripts/trace.ts`, `packages/analytics/src/queries.ts` `findTraceId` |
+| Load up to the limit | `scripts/stress.ts` |
+| Kubernetes | `infra/k8s/`, `scripts/k8s.sh` |
+
 ## The other apps
 
 | App | Start reading at |
@@ -66,5 +77,7 @@ Where things live and how one request travels. Read the files in this order and 
 | `pnpm test:e2e` | `tests/e2e/`: the contract and every feature through HTTP | the running system |
 | `pnpm test:failures` | `tests/failures/`: stops each store and checks that requests go on | the running system |
 | `pnpm loadtest` | 50 streams at a time | the running system |
+| `pnpm stress` | More and more load, until the target breaks | the running system |
+| `scripts/k8s.sh load`, `roll`, `crash` | Scaling, replacing and losing gateways under load | a local cluster |
 | `pnpm check:kafka` | What only a real broker can show | Docker |
 | `scripts/smoke.sh` | 22 checks with curl against `$BASE_URL` | a running system anywhere |

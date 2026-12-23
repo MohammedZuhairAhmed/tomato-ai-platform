@@ -17,6 +17,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # kubectl is part of the runner. This renders the files, it does not need a cluster.
+      - run: for d in local/stores migrate local production/config production; do kubectl kustomize "infra/k8s/$d" > /dev/null || exit 1; done
+      - run: cmp infra/clickhouse/small.xml infra/k8s/local/stores/small.xml
 
   secrets:
     runs-on: ubuntu-latest
@@ -36,12 +39,14 @@ jobs:
         with: { node-version-file: .nvmrc, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: cp .env.example .env
-      - run: STANDIN_TTFB_MS=5 STANDIN_CHUNK_MS=1 docker compose -f infra/docker-compose.yml up -d --build --wait
+      - run: STANDIN_TTFB_MS=5 STANDIN_CHUNK_MS=1 docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
       - run: scripts/smoke.sh
+      # The admin tests need the built app and skip themselves without it.
+      - run: pnpm build
       - run: pnpm test:integration
-      - run: mkdir -p logs && docker compose -f infra/docker-compose.yml logs --no-log-prefix gateway-1 gateway-2 > logs/gateway.log
+      - run: mkdir -p logs && docker compose --env-file .env -f infra/docker-compose.yml logs --no-log-prefix gateway-1 gateway-2 > logs/gateway.log
       - run: GATEWAY_LOGS=logs pnpm test:e2e
       - run: pnpm check:kafka
       - run: INFRA=compose pnpm test:failures
       - if: failure()
-        run: docker compose -f infra/docker-compose.yml logs --tail 200
+        run: docker compose --env-file .env -f infra/docker-compose.yml logs --tail 200

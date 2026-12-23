@@ -11,6 +11,8 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 | [ARCHITECTURE.md](ARCHITECTURE.md) | What it does, how and why, with diagrams |
 | [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md) | Where each part lives, and one request step by step |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | What changed while building, provider facts, known gaps |
+| [docs/DEBUGGING.md](docs/DEBUGGING.md) | From a trace id to the cause: tracing and logs |
+| [infra/k8s/README.md](infra/k8s/README.md) | Kubernetes with autoscaling |
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Every requirement and decision, with the test that covers it |
 | [WALKTHROUGH_NOTES.md](WALKTHROUGH_NOTES.md) | Short answers to the likely questions |
 | [AI_USAGE.md](AI_USAGE.md) | What the AI wrote, and what a person checked |
@@ -19,11 +21,11 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) with at least 6 GB of memory (Settings, Resources). Nothing else has to be installed.
 
-> The Docker setup was written on a machine that could not download Docker images, so **nobody has run it yet**. The same programs were run and tested there without Docker. If a step below behaves differently from what it says, that is the place to look first.
+> First run on 24 December 2026 on a Mac with Apple silicon; see [docs/TEST_REPORT.md](docs/TEST_REPORT.md). If other containers are running, give Docker more than 8 GB or build the images one at a time (`docker compose --env-file .env -f infra/docker-compose.yml build <service>`): building all of them at once can use up the memory.
 
 ```bash
 cp .env.example .env
-docker compose -f infra/docker-compose.yml up -d --build --wait
+docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait
 ```
 
 Run it from this folder. The first time it downloads images and builds eight of our own. It ends when everything is healthy:
@@ -63,7 +65,7 @@ And the parts of Kafka that could only be tested here (needs Node, see "Tests" b
 | `editor@tomato.test` | `editor-local-only` | Prompts, evals, team policies |
 | `viewer@tomato.test` | `viewer-local-only` | Look |
 
-**If something fails:** `docker compose -f infra/docker-compose.yml ps -a` shows which service, `... logs migrate` or `... logs gateway-1` shows why. A port that is already taken (5432 and 6379 are common) is named in the error. `... down -v` removes everything, data included.
+**If something fails:** `docker compose --env-file .env -f infra/docker-compose.yml ps -a` shows which service, `... logs migrate` or `... logs gateway-1` shows why. A port that is already taken (5432 and 6379 are common) is named in the error; for 6379, change `REDIS_PORT` and `REDIS_URL` in `.env`. `... down -v` removes everything, data included.
 
 ## Use it
 
@@ -85,6 +87,14 @@ Any OpenAI client works with `base_url = http://localhost:8000/v1` and a team ke
 | `"prompt_id": "refund-resolution"`, `"variables": {...}` | The live version of a stored prompt; `refund-resolution@2` for a fixed one |
 
 Response headers: `x-tomato-provider`, `x-tomato-route`, `x-tomato-cache`, `x-tomato-fallback`, `x-tomato-trace-id`, and more in [ARCHITECTURE.md](ARCHITECTURE.md#6-api-contract).
+
+**Follow one request.** Every answer, errors included, has its trace id in `x-request-id` (the OpenAI SDKs show it as `_request_id`), and errors also have it in `error.trace_id`. That one key finds the spans, the provider's own id, the charge and the log lines of every service:
+
+```bash
+pnpm trace 01a2a4a6bffc3636cae77e851f2b0526
+```
+
+You can send your own: a `traceparent`, or a UUID as `x-request-id`. More in [docs/DEBUGGING.md](docs/DEBUGGING.md).
 
 **MCP server** (`http://localhost:8000/mcp`, token `MCP_TOKEN` from `.env`), read only:
 
@@ -136,7 +146,39 @@ Two of these differences are waiting, not work. The gateway holds the first byte
 
 **Method.** Measured on 23 December 2026 on one 4-core Linux machine without Docker. `pnpm loadtest` keeps 50 streams open against one gateway while two gateways, the workers and all stores run on the same machine. The provider is the stand-in, set to 200 ms until the first token and 20 ms between pieces. Every question is new, so nothing is answered from the cache. Half of the requests go through the cache lookup, half cannot use it. Overhead is the total time minus the time spent waiting for a provider, measured inside the gateway for every request and stored on its trace.
 
-To repeat it: `STANDIN_TTFB_MS=200 STANDIN_CHUNK_MS=20 docker compose -f infra/docker-compose.yml up -d provider-standin`, then `pnpm loadtest`. `RAMP_MS=0` starts all streams in the same instant. In the first second after a gateway starts, a burst sees 60 to 100 ms, until connections are open and the code is compiled; the script warms up first.
+### How much one gateway carries
+
+`pnpm stress` raises the load step by step, on the same machine, with the same stand-in. Half of the requests go to each provider, and half use the cache path. All 24 December 2026, no request failed in any step, and every answered request was charged in the ledger.
+
+| Streams open, 1 gateway | Added at p50 / p95 | CPU of the gateway | Memory |
+|---|---|---|---|
+| 100 | 6.5 / 15.6 ms | 0.46 cores | 189 MB |
+| **200** | 9.7 / **28.7 ms** | 0.78 cores | 241 MB |
+| 300 | 29.0 / 107.2 ms | 1.12 cores | 274 MB |
+
+| Streams open, 2 gateways | Added at p50 / p95 | CPU of each | Memory of each |
+|---|---|---|---|
+| 200 | 7.3 / 16.9 ms | 0.51 cores | 175 MB |
+| 400 | 13.1 / 55.4 ms | 0.84 cores | 189 MB |
+| 600 | 38.4 / 154.9 ms | 0.89 cores | 214 MB |
+
+| Short answers without streaming | Requests per second | Added at p50 / p95 | CPU of each |
+|---|---|---|---|
+| 1 gateway, 50 at a time | 243 | 4.2 / 15.8 ms | 0.55 cores |
+| 1 gateway, 100 at a time | 432 | 13.5 / 64.0 ms | 0.82 cores |
+| 2 gateways, 100 at a time | 515 | 2.6 / 11.5 ms | 0.54 cores |
+| 2 gateways, 200 at a time | 922 | 13.4 / 58.7 ms | 0.72 cores |
+
+So one gateway carries **about 200 streams, or about 250 short requests a second**, within the target. The next limit is its one CPU core: a gateway is one Node process, and writing 50 small pieces a second to every stream is most of the work. Beyond that, nothing fails, it gets slower. The answer is another gateway, which is what the [Kubernetes setup](infra/k8s/README.md) does by itself. Two gateways with 400 streams were just over the target (55 ms). From there on, the two gateways, the stand-in, the test and all stores were competing for the four cores of this machine.
+
+To run it, set `DAILY_CAP_INR_EVAL=100000` in `.env`, because the test spends more play money than test teams may in a day. Then:
+
+```bash
+STANDIN_TTFB_MS=200 STANDIN_CHUNK_MS=20 docker compose --env-file .env -f infra/docker-compose.yml up -d provider-standin gateway-1 gateway-2
+pnpm stress                    # streams.  SHAPE=short pnpm stress  for short answers
+```
+
+To repeat the first test: `STANDIN_TTFB_MS=200 STANDIN_CHUNK_MS=20 docker compose --env-file .env -f infra/docker-compose.yml up -d provider-standin`, then `pnpm loadtest`. `RAMP_MS=0` starts all streams in the same instant. In the first second after a gateway starts, a burst sees 60 to 100 ms, until connections are open and the code is compiled; the script warms up first.
 
 ## Tests
 
@@ -145,6 +187,7 @@ You need Node 22 and pnpm 10 (`npm install -g pnpm@10.28.0`).
 ```bash
 pnpm install
 pnpm lint && pnpm typecheck && pnpm test     # needs nothing running
+pnpm --filter @tomato/admin build            # without it the admin tests are skipped
 pnpm test:integration                        # these three need the running system
 pnpm test:e2e
 INFRA=compose pnpm test:failures             # stops and starts the stores one by one
@@ -153,12 +196,16 @@ INFRA=compose pnpm test:failures             # stops and starts the stores one b
 ### Develop
 
 ```bash
-docker compose -f infra/docker-compose.yml up -d --wait postgres redis redis-cache kafka clickhouse
+docker compose --env-file .env -f infra/docker-compose.yml up -d --wait postgres redis redis-cache kafka clickhouse
 pnpm install && pnpm db:migrate && pnpm topics && pnpm db:seed
 pnpm dev                                     # everything in watch mode, gateway on 8080, admin on 3000
 ```
 
 **Without Docker** (this is how it was tested): `scripts/native/infra.sh` runs the stores as normal programs, with a small stand-in for Kafka and an embedded ClickHouse, and `scripts/native/apps.sh` runs the built apps. The top of each script says what it needs. This is for Linux.
+
+## Kubernetes
+
+`scripts/k8s.sh up` starts the whole platform in a cluster on your computer, and `scripts/k8s.sh load` shows it scale up under load and down again. How it works, and what is proven so far: [infra/k8s/README.md](infra/k8s/README.md).
 
 ## Deploy
 

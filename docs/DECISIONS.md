@@ -1,6 +1,6 @@
 # Technical decisions made while building
 
-[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D24. This page records what changed while the code was written, and the facts about the providers that the code relies on.
+[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D25. This page records what changed while the code was written, and the facts about the providers that the code relies on.
 
 ## 1. Where the first design changed
 
@@ -14,6 +14,7 @@
 | D17 Cache | HNSW index | Exact scan over the rows that match all filters | Measured: with many teams in one table the index collected 40 rows of other teams, filtered them all out and found nothing |
 | D17 Cache | Temperature must be ≤ 0.3 | A request without a temperature is cacheable too | Most callers never send one. An explicit 0.7 is still never cached |
 | D18 Aadhaar | Only numbers with a valid checksum | Every 12-digit number | Nine of ten made-up numbers fail the checksum and would have reached the provider |
+| D13 Usage never lost | The worker's position in a topic is in Postgres | The same, and `pnpm topics` forgets the position of a topic that had to be created again | Found by the stress test, which compares answers with charges: after Kafka lost its data, an old position skipped the first new messages |
 | D24 Provider keys | One key per provider | A small ordered pool | A revoked key or an empty account should not take a provider away |
 
 ## 2. Rules that are easy to miss
@@ -29,6 +30,9 @@
 - **An unknown message field is not passed on.** It could carry personal data past the redaction.
 - **Promotion looks at the newest eval result of every model.** A failure on one model cannot be hidden by a later run on another.
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
+
+- **An id is never cleaned.** A trace id with ten digits in a row looks like a phone number. The gateway's log changed about one id in fifty until 24 December, and that line could no longer be found.
+- **The edge in Kubernetes asks gateways in turn,** not the least busy one. A pod that crashed has nothing open and would look like the best choice until DNS forgets it.
 
 ## 3. What the platform cannot catch
 

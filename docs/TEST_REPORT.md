@@ -1,38 +1,88 @@
 # Test report
 
-Result of testing on **23 December 2026**, from a clean copy unpacked from the zip and installed by following the README (the "without Docker" way). The suites ran one after the other on one fresh database. A few tests that were added or changed late ran again afterwards, together with their whole file. The failure suite first stopped at one test because the test shell did not know where the ClickHouse engine was installed; the start script now remembers that, and all eight passed.
+Three rounds of testing:
 
-## Read this first
+- **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. **This code has not run in Docker yet.** Section "Tracing, logs, stress and Kubernetes".
 
-**Not tested, because it could not be done on the build machine:**
+- **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server. The section below is about this round.
+- **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Run on a Mac with Docker, 24 December 2026
+
+The machine: Mac with Apple silicon, Docker 29.2 in Colima (4 CPUs, 8 GB for the virtual machine, about 4 GB of it used by other projects), Node 22.16, pnpm 10.28. All images were built for ARM. Every model call went to the stand-in (`USE_STANDIN=true`).
+
+| Step | Final result | On the way there |
+|---|---|---|
+| `docker compose ... up -d --build --wait` | Passed, all services healthy, `migrate` exited with 0 | Port 6379 was taken on this Mac, so `.env` uses `REDIS_PORT=6390`. See "Memory" below |
+| `scripts/smoke.sh` | 22 passed, 0 failed | |
+| `pnpm lint`, `pnpm typecheck` | clean | |
+| `pnpm test` | 410 of 410 passed | |
+| `pnpm check:kafka` | All checks passed (6 of 6), on the real broker | |
+| `pnpm test:integration` | 77 of 77 passed, none skipped | First 34 passed, 43 skipped, one file failed. See 1, 2 and 3 |
+| `pnpm test:e2e` | 124 of 124 passed | First 123 of 124. See 4 |
+| `INFRA=compose pnpm test:failures` | 8 of 8 passed | See 5 |
+
+After the last change the images were built again, and the Kafka check, integration, e2e and failure suites ran once more in this order on them: all passed. The changed worker test did not run again on the setup without Docker.
+
+Then the commands changed to `docker compose --env-file .env ...` (see 6). With that, `scripts/smoke.sh` (22 of 22), `pnpm check:kafka` (6 of 6) and `INFRA=compose pnpm test:failures` (8 of 8) ran again and passed, as did `pnpm lint`, `pnpm typecheck` and `pnpm build`. Integration and e2e were not repeated after this change.
+
+What had to be fixed:
+
+| | Problem | Fix |
+|---|---|---|
+| 1 | The worker tests expected the broker to create topics by itself. The stand-in does, real Kafka here does not | The test creates its topics, and deletes them afterwards |
+| 2 | 21 admin tests skip themselves, without failing, when the admin app is not built | Built it first: `pnpm --filter @tomato/admin build`. Now in the README, and the GitHub workflow runs `pnpm build` before these tests. `pnpm build` passed on the Mac; the workflow itself has not run |
+| 3 | One trace test waited for the second of three inserts and then read the third | It waits for the last one. The checks are the same |
+| 4 | The stand-in answered after 200 ms in Compose, the load test's value. One test needs more than 20 requests during a switch and got 15 | Compose now uses 5 ms and 1 ms, the stand-in's own defaults and the values in the GitHub workflow |
+| 5 | "A gateway can start while Kafka is down" would have started Kafka too, because compose starts what a service depends on | Found by reading, and changed before the first run: the test uses `--no-deps` and checks that Kafka is away. Docker's event log shows the gateway restarting while Kafka was stopped |
+| 6 | Compose did not read `.env` for `${...}` values, so `POSTGRES_PASSWORD`, `SITE_ADDRESS`, `HTTP_PORT` and others had no effect there | Every command now passes `--env-file .env`: README, ARCHITECTURE.md, the GitHub workflow, the Kafka check and the failure tests |
+| 7 | A new log or a changed test caused all images to be built again | `.dockerignore` leaves them out |
+
+**Memory.** When all images are built again at the same time while the system and other projects are running, 8 GB is not enough. That happened once in this round: the virtual machine ran out of memory, and Linux stopped two containers of other projects, which Docker started again. Building one image at a time (`docker compose --env-file .env -f infra/docker-compose.yml build <service>`) worked.
+
+## Tracing, logs, stress and Kubernetes, 24 December 2026
+
+One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs, a small stand-in for Kafka, an embedded ClickHouse engine. Every model call went to the stand-in.
+
+| Step | Result |
+|---|---|
+| `pnpm lint`, `pnpm typecheck`, `pnpm build` | clean |
+| `pnpm test` | 414 of 414 passed |
+| `pnpm test:integration` | 77 of 77 passed. Two tests had to be corrected first: one compared two error bodies that now differ in their trace id, and cleaning up after the worker tests took too long on the Kafka stand-in |
+| `pnpm test:e2e` | 136 of 136 passed, 12 of them new (`e2e/tracing`) |
+| `pnpm test:failures` | 8 of 8 passed |
+| `scripts/smoke.sh` | 22 passed, 0 failed |
+
+**The trace id**, all in `e2e/tracing`: it is on answers, in four kinds of errors and at the end of a broken stream; the OpenAI SDK shows it; a caller's UUID is taken over; it finds the spans, the charge in the ledger and the provider call; the provider's own id leads back to it; `pnpm trace` shows a turn of the refund agent with spans, log lines and charges in one list.
+
+**The logs**: format, levels and cleaning in `shared/test/log` and `gateway/test/logger`; a failed call, a refused request and an agent turn in `e2e/tracing`; no personal data in `e2e/guardrails`.
+
+**The stress test**: numbers in the [README](../README.md#how-much-one-gateway-carries). About 34,000 requests in six runs, and none failed. Every one was charged, the last ones half a second after the load ended, except for 3 in the very first run (next paragraph). Three minutes at 100 streams: memory stayed at 176 and 254 MB, and the added time did not grow.
+
+**What the stress test found.** In its first run, 3 of 1,076 answers had no charge. The Kafka stand-in had been restarted and was empty, but Postgres still held the old reading positions, so the first messages were skipped. With a real broker the same happens after its data is lost or a topic is made again. `pnpm topics`, which runs on every deploy, now forgets the position of every topic it creates. The Kafka stand-in cannot create topics, so this fix itself is **not tested**.
+
+**Kubernetes**: no cluster was available, so this is what is proven and what is not.
+
+| | |
+|---|---|
+| Proven | Every file passes the API schemas of Kubernetes 1.30 and 1.37, in strict mode. Selectors, ports, names and patches fit together, checked by a small program that does what `kubectl kustomize` does |
+| Proven, with real processes instead of pods | The edge's Caddyfile (Caddy 2.6), with DNS changed by hand under 60 open streams: a third gateway got its share within seconds (20, 20 and 20 streams), one was taken out and stopped as Kubernetes does it, and **none of 540 requests failed** |
+| Seen, and not solved | A gateway killed without warning, while DNS still lists it: its own 30 streams are lost, and after that many requests got a 502, because this old Caddy cannot send a request a second time. The image `caddy:2` is newer. `scripts/k8s.sh crash` will show |
+| Not tested | The files in a cluster, `scripts/k8s.sh`, the autoscaler itself, the production files |
+
+## Still not tested
 
 | What | Why it matters | How to close it |
 |---|---|---|
-| **The Docker setup** (`docker compose up`, all Dockerfiles, ARM images) | It is the first thing you will run. The compose file was read by `docker compose config` without errors, and the build steps inside the Dockerfiles were tried one by one without Docker. No image was built and no container started | `docker compose ... up -d --build --wait`, then `scripts/smoke.sh` |
-| **Real Kafka** | Tests used the mock broker built into librdkafka. It keeps messages in memory, never compacts and forgets everything on a restart | `pnpm check:kafka`, six checks against the real broker |
-| **The official ClickHouse server** | Tests used the same engine embedded in Python (chDB) behind a small HTTP server. The queries are real, the server is not | Open the dashboard after some requests |
 | **Real OpenAI and Anthropic APIs** | Only our stand-in was called. It follows the providers' documentation as read on 23 December. Real token counts, prices, error texts and stream timing are unproven | Set keys, `USE_STANDIN=false`, run `scripts/smoke.sh` |
 | **The cache threshold with real embeddings** | The stand-in's embeddings are word counts. 0.95 may be too strict or too loose | Try some real question pairs |
 | **The admin pages in a browser** | Pages were fetched and their content checked. Nobody has looked at them | Click through once |
+| **The load and stress tests in Docker** | All numbers are from Linux without Docker | `pnpm loadtest` and `pnpm stress`, see README |
+| **Kubernetes in a cluster** | See above | `scripts/k8s.sh up`, `load`, `roll`, `crash` |
+| **Tracing and logs in Docker** | The code is newer than the last Docker run | All suites again, as in "Run on a Mac" |
 | **Deployment, HTTPS, GitHub workflows** | Written, never run | |
 
-The machine: 4 cores, Linux on Intel, Node 22, Postgres 16 with pgvector 0.6 (compose uses a newer one), Redis 7, Caddy 2.6 for the proxy rules.
-
 **Words used below.** *Passed*: built, and the named test ran and passed. *Partly built*: a part is missing, and the row says which. *Not built*: there is no code for it. *Not tested*: the code exists and nothing has run it.
-
-## Totals
-
-| Suite | Result | What it is |
-|---|---|---|
-| `pnpm lint`, `pnpm typecheck` | clean | |
-| `pnpm test` | 410 of 410 passed | Unit tests |
-| `pnpm test:integration` | 77 of 77 passed | Against running Postgres, Redis, Kafka stand-in, ClickHouse engine |
-| `pnpm test:e2e` | 124 of 124 passed | HTTP against two gateways and all services |
-| `pnpm test:failures` | 8 of 8 passed | Each store and process stopped while requests run |
-| `scripts/smoke.sh` | 22 of 22 | Through the Caddy proxy, on one address |
-| `pnpm loadtest` | 500 streams, 0 failed, 9.5 ms added at p95 (target: under 50) | |
-
-Memory in use by everything together (two gateways, all apps, all stores) after these runs: about 1.4 GB (1.4 GB used on the whole machine; 2.1 GB when each process is counted alone, shared parts twice). Docker will need more: the limits in the compose file add up to 7.9 GB, which is a ceiling and not what is used.
 
 ## The hackathon's contract
 
@@ -71,6 +121,8 @@ Memory in use by everything together (two gateways, all apps, all stores) after 
 
 ## Load test
 
+From 23 December, on Linux without Docker. Not repeated on the Mac.
+
 | 50 streams at a time, 500 in total, 0 failed | p50 | p95 | p99 |
 |---|---|---|---|
 | **Added by the gateway**, streams start over 3 s | 5.8 ms | **9.5 ms** | 11.4 ms |
@@ -96,19 +148,20 @@ Two of these differences are waiting, not work. The gateway holds the first byte
 | D9 | Credits inside, ₹ outside | Passed | `shared/test/core`: within 1% for many tiny requests |
 | D10 | The gateway meters, the worker prices | Passed | `worker/test/pure`: priced by the card in force at the time |
 | D11 | Debt carries over, admin top-ups | Passed | `worker.int`: opens a new day and carries the debt; top-up ends a denial |
-| D12 | Kafka as event and config bus | Partly tested | All flows ran on the stand-in broker. Real broker: not tested |
+| D12 | Kafka as event and config bus | Passed | `pnpm check:kafka`, `integration`, `e2e` and `failures` on a real broker, 24 December |
 | D13 | Usage never lost | Partly built | Spool and replay passed in `failures`. The provider comparison works on given numbers; fetching them is not built |
 | D14 | Immutable versions, one live pointer, outbox | Passed | `e2e/prompts`: both gateways within seconds, a conflict for the second of two people, no failed request while switching |
 | D15 | Callers pin versions | Passed | `e2e/prompts`; `agent.int`: a chat stays on its first version |
 | D16 | Revoke: block by default, redirect with a note | Passed | `e2e/prompts` |
 | D17 | Two cache layers, team isolation, versioned keys, TTL | Passed, changed | `e2e/cache`. No HNSW index, see DECISIONS.md |
 | D18 | Built-in detectors, team patterns on RE2, allow-list, values put back | Passed | `e2e/guardrails`, `shared/test/pii` |
-| D19 | Span trees in ClickHouse, agent spans, redacted payloads | Passed on the embedded engine | `e2e/platform`: the agent's turn is one tree |
+| D19 | Span trees in ClickHouse, agent spans, redacted payloads | Passed, on the official server too | `e2e/platform`: the agent's turn is one tree |
 | D20 | 14 days hot, then cold storage | Partly built | The 14-day limit is in the table definition and was not waited for. Cold storage is not built |
 | D21 | Eval gate for critical prompts, admin override with a reason | Passed | `e2e/prompts`, `e2e/platform` |
 | D22 | Logins with three roles, audit | Passed | `admin.int`, `e2e/prompts` |
-| D23 | AWS with Docker Compose | Not built | Compose file and workflows are written and not tested |
+| D23 | AWS with Docker Compose | Partly built | The compose file runs on a Mac. Nothing is deployed, the workflows never ran |
 | D24 | Provider key pool | Passed | `e2e/key-pool`, 5 tests; no key in Redis, alerts or traces |
+| D25 | Kubernetes with autoscaling | Partly tested | See "Kubernetes" above. Never run in a cluster |
 
 ### Other parts of the architecture
 
@@ -139,7 +192,7 @@ A second AI model read the design before the build. "Built" means that the point
 | F7 | Cache ignored earlier turns, numbers, format | Built, passed | `e2e/cache`: never a wrong answer |
 | F8 | Lost top-ups, denied teams never freed | Built, passed | `worker.int` |
 | F9 | No start without Kafka | Built, passed | `failures` |
-| F10 | 8 GB machine too small on defaults | Built in part, not tested | Limits in the compose file |
+| F10 | 8 GB machine too small on defaults | Built in part | Limits in the compose file. Running fits; building everything at once beside other projects did not, see "Memory" |
 | F11 | Wrong person's value put back, broken tool JSON | Built, passed | `shared/test/pii`, `e2e/guardrails` |
 | F12 | One team can open the shared breaker | Built in part, passed | `e2e/resilience`: broken tool arguments never open it |
 | F13 | No cap per team; long streams cut | Built | Stream timeouts: `e2e/resilience`. The cap of 100 per team has no test of its own |
@@ -192,7 +245,7 @@ Two more AI reviewers read the code after the first full test run. They found re
 | 11 | Spend counted twice in Redis when the caller left at the wrong moment (the ledger was right) | `gateway/test/steps` |
 | 12 | The caller's own tag went to Kafka uncleaned | `e2e/guardrails` |
 | 13 | The worker image would not have built on a clean install | Clean install from the zip |
-| 14 | Two services built the same Docker image at once | Not tested, needs Docker |
+| 14 | Two services built the same Docker image at once | `docker compose up --build` on 24 December: the gateway image is built once |
 | 15 | An editor could switch redaction off with an allow pattern like `.*` | `db/test/prompts` |
 | 16 | A second rollback brought the newest version back | `db/test/prompts` |
 | 17 | A failed eval on one model could be hidden by a run on another | `db/test/gate.int` |

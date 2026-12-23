@@ -121,6 +121,7 @@ Multi-region active-active · bring-your-own-key (the provider key pool of §8.4
 | D22 | Admin auth | Login with roles (viewer / editor / admin) | Single shared token | Audit trails need identities; risky actions need the admin role |
 | D23 | Hosting | AWS EC2 + Docker Compose for the demo; ECS/MSK/RDS/ElastiCache as the documented production topology | PaaS; managed services in the demo | Real deployment practices within free credits; managed services would cost several times the budget |
 | D24 | Provider keys | A small pool per provider, in configured order; a failing key is switched off or paused and the next one takes over (§8.4) | One key per provider; spreading load over keys | Survives a revoked key or an empty account without a fallback to another provider. It does not raise rate limits: providers count those per organisation |
+| D25 | Autoscaling | Kubernetes files next to Compose (`infra/k8s`): gateways as a StatefulSet that scales on CPU, workers that scale on CPU, our own Caddy as the edge that spreads requests over ready pods (§21.3) | ECS autoscaling; a Deployment behind a Service; scaling on Kafka lag | Runs the same on a laptop and in any cloud. Each gateway keeps a disk for unsent usage events, a Service would send no work to new pods, and the workers' position is in Postgres, not in Kafka. The demo stays on D23 |
 
 ---
 
@@ -248,12 +249,12 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 | `x-tomato-route` | Policy used, e.g. `search/fastest` |
 | `x-tomato-cache` | `hit` / `miss` (also `miss` when the cache was not used) |
 | `x-tomato-fallback` | `true` if a provider other than the first candidate served it |
-| `x-tomato-trace-id` | Trace id for the dashboard |
+| `x-tomato-trace-id`, `x-request-id` | Trace id, on every answer. The second name is the one the OpenAI SDKs show as `_request_id` (§15.6) |
 | `x-tomato-prompt-version` | Prompt version used (clients pin to it) |
 | `x-tomato-prompt-redirected` | `true` when a revoked version was redirected |
 | `x-tomato-credits` | Provisional cost of the request. On streams, where headers go out first, it is on the trace instead |
 
-**Errors** use the OpenAI shape `{ "error": { "message", "type", "code" } }`:
+**Errors** use the OpenAI shape `{ "error": { "message", "type", "code" } }`, with the trace id added as `error.trace_id`:
 
 | Status | `code` | When |
 |---|---|---|
@@ -650,6 +651,14 @@ Gateway → `gateway.traces` (async) → trace sink (consumer group, batched ins
 
 p50/p95 latency, gateway overhead and error rate (per team, provider, model) · spend by team (₹ and credits) and debt · cache hit rate per team · fallback count · circuit-breaker and provider key states (live from Redis) · alerts · DLQ size · usage spool depth · prompt traffic per version · trace explorer with span trees.
 
+### 15.6 One key from end to end
+
+The **trace id** is the only id a person needs. It comes from the caller's `traceparent`, else from an `x-request-id` that is a UUID, else the gateway makes it. It is on every answer and in every error body, on every span, log line and ledger entry, and in the `x-client-request-id` sent to OpenAI. The provider's own request id is stored on the attempt, so a search works from their side too. `pnpm trace <any of these ids>` prints spans, charges and log lines in the order they happened, and the search field in the admin app takes the same ids. Billing never relies on it (§10.7), because a caller can repeat it.
+
+### 15.7 Logs
+
+One JSON object per line from every service, with the same field names (`ts`, `level`, `service`, `instance`, `msg`, `trace_id`, …). The gateway writes one line per request with status, reason, route, model, tokens and the split between our time and the provider's, and one for every provider call that failed or was skipped. Changes of state (breaker, provider key, Kafka, Redis) are logged once, not per request. All text passes the PII detectors; ids do not, because ten digits inside a hex id look like a phone number. Levels, queries and a table from complaint to cause: [docs/DEBUGGING.md](docs/DEBUGGING.md).
+
 ---
 
 ## 16. Kafka: events and the config bus
@@ -824,7 +833,7 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 
 ## 20. Scaling and bottlenecks
 
-**Warm path cost:** one Redis call before the provider and one after it, no Postgres (except a semantic-cache lookup on exact misses of cacheable requests). A refund-agent turn is 2–4 gateway calls (tool loop). Gateway cost is dominated by open streams, not CPU per request.
+**Warm path cost:** one Redis call before the provider and one after it, no Postgres (except a semantic-cache lookup on exact misses of cacheable requests). A refund-agent turn is 2–4 gateway calls (tool loop). Gateway cost is dominated by writing the pieces of open streams, not by the work per request.
 
 **Sketch at 20k requests/s peak** (≈5 s average stream → ~100k concurrent):
 
@@ -832,12 +841,14 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 |---|---|---|---|
 | Provider quotas | Tokens/min per org key | Higher tiers, more organisations (more keys of the same one do not help), per-team caps, queueing for batch callers | **First (outside our control)** |
 | Semantic cache reads | Up to one vector query per cacheable miss | Exact layer first, per-team opt-in, read replicas, dedicated vector store | **First of ours** |
-| Gateway | ~30–50 instances | Replicas | Linear |
+| Gateway | ~650 instances of one core, at 150 open streams each (measured, see below) | Replicas, up to hundreds; then several tokens per write | Linear, but the largest bill |
 | Redis | Tens of k GCRA ops/s | Redis Cluster; team keys share a hash tag; split counters for a very hot team | Third |
 | Kafka | ~40 MB/s of events | Partitions and brokers | Comfortable |
 | ClickHouse | ~1.7B spans/day | Shards, TTL + cold storage | Comfortable |
 | Workers | Event volume | Consumers up to the partition count | Easy |
 | Postgres | Control plane + ledger batches | PgBouncer, separate read/write pools, then separate databases | Connections if pooling is forgotten |
+
+**Measured on 24 December 2026** (`pnpm stress`, README): one gateway, one core, streams of 50 pieces a second. 200 open streams add 28.7 ms at p95 with 0.78 cores; 300 add 107 ms. Short answers: about 250 a second within the target, 430 at the limit. No request failed and no charge was lost in any step. The first sketch of this section guessed 30 to 50 gateways; the measurement says hundreds, because each token is a write to the network. Sending two or three tokens per write would halve that, for a slightly less smooth stream.
 
 ---
 
@@ -869,11 +880,22 @@ This is the plan. The files for it are in the repository (`infra/`, `.github/wor
 
 The application code is unchanged; only endpoints and credentials differ.
 
-### 21.3 Local development
+### 21.3 Kubernetes, with autoscaling
+
+`infra/k8s` runs the same images in any cluster; its [README](infra/k8s/README.md) has the commands. Not yet run in a cluster.
+
+- **Gateway:** 2 to 12 pods, at 60% of one core each. That number comes from the stress test: one gateway carries about 200 streams with 0.8 of a core and stays under 50 ms at p95.
+- **Up** at once and by at most double every 30 seconds, **down** by one pod a minute after five quiet minutes. A leaving pod gets no new requests, finishes its streams for up to 100 seconds and sends its last usage events.
+- **StatefulSet:** each gateway keeps unsent usage events on its own disk (§10.7), and the disk stays when the pod goes.
+- **Edge:** Caddy asks DNS for the ready pods every two seconds and spreads requests, not connections. Without it, a new pod would get no work, because callers reuse their connections.
+- **Workers:** billing and traces scale separately. More copies are safe: Kafka gives each partition to one of them, and jobs that must run alone take a lock in Postgres.
+- **First limit after that:** Postgres connections, about 15 gateways with 10 each. Then PgBouncer.
+
+### 21.4 Local development
 
 ```
 cp .env.example .env
-docker compose -f infra/docker-compose.yml up -d --build --wait     # everything, on http://localhost:8000
+docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait     # everything, on http://localhost:8000
 scripts/smoke.sh
 ```
 
