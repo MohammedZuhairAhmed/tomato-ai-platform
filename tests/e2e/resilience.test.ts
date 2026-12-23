@@ -1,7 +1,7 @@
 /** Provider problems, made by the stand-in or by the chaos header. */
 import { createRedis, keys } from '@tomato/redis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { adminClient, adminTeam, ask, chaos, clearFaults, client, eventually, fault, forgetRequests, hookTeam, providerRequests, sleep, sseEvents, traceOf, uid, WEATHER } from '../helpers.ts';
+import { adminClient, adminTeam, ask, chaos, chat, clearFaults, client, eventually, fault, forgetRequests, hookTeam, providerRequests, sleep, sseEvents, traceOf, uid, WEATHER } from '../helpers.ts';
 
 const redis = createRedis({ timeoutMs: 1000 });
 let key: string;
@@ -50,6 +50,17 @@ describe('chaos header', () => {
     const attempts = t.spans.filter((s) => s.name === 'provider.attempt');
     expect(attempts[0]).toMatchObject({ status: 'error', attributes: { 'gen_ai.system': p, 'tomato.chaos': true } });
     expect(attempts.at(-1)).toMatchObject({ status: 'ok', attributes: { 'gen_ai.system': other(p) } });
+  });
+  it("a caller's broken tool arguments are the caller's problem and never open a breaker", async () => {
+    const messages = [
+      { role: 'user', content: `weather ${uid()}` },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_weather', arguments: '{"city": ' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'sunny' },
+    ];
+    const bad = () => chat(key, { messages, tools: [WEATHER], model: modelOf.anthropic }, chaos('openai'));
+    const all = await Promise.all(Array.from({ length: 12 }, bad));
+    expect(all.map((r) => [r.status, r.body.error?.code])).toEqual(Array(12).fill([400, 'invalid_request']));
+    expect((await ask(key, `fine ${uid()}`, { model: modelOf.anthropic })).headers.get('x-tomato-provider')).toBe('anthropic');
   });
   it('30 chaos requests in a row work, and leave the shared breaker closed', async () => {
     const all = await Promise.all(Array.from({ length: 30 }, () => ask(key, `burst ${uid()}`, {}, chaos('openai'))));

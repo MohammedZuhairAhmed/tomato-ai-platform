@@ -86,6 +86,9 @@ describe('personal data', () => {
       const sent = JSON.stringify((await providerRequests()).map((r) => r.body));
       return sent.includes('[EMPLOYEE_ID_1]') && sent.includes('9000000001') && !sent.includes('9876543210');
     }, 'custom detector');
+    // The caller's own tag goes into the trace, so it is cleaned with the same patterns.
+    const tagged = await ask(t.key, `hello ${uid()}`, {}, { 'x-tomato-user': 'EMP-1234 ravi@example.com' });
+    expect((await traceOf(tagged)).requests[0]?.user).toBe('[EMPLOYEE_ID] [EMAIL]');
   });
 });
 

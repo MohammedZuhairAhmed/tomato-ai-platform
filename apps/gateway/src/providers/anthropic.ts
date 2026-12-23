@@ -1,10 +1,10 @@
 import {
-  ApiError, type AssistantMessage, type ChatChunk, type ChatMessage, type ChatRequest, type ChatResult, contentText, envStr, type FinishReason, makeUsage,
+  ApiError, type AssistantMessage, type ChatChunk, type ChatMessage, type ChatRequest, type ChatResult, contentText, type FinishReason, makeUsage,
   type ModelInfo, type ToolCall, type Usage,
 } from '@tomato/shared';
 import type { Agent } from 'undici';
 import { toClaudeSchema } from './claude-schema.ts';
-import { asProviderError, post, type ProviderResponse, readSse } from './http.ts';
+import { asProviderError, baseUrl, post, type ProviderResponse, readSse } from './http.ts';
 import { type CallOptions, type FaultKind, type ProviderAdapter, ProviderError } from './types.ts';
 
 const DEFAULT_MAX_TOKENS = 4096;
@@ -196,7 +196,7 @@ interface StreamEvent {
 
 export class AnthropicAdapter implements ProviderAdapter {
   readonly name = 'anthropic';
-  private readonly baseUrl = envStr('ANTHROPIC_BASE_URL', 'https://api.anthropic.com');
+  private readonly baseUrl = baseUrl('ANTHROPIC_BASE_URL', 'https://api.anthropic.com', '/anthropic');
   private readonly pool: Agent;
   constructor(pool: Agent) {
     this.pool = pool;

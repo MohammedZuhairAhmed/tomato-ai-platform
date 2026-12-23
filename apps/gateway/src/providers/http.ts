@@ -1,5 +1,10 @@
+import { envBool, envStr } from '@tomato/shared';
 import { Agent, request } from 'undici';
 import { type FaultKind, ProviderError } from './types.ts';
+
+/** The real provider, unless USE_STANDIN=true sends everything to the local stand-in. */
+export const baseUrl = (envName: string, official: string, standinPath: string): string =>
+  envBool('USE_STANDIN') ? `${envStr('STANDIN_URL', 'http://127.0.0.1:9100')}${standinPath}` : envStr(envName, official);
 
 /** One keep-alive pool per provider, so a request never pays for a TLS handshake. */
 export function createPool(connections: number): Agent {

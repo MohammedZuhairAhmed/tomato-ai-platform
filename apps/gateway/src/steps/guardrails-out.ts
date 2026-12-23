@@ -1,4 +1,5 @@
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import formatsPlugin from 'ajv-formats';
 import { ApiError, addUsage, type ChatRequest, type ChatResult, sha256 } from '@tomato/shared';
 import { RE2JS } from 're2js';
@@ -20,11 +21,12 @@ function compileSchema(schema: object): ValidateFunction {
   const known = compiled.get(id);
   if (known) return known;
   // A new instance per schema: two callers may use the same `$id` for different schemas.
-  const ajv = new Ajv({ strict: false, allErrors: true, code: { regExp: linearRegExp } });
-  (formatsPlugin as unknown as (a: Ajv) => void)(ajv);
+  const { $schema: draft, ...rest } = schema as { $schema?: unknown };
+  const ajv = new (/20(19-09|20-12)/.test(String(draft)) ? Ajv2020 : Ajv)({ strict: false, allErrors: true, code: { regExp: linearRegExp } });
+  (formatsPlugin as unknown as (a: Ajv) => void)(ajv as Ajv);
   let validate: ValidateFunction;
   try {
-    validate = ajv.compile(schema);
+    validate = ajv.compile(rest);
   } catch (e) {
     throw new ApiError('invalid_request', `The JSON schema is not valid: ${(e as Error).message}`, { param: 'response_format' });
   }
@@ -59,7 +61,9 @@ export function checkOutput(ctx: RequestContext, check: OutputCheck, content: st
   } catch {
     return 'the answer is not valid JSON';
   }
-  return check(JSON.parse(ctx.redaction.rehydrate(text, true)));
+  const problem = check(JSON.parse(ctx.redaction.rehydrate(text, true)));
+  // The message can name a key of the answer, and this text goes to the provider and into the trace.
+  return problem && ctx.redaction.redact(problem);
 }
 
 /** Valid JSON or an error, never something in between. One repair call, then 502. */

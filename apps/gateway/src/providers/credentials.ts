@@ -84,7 +84,8 @@ export class ProviderCredentials {
       const soonest = all.filter((x) => x.s?.state === 'paused').sort((a, b) => (a.s?.until ?? 0) - (b.s?.until ?? 0))[0];
       if (soonest) return soonest.c;
     }
-    const why = all[0]?.s;
+    // One key that only waits for its rate limit means that the provider is fine.
+    const why = (all.find((x) => x.s?.reason === RATE_LIMITED) ?? all[0])?.s;
     return { blocked: why?.reason === RATE_LIMITED ? 'paused' : 'unusable', reason: why?.reason ?? 'not configured' };
   }
 
@@ -108,8 +109,11 @@ export class ProviderCredentials {
   }
 
   private pauseOrg(provider: string, org: string, ms: number, reason: string): void {
+    const until = Date.now() + ms;
     for (const c of this.list(provider)) {
-      if (c.org === org) this.set(provider, c.label, { state: 'paused', until: Date.now() + ms, reason });
+      const now = this.stateOf(provider, c.label);
+      // A short pause must not replace "switched off" or a longer pause.
+      if (c.org === org && !(now && (now.until === null || now.until > until))) this.set(provider, c.label, { state: 'paused', until, reason });
     }
   }
 

@@ -6,8 +6,8 @@ It was written from the providers' documentation, not from the gateway's adapter
 
 ```
 pnpm --filter @tomato/provider-standin dev        # http://127.0.0.1:9100
-OPENAI_BASE_URL=http://127.0.0.1:9100/openai/v1
-ANTHROPIC_BASE_URL=http://127.0.0.1:9100/anthropic
+USE_STANDIN=true               # in the gateway's environment
+STANDIN_URL=http://127.0.0.1:9100
 ```
 
 Any non-empty key works. Environment: `PORT` (9100), `HOST` (127.0.0.1; use 0.0.0.0 in a container, `/_control` has

@@ -1,4 +1,4 @@
-import { schema } from '@tomato/db';
+import type { schema } from '@tomato/db';
 import type { BalanceRow } from '@tomato/db';
 import { newTraceId, newUlid, type RequestSummary, type Span, type UsageEvent } from '@tomato/shared';
 

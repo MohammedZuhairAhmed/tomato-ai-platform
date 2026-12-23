@@ -1,6 +1,6 @@
 import { keys } from '@tomato/redis';
 import {
-  contentText, mcToCredits, mcToInr, newUlid, periodKey, rate, type RequestSummary, type Span, type TeamConfig, type UsageEvent, ZERO_USAGE, addUsage,
+  contentText, mcToCredits, mcToInr, newUlid, periodKey, rate, scrub, type RequestSummary, type Span, type TeamConfig, type UsageEvent, ZERO_USAGE, addUsage,
 } from '@tomato/shared';
 import { poolOf } from '../budget.ts';
 import type { Attempt, RequestContext } from '../context.ts';
@@ -34,6 +34,13 @@ export async function settle(s: Services, team: TeamConfig, attempts: readonly A
   ]);
 }
 
+/** Once per request, also when the caller leaves between this and the last byte. */
+export async function settleRequest(ctx: RequestContext, s: Services): Promise<void> {
+  if (ctx.settled) return;
+  ctx.settled = true;
+  await settle(s, ctx.team, ctx.attempts, ctx.startMs);
+}
+
 function usageEvent(s: Services, e: Pick<UsageEvent, 'event_id' | 'team_id' | 'key_id' | 'trace_id' | 'status'>, attempts: readonly Attempt[], at: number): UsageEvent | null {
   const billed = attempts.flatMap((a) => (a.usage ? [{ provider: a.provider, model: a.model, usage: a.usage, estimated: a.estimated }] : []));
   if (billed.length === 0) return null;
@@ -65,6 +72,10 @@ export function finalize(ctx: RequestContext, s: Services, aborted: boolean): vo
   const event = usageEvent(s, { event_id: ctx.requestId, team_id: ctx.team.id, key_id: ctx.key.key_id, trace_id: ctx.traceId, status: aborted ? 'client_aborted' : ctx.status < 400 ? 'ok' : 'error' }, ctx.attempts, ctx.startMs);
   if (event) s.events.usage(event);
 
+  // The caller's tag and the model's own words can hold personal data that was not in the request.
+  const detector = s.config.detector(ctx.team);
+  ctx.userTag = scrub(ctx.userTag, detector);
+  ctx.redactedOutput = ctx.redactedOutput && scrub(ctx.redactedOutput, detector);
   const summary = summarize(ctx, s, latency, overhead);
   const common = { trace_id: ctx.traceId, service: 'gateway', team_id: ctx.team.id };
   const root: Span = {

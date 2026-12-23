@@ -1,6 +1,7 @@
 /** What each endpoint accepts. Field names are snake_case on the wire, like the gateway's. */
 import { cacheSettingsSchema, MODELS, piiConfigSchema, POLICIES, routingSchema } from '@tomato/shared';
 import { Ajv } from 'ajv';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { z } from 'zod';
 
 const MAX_INR = 10_000_000;
@@ -33,7 +34,8 @@ const routing = routingSchema.superRefine((r, ctx) => {
 /** Compiled here once, so a broken schema fails on save and not on every request of the team. */
 const outputSchema = z.record(z.string(), z.unknown()).superRefine((s, ctx) => {
   try {
-    new Ajv({ strict: false, logger: false }).compile(s);
+    const { $schema: draft, ...rest } = s;
+    new (/20(19-09|20-12)/.test(String(draft)) ? Ajv2020 : Ajv)({ strict: false, logger: false }).compile(rest);
   } catch (e) {
     ctx.addIssue({ code: 'custom', message: `Not a valid JSON schema: ${(e as Error).message}` });
   }

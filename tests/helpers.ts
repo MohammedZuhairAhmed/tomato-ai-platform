@@ -46,7 +46,6 @@ export async function hookTeam(body?: { rpm?: number; budget_inr?: number; block
 export const client = (apiKey: string, base = GATEWAY, headers: Record<string, string> = {}): OpenAI =>
   new OpenAI({ apiKey, baseURL: `${base}/v1`, maxRetries: 0, defaultHeaders: headers });
 
-// biome-ignore lint/suspicious/noExplicitAny: answers and errors have different shapes and the tests assert on them
 export type Json = any;
 export interface Reply {
   status: number;

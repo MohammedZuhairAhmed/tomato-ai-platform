@@ -29,12 +29,13 @@ export function guardrailsIn(ctx: RequestContext, s: Services): void {
   }
 }
 
+/** Only fields that are known here are passed on. An unknown one could carry anything. */
 function redactMessage(m: ChatMessage, r: RedactionSession): ChatMessage {
   // Tool results and arguments are usually JSON and have to stay valid JSON.
   const clean = (t: string) => (m.role === 'tool' ? r.redactMaybeJson(t) : r.redact(t));
-  const out: ChatMessage = { ...m };
-  if (typeof m.content === 'string') out.content = clean(m.content);
-  else if (Array.isArray(m.content)) out.content = m.content.map((p) => (typeof p.text === 'string' ? { ...p, text: clean(p.text) } : p));
+  const out: ChatMessage = { role: m.role, content: Array.isArray(m.content) ? m.content.map((p) => redactPart(p, clean)) : m.content && clean(m.content) };
+  if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
+  if (typeof m.refusal === 'string') out.refusal = clean(m.refusal);
   if (m.name) out.name = r.redact(m.name);
   if (m.tool_calls) {
     out.tool_calls = m.tool_calls.map((c) => ({ ...c, function: { ...c.function, arguments: r.redactMaybeJson(c.function.arguments) } }));
@@ -42,11 +43,27 @@ function redactMessage(m: ChatMessage, r: RedactionSession): ChatMessage {
   return out;
 }
 
-/** Tool and schema definitions: only free text is changed, never names or patterns. */
+type Part = Exclude<ChatMessage['content'], string | null | undefined>[number];
+function redactPart(p: Part, clean: (t: string) => string): Part {
+  if (typeof p.text === 'string') return { ...p, text: clean(p.text) };
+  // Encoded pictures are long and hold no readable text. Links can carry a phone number in the query.
+  const url = (p.image_url as { url?: unknown } | undefined)?.url;
+  if (typeof url === 'string' && !url.startsWith('data:')) return { ...p, image_url: { ...(p.image_url as object), url: clean(url) } };
+  return p;
+}
+
+const FREE_TEXT = new Set(['description', 'enum', 'const', 'default', 'examples', 'example']);
+/** Tool and schema definitions: free text and listed values are changed, never names or patterns. */
 function redactDescriptions<T>(value: T, r: RedactionSession): T {
   if (Array.isArray(value)) return value.map((v) => redactDescriptions(v, r)) as T;
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [k, k === 'description' && typeof v === 'string' ? r.redact(v) : redactDescriptions(v, r)]),
+    Object.entries(value).map(([k, v]) => [k, FREE_TEXT.has(k) ? redactStrings(v, r) : redactDescriptions(v, r)]),
   ) as T;
+}
+
+function redactStrings(value: unknown, r: RedactionSession): unknown {
+  if (typeof value === 'string') return r.redact(value);
+  // `properties: { description: { type: ... } }` is a schema again, not free text.
+  return Array.isArray(value) ? value.map((v) => redactStrings(v, r)) : redactDescriptions(value, r);
 }

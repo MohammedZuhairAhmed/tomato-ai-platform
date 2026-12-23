@@ -1,8 +1,8 @@
 import {
-  type ChatChunk, type ChatRequest, type ChatResult, EMBEDDING_MODEL, envStr, type FinishReason, makeUsage, type ModelInfo, type Usage,
+  type ChatChunk, type ChatRequest, type ChatResult, EMBEDDING_MODEL, type FinishReason, makeUsage, type ModelInfo, type Usage,
 } from '@tomato/shared';
 import type { Agent } from 'undici';
-import { asProviderError, post, type ProviderResponse, readSse } from './http.ts';
+import { asProviderError, baseUrl, post, type ProviderResponse, readSse } from './http.ts';
 import { type CallOptions, type FaultKind, type ProviderAdapter, ProviderError } from './types.ts';
 
 /**
@@ -64,7 +64,7 @@ export function classifyOpenAi(status: number, text: string): { kind: FaultKind;
 
 export class OpenAiAdapter implements ProviderAdapter {
   readonly name = 'openai';
-  private readonly baseUrl = envStr('OPENAI_BASE_URL', 'https://api.openai.com/v1');
+  private readonly baseUrl = baseUrl('OPENAI_BASE_URL', 'https://api.openai.com/v1', '/openai/v1');
   private readonly pool: Agent;
   constructor(pool: Agent) {
     this.pool = pool;

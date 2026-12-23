@@ -139,7 +139,8 @@ class Execution<T> {
         return { value, attempt };
       } catch (e) {
         attempt.open = ctx.abort.signal.aborted;
-        const err = e instanceof ProviderError ? e : new ProviderError('unavailable', (e as Error).message);
+        // An ApiError comes from translating the request, before anything was sent: that is the caller's mistake.
+        const err = e instanceof ProviderError ? e : new ProviderError(e instanceof ApiError ? 'caller' : 'unavailable', (e as Error).message);
         if (err.detail.usage) attempt.usage = err.detail.usage;
         metrics.attempts.inc({ provider, outcome: err.kind });
         span.end('error', { 'error.type': err.kind, 'error.message': err.message.slice(0, 500), ...(err.detail.status ? { 'http.response.status_code': err.detail.status } : {}), ...usageAttributes(attempt) });

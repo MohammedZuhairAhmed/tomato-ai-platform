@@ -11,9 +11,10 @@ import type { Services } from '../src/services.ts';
 import { guardrailsIn } from '../src/steps/guardrails-in.ts';
 import { checkOutput, prepareOutputCheck, stripFences } from '../src/steps/guardrails-out.ts';
 import { parseChaos, parseRequest } from '../src/steps/parse.ts';
+import { settleRequest } from '../src/steps/finalize.ts';
 import { choosePolicy, route } from '../src/steps/route.ts';
 import { StopCutter } from '../src/steps/stop.ts';
-import { compileDetector, defaultRateCard } from '@tomato/shared';
+import { compileDetector, defaultRateCard, makeUsage } from '@tomato/shared';
 import { chat, context, team } from './helpers.ts';
 
 const services = (over: object = {}): Services =>
@@ -86,12 +87,32 @@ describe('guardrails before the provider', () => {
   });
 });
 
+describe('personal data outside the message text', () => {
+  it('is replaced in schema values, links and refusals, and unknown fields are left out', () => {
+    const c = context(
+      chat('', {
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image_url', image_url: { url: 'https://x.test/a.png?phone=9876543210' } }] },
+          { role: 'assistant', content: null, refusal: 'I cannot call 9876543210', surprise: 'ravi@example.com' } as never,
+          { role: 'user', content: 'ok' },
+        ],
+        tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object', properties: { description: { type: 'string', enum: ['9876543210', 'ravi@example.com'] } } } } }],
+      }),
+    );
+    guardrailsIn(c, services());
+    const sent = JSON.stringify(c.req);
+    expect(sent).not.toMatch(/9876543210|ravi@/);
+    expect(sent).toContain('"enum":["[PHONE_1]","[EMAIL_1]"]');
+    expect(sent).toContain('a.png?phone=[PHONE_1]');
+  });
+});
+
 describe('JSON output', () => {
   const format = (schema: Record<string, unknown>) => ({ response_format: { type: 'json_schema' as const, json_schema: { name: 'x', schema } } });
   it('checks the real value, not the placeholder', () => {
     const c = context(chat('my number is 9876543210', format({ type: 'object', properties: { phone: { type: 'string', pattern: '^[0-9]{10}$' } }, required: ['phone'] })));
-    guardrailsIn(c, services());
     const check = prepareOutputCheck(c);
+    guardrailsIn(c, services());
     if (!check) throw new Error('no check');
     expect(checkOutput(c, check, '```json\n{"phone":"[PHONE_1]"}\n```')).toBeNull();
     expect(checkOutput(c, check, '{"phone":"abc"}')).toMatch(/pattern/);
@@ -99,6 +120,17 @@ describe('JSON output', () => {
   });
   it('a broken schema is a 400 before anything is spent', () => {
     expect(() => prepareOutputCheck(context(chat('x', format({ type: 'nope' }))))).toThrow(expect.objectContaining({ status: 400 }));
+  });
+  it('what is wrong with an answer is told without personal data', () => {
+    const c = context(chat('count per phone: 9876543210', format({ type: 'object', additionalProperties: { type: 'number' } })));
+    const check = prepareOutputCheck(c);
+    guardrailsIn(c, services());
+    expect(check && checkOutput(c, check, '{"[PHONE_1]":"delivered"}')).toBe('/[PHONE_1] must be number');
+  });
+  it.each(['https://json-schema.org/draft/2020-12/schema', 'https://json-schema.org/draft/2019-09/schema', 'http://json-schema.org/draft-07/schema#', 'http://json-schema.org/draft-04/schema#'])('accepts a schema that names %s', ($schema) => {
+    const check = prepareOutputCheck(context(chat('x', format({ $schema, type: 'object', properties: { a: { type: 'number' } }, required: ['a'] }))));
+    expect(check?.({ a: 1 })).toBeNull();
+    expect(check?.({})).toMatch(/required/);
   });
   it('a pattern that would hang a normal regex engine is harmless', () => {
     const c = context(chat('x', format({ type: 'object', properties: { a: { type: 'string', pattern: '^(a+)+$' } } })));
@@ -133,7 +165,7 @@ describe('cache keys', () => {
       context(chat(base, { messages: [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'x' }, { role: 'user', content: base }] })),
     ].map((c) => key(c)?.exact);
     expect(new Set(variants).size).toBe(variants.length);
-    expect(key(context(chat(`  ${base.replace(' ', '\n')} `, { stream: true })))?.exact).toBe(variants[0]);
+    expect(key(context(chat(`  ${base}\n`, { stream: true })))?.exact).toBe(variants[0]);
   });
   it.each([
     ['temperature above 0.3', context(chat(base, { temperature: 0.7 }))],
@@ -159,6 +191,29 @@ describe('cache keys', () => {
     expect(short && sameMeaningAllowed(short, { question: 'capital of france', guardTokens: '' })).toBe(true);
     expect(short && sameMeaningAllowed(short, { question: 'Capital of Spain?', guardTokens: '' })).toBe(false);
   });
+  it.each([
+    ['What is 12 + 5?', 'What is 12 - 5?'], ['12 * 5', '12 / 5'], ['Is C++ hard to learn?', 'Is C# hard to learn?'], ['What is 2⁵?', 'What is 25?'],
+    ['Is -5 even?', 'Is 5 even?'], ['Explain ^a+$', 'Explain ^a*$'], ['Is ₹500 a fair price for this?', 'Is $500 a fair price for this?'],
+    ['What does this print?\nfor x in y:\n    print(x)\nprint(1)', 'What does this print?\nfor x in y:\n    print(x)\n    print(1)'],
+  ])('"%s" and "%s" never share an answer', (a, b) => {
+    const [ka, kb] = [key(context(chat(a))), key(context(chat(b)))];
+    expect(ka?.exact).not.toBe(kb?.exact);
+    expect(ka && kb && sameMeaningAllowed(ka, kb)).toBe(false);
+  });
+  it('a hyphen inside a word means nothing', () => {
+    const k = key(context(chat('Do you offer cash-on-delivery for orders in Pune today?')));
+    const q = 'Do you offer cash on delivery for orders in Pune today?';
+    expect(k && sameMeaningAllowed(k, { question: q, guardTokens: guardTokens(q) })).toBe(true);
+  });
+});
+
+it('a request is added to the shared spend once, also when the caller leaves while it is being added', async () => {
+  let calls = 0;
+  const redis = { pipeline: () => redis, incrby: () => redis, expire: () => redis, exec: async () => [] };
+  const s = services({ budget: { record: () => {} }, redis, scripts: { spend: async () => void calls++ } });
+  const c = context(chat('x'), { attempts: [{ provider: 'openai', model: 'gpt-6-luna', usage: makeUsage(10, 10), estimated: false, open: false }] });
+  await Promise.all([settleRequest(c, s), settleRequest(c, s)]);
+  expect(calls).toBe(1);
 });
 
 describe('budget guard', () => {

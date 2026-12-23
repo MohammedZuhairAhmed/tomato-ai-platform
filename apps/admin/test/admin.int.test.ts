@@ -302,7 +302,8 @@ describe.skipIf(!canRun)('admin', () => {
       await redis.hset(keys.gatewayInstances, `gw-${uid}`, JSON.stringify({ at: Date.now(), spool_depth: 7, in_flight: 3 }));
       await redis.hset(keys.gatewayInstances, `old-${uid}`, JSON.stringify({ at: Date.now() - 60_000, spool_depth: 1, in_flight: 0 }));
       const h = (await viewer.call('GET', '/api/admin/health')).json;
-      expect(h.providers).toMatchObject([{ provider: 'openai', breaker: 'open', probe_due: false }, { provider: 'anthropic', breaker: 'closed' }]);
+      // "mock" is a third one while MOCK_PROVIDER_ENABLED is set.
+      expect(h.providers.slice(0, 2)).toMatchObject([{ provider: 'openai', breaker: 'open', probe_due: false }, { provider: 'anthropic', breaker: 'closed' }]);
       expect(h.dlq).toEqual([{ topic: 'gateway.usage.dlq', count: 2 }]);
       expect(h.gateways.filter((g: { id: string }) => g.id.endsWith(uid))).toMatchObject([{ id: `gw-${uid}`, spool_depth: 7, in_flight: 3 }]);
       expect((await viewer.call('GET', '/')).text).toContain('Skipped while it cools down.');

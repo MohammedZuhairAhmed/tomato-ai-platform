@@ -30,7 +30,7 @@ export function cacheKey(ctx: RequestContext, epoch: string): CacheKey | null {
   if (!eligible(req, team) || ctx.chaos || ctx.redaction.size > 0) return null;
   const last = req.messages.at(-1);
   if (last?.role !== 'user') return null;
-  const question = contentText(last.content).normalize('NFKC').replace(/\s+/g, ' ').trim();
+  const question = contentText(last.content).trim();
   if (!question) return null;
 
   const isSystem = (r: string) => r === 'system' || r === 'developer';
@@ -67,15 +67,22 @@ const FLIPS = new Set(
     'cheapest expensive earliest latest include exclude allow deny accept reject start stop').split(' '),
 );
 
+/** Numbers (also ² and ½), signs that carry meaning ("C++" and "C#", "12 + 5" and "12 - 5"), and the words above. */
+const TOKENS = /\p{N}+(?:[.,]\p{N}+)*|[\p{L}\p{M}]+|[+*/^=<>%#&|~×÷±√₹$€£¥]|(?<![\p{L}\p{M}])[-−]|[-−](?![\p{L}\p{M}\s])/gu;
+
 export function guardTokens(question: string): string {
   const digits = question.replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x0966));
-  const words = digits.toLowerCase().replace(/['’]/g, '').match(/\d+(?:[.,]\d+)*|[\p{L}\p{M}]+/gu) ?? [];
-  return words.filter((w) => /^\d/.test(w) || FLIPS.has(w)).map((w) => w.replaceAll(',', '')).join(' ');
+  const words = digits.toLowerCase().replace(/['’]/g, '').match(TOKENS) ?? [];
+  return words.filter((w) => !/^\p{L}/u.test(w) || FLIPS.has(w)).map((w) => w.replaceAll(',', '')).join(' ');
 }
+
+/** In code and in indented text one space can matter, so only the exact layer serves those. */
+const LAYOUT_MATTERS = /```|\n[ \t]+\S/;
 
 /** The question part of a semantic match, checked again in code after the vector search. */
 export function sameMeaningAllowed(key: CacheKey, stored: { question: string; guardTokens: string }): boolean {
   if (stored.guardTokens !== key.guardTokens) return false;
+  if (LAYOUT_MATTERS.test(key.question) || LAYOUT_MATTERS.test(stored.question)) return key.question === stored.question;
   const a = normaliseText(key.question);
   const b = normaliseText(stored.question);
   return a === b || (a.length >= SHORT_QUESTION && b.length >= SHORT_QUESTION);

@@ -8,7 +8,7 @@ import {
   newApiKey, newUlid, type Period, PERIODS, periodKey, type PiiConfig, type PromptConfig, PiiDetector, type RateCard, type Routing, sha256,
   type TeamConfig, TOPICS,
 } from '@tomato/shared';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { Db, Executor, Tx } from './client.ts';
 import {
   type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PromptRow, prompts, promptEvents,
@@ -252,8 +252,18 @@ export async function updateTeam(
   });
 }
 
+/** Made-up values of every built-in kind. No useful allow pattern matches one of them. */
+const ORDINARY_PII = ['2341 2341 2346', '234123412346', 'ABCPE1234F', '9812345670', '+91 76543 21098', 'someone.else@example.org', 'xq7@mail.example.net'];
+
 /** Compiles every pattern and runs it on a hostile sample, so a bad detector fails on save. */
 export function assertPiiConfig(pii: PiiConfig): void {
+  // An allow pattern like ".*" would switch the detectors off, which only an admin may do.
+  const broad = pii.allow.find((a) => {
+    if (a.type !== 'pattern') return false;
+    const only = new PiiDetector({ custom: [], disabled: [], allow: [a] });
+    return ORDINARY_PII.some((v) => only.find(v).length === 0);
+  });
+  if (broad) throw new ApiError('invalid_request', `The allow pattern "${broad.value}" matches ordinary personal data. Make it more specific`, { param: 'pii' });
   const sample = `${'a1 '.repeat(3000)}EMP-12345 ${'9'.repeat(2000)}`;
   try {
     const detector = new PiiDetector(pii);
@@ -522,10 +532,15 @@ export async function checkEvalGate(db: Executor, prompt: PromptRow, version: nu
     .where(and(eq(evalRuns.promptId, prompt.id), eq(evalRuns.status, 'done')))
     .orderBy(desc(evalRuns.createdAt))
     .limit(20);
-  const run = runs.find(
-    (r) => r.versions.includes(version) && (prompt.liveVersion === null || prompt.liveVersion === version || r.versions.includes(prompt.liveVersion)),
+  const covering = runs.filter(
+    (r) => r.summary && r.versions.includes(version) && (prompt.liveVersion === null || prompt.liveVersion === version || r.versions.includes(prompt.liveVersion)),
   );
-  if (!run?.summary) {
+  // The newest result for every model counts, so a failure on one model cannot be hidden by a run on another.
+  const results = new Map<string, { run: (typeof runs)[number]; cand: NonNullable<(typeof runs)[number]['summary']>[number] }>();
+  for (const run of covering) {
+    for (const cand of run.summary ?? []) if (cand.version === version && !results.has(cand.model)) results.set(cand.model, { run, cand });
+  }
+  if (results.size === 0) {
     return {
       required: true,
       passed: false,
@@ -533,12 +548,12 @@ export async function checkEvalGate(db: Executor, prompt: PromptRow, version: nu
       runId: null,
     };
   }
-  for (const cand of run.summary.filter((s) => s.version === version)) {
+  for (const { run, cand } of results.values()) {
     if (cand.critical_passed < cand.critical_total) {
       const failed = cand.critical_total - cand.critical_passed;
       return { required: true, passed: false, reason: `${failed} critical case(s) failed on ${cand.model}`, runId: run.id };
     }
-    const live = run.summary.find((s) => s.version === prompt.liveVersion && s.model === cand.model);
+    const live = run.summary?.find((s) => s.version === prompt.liveVersion && s.model === cand.model);
     const tolerance = Math.max(GATE_TOLERANCE, cand.total ? 1 / cand.total : 0) + 1e-9;
     if (live && cand.accuracy < live.accuracy - tolerance) {
       return {
@@ -549,7 +564,7 @@ export async function checkEvalGate(db: Executor, prompt: PromptRow, version: nu
       };
     }
   }
-  return { required: true, passed: true, reason: 'The latest eval run passed', runId: run.id };
+  return { required: true, passed: true, reason: 'The latest eval results passed', runId: covering[0]?.id ?? null };
 }
 
 export interface PromoteInput {
@@ -623,6 +638,21 @@ export async function promotePrompt(
 }
 
 /** Rollback is a promote of the version that was live before the current one. */
+/**
+ * What was live before the current version was promoted. Only promotions count (newest first): after
+ * 1, 2, 3 and a rollback to 2, the next rollback leads to 1 and not back to 3. Revoked versions are skipped.
+ */
+export function previousVersion(promotions: { fromVersion: number | null; toVersion: number | null }[], live: number | null, revoked: ReadonlySet<number>): number | null {
+  const seen = new Set<number>();
+  for (let at = live; at !== null && !seen.has(at); ) {
+    seen.add(at);
+    const from = promotions.find((e) => e.toVersion === at)?.fromVersion ?? null;
+    if (from !== null && !revoked.has(from) && from !== live) return from;
+    at = from;
+  }
+  return null;
+}
+
 export async function rollbackPrompt(
   db: Db,
   promptId: string,
@@ -634,12 +664,11 @@ export async function rollbackPrompt(
   const events = await db
     .select()
     .from(promptEvents)
-    .where(and(eq(promptEvents.promptId, promptId), inArray(promptEvents.action, ['promote', 'rollback'])))
+    .where(and(eq(promptEvents.promptId, promptId), eq(promptEvents.action, 'promote')))
     .orderBy(desc(promptEvents.id));
-  const revoked = new Set(p.revokedVersions.map((r) => r.version));
-  const previous = events.find((e) => e.toVersion === p.liveVersion && e.fromVersion !== null && !revoked.has(e.fromVersion));
-  if (!previous?.fromVersion) throw new ApiError('conflict', 'There is no earlier live version to roll back to');
-  return promotePrompt(db, promptId, { ...input, version: previous.fromVersion }, actor, 'rollback');
+  const version = previousVersion(events, p.liveVersion, new Set(p.revokedVersions.map((r) => r.version)));
+  if (version === null) throw new ApiError('conflict', 'There is no earlier live version to roll back to');
+  return promotePrompt(db, promptId, { ...input, version }, actor, 'rollback');
 }
 
 export interface RevokeInput {

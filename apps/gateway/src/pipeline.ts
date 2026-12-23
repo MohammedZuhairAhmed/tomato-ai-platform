@@ -9,7 +9,7 @@ import { admit, estimateTokens } from './steps/admit.ts';
 import { authenticate } from './steps/auth.ts';
 import { type CacheMiss, lookUp, store } from './steps/cache.ts';
 import { ClientGone, execute, type ProviderCall } from './steps/execute.ts';
-import { costMc, finalize, settle } from './steps/finalize.ts';
+import { costMc, finalize, settleRequest } from './steps/finalize.ts';
 import { guardrailsIn } from './steps/guardrails-in.ts';
 import { checkOutput, enforceSchema, type OutputCheck, prepareOutputCheck, rehydrate } from './steps/guardrails-out.ts';
 import { parseChaos, parseRequest } from './steps/parse.ts';
@@ -46,8 +46,9 @@ export async function chatCompletions(request: FastifyRequest, reply: FastifyRep
       parseRequest(ctx, request.body);
       capOutput(ctx);
       await resolvePrompt(ctx, s);
-      guardrailsIn(ctx, s);
+      // Before the redaction, so that answers are checked against the schema as the caller wrote it.
       const check = prepareOutputCheck(ctx);
+      guardrailsIn(ctx, s);
       const choice = choosePolicy(ctx, s);
       await admit(ctx, s);
       const cached = await lookUp(ctx, s);
@@ -65,7 +66,7 @@ export async function chatCompletions(request: FastifyRequest, reply: FastifyRep
       ctx.status = 499;
       billOpenAttempt(ctx);
     } else await sendError(ctx, reply, out, toApiError(e, ctx));
-    if (ctx.team) await settle(s, ctx.team, ctx.attempts, ctx.startMs);
+    if (ctx.team) await settleRequest(ctx, s);
   } finally {
     if (slot) s.slots.release(slot);
     metrics.inFlight.dec();
@@ -106,7 +107,7 @@ async function answerJson(ctx: RequestContext, s: Services, reply: FastifyReply,
     noteOutput(ctx, result);
   }
   // Both writes finish before the answer does, so the caller's next request sees them.
-  await Promise.all([settle(s, ctx.team, ctx.attempts, ctx.startMs), store(ctx, s, miss, result)]);
+  await Promise.all([settleRequest(ctx, s), store(ctx, s, miss, result)]);
   sendJson(ctx, reply, 200, rehydrate(ctx, result), { 'x-tomato-credits': credits(costMc(s, ctx.attempts, ctx.startMs)) });
 }
 
@@ -116,7 +117,7 @@ async function answerStream(ctx: RequestContext, s: Services, out: SseWriter, ch
   const { result, finish } = await forward(ctx, s, out, stream, attempt, ctx.req);
   // A stream is already with the caller, so a schema problem can only be reported on the trace.
   if (check && result.choices[0]?.message.content) ctx.outputValid = checkOutput(ctx, check, result.choices[0].message.content) === null;
-  await Promise.all([settle(s, ctx.team, ctx.attempts, ctx.startMs), store(ctx, s, miss, result)]);
+  await Promise.all([settleRequest(ctx, s), store(ctx, s, miss, result)]);
   await endStream(ctx, out, finish, result);
 }
 

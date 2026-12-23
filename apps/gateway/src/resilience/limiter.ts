@@ -1,19 +1,21 @@
 /**
- * The same GCRA token bucket as the Lua script, in process memory. Used when Redis is down, with the
+ * The same rules as the Lua script (token bucket plus a count per minute), in process memory. Used when Redis is down, with the
  * limit divided by the number of gateways, so the total stays bounded.
  */
 export class LocalLimiter {
-  private readonly tat = new Map<string, number>();
+  private readonly state = new Map<string, { tat: number; start: number; count: number }>();
 
   /** Milliseconds to wait, or 0 when the request may pass. */
   take(id: string, perMinute: number, now = Date.now()): number {
     const burst = Math.max(1, Math.floor(perMinute));
     const interval = 60_000 / burst;
-    const tat = Math.max(this.tat.get(id) ?? 0, now);
-    const wait = tat - now - (burst - 1) * interval;
+    const s = this.state.get(id);
+    const tat = Math.max(s?.tat ?? 0, now);
+    const minute = s && now - s.start < 60_000 ? s : { start: now, count: 0 };
+    const wait = Math.max(tat - now - (burst - 1) * interval, minute.count >= burst ? minute.start + 60_000 - now : 0);
     if (wait > 0) return wait;
-    if (this.tat.size > 50_000) for (const [k, v] of this.tat) if (v < now) this.tat.delete(k);
-    this.tat.set(id, tat + interval);
+    if (this.state.size > 50_000) for (const [k, v] of this.state) if (now - v.start > 60_000) this.state.delete(k);
+    this.state.set(id, { tat: tat + interval, start: minute.start, count: minute.count + 1 });
     return 0;
   }
 }

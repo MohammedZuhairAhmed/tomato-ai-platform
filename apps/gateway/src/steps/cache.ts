@@ -101,6 +101,8 @@ export async function store(ctx: RequestContext, s: Services, miss: CacheMiss | 
   const content = choice?.message.content;
   if (!miss || !ctx.served || !content || choice.finish_reason !== 'stop' || choice.message.tool_calls || choice.message.refusal) return;
   if (ctx.repaired || ctx.outputValid === false) return;
+  // The key names what was asked for. An answer from a stand-in model must not live on under that name.
+  if (ctx.fallback || (ctx.requestedModel !== ctx.served.id && findModel(ctx.requestedModel))) return;
   // A model can make up something that looks like personal data. That is not kept.
   if (s.config.detector(ctx.team).find(content).length) return;
   const answer: CachedAnswer = {

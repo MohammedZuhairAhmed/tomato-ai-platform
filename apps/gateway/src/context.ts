@@ -64,7 +64,7 @@ export interface RequestContext {
   readonly startMs: number;
   /** Aborted when the caller hangs up or the overall deadline passes. */
   readonly abort: AbortController;
-  readonly userTag: string;
+  userTag: string;
   /** Provider named in X-Tomato-Chaos, if any. */
   chaos: string | null;
 
@@ -95,6 +95,8 @@ export interface RequestContext {
   errorCode: ErrorCode | '';
   /** The answer before real values are put back. This is the only form that is ever stored. */
   redactedOutput: string | null;
+  /** The spend of this request is in the shared counters. */
+  settled: boolean;
   outputValid: boolean | null;
   repaired: boolean;
 }
@@ -134,6 +136,7 @@ export function createContext(h: { traceparent?: string | undefined; user?: stri
     status: 0,
     errorCode: '',
     redactedOutput: null,
+    settled: false,
     outputValid: null,
     repaired: false,
   };

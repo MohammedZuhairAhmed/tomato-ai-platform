@@ -34,7 +34,7 @@ const body = z.object({
 type Attribute = z.infer<typeof attribute>;
 
 const MAX_SPANS = 500;
-const valueOf = (a: Attribute): string | number | boolean | null => {
+const plainValue = (a: Attribute): string | number | boolean | null => {
   const v = a.value;
   return v.stringValue ?? v.boolValue ?? v.doubleValue ?? (v.intValue === undefined ? null : Number(v.intValue));
 };
@@ -47,10 +47,10 @@ export function spansFromOtlp(input: unknown, team: TeamConfig, detector: PiiDet
   const cut = (t: string) => (t.length > settings.payloadPartBytes ? `${t.slice(0, settings.payloadPartBytes)}… [truncated]` : t);
   const spans: Span[] = [];
   for (const rs of parsed.data.resourceSpans) {
-    const service = String(rs.resource?.attributes.map((a) => (a.key === 'service.name' ? valueOf(a) : null)).find(Boolean) ?? 'unknown').slice(0, 100);
+    const service = String(rs.resource?.attributes.map((a) => (a.key === 'service.name' ? plainValue(a) : null)).find(Boolean) ?? 'unknown').slice(0, 100);
     for (const sp of rs.scopeSpans.flatMap((x) => x.spans)) {
       const start = Number(sp.startTimeUnixNano) / 1e6;
-      const attrs = Object.fromEntries(sp.attributes.map((a) => [a.key, valueOf(a)]));
+      const attrs = Object.fromEntries(sp.attributes.map((a) => [a.key, plainValue(a)]));
       const text = (key: string) => (typeof attrs[key] === 'string' ? clean(attrs[key]) : null);
       const inText = text('input.value');
       const outText = text('output.value');

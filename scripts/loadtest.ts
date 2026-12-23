@@ -1,24 +1,25 @@
 /**
  * Load test: many streams at once, and how much time the gateway itself adds.
  *
- *   pnpm loadtest                                  50 streams at a time, 500 in total
- *   CONCURRENCY=100 TOTAL=2000 pnpm loadtest
+ *   pnpm loadtest                                  50 streams at a time, 2 x 250 in total
+ *   CONCURRENCY=100 TOTAL=1000 pnpm loadtest
  *   RAMP_MS=0 pnpm loadtest                        all streams start in the same instant, and stay in step
  *
  * Needs the running system with the provider stand-in and EVAL_HOOKS_ENABLED=true. It measures twice:
  *   from outside  the same streams sent straight to the stand-in and through the gateway
  *   from inside   overhead_ms on every trace: total time minus the time spent waiting for providers
- * Every question is new, so every request takes the longest path: cache lookup, embedding, vector
- * search, routing, provider, ledger event and trace.
+ * Every question is new. The first half takes the longest path there is: cache lookup, embedding,
+ * vector search, routing, provider, ledger event and trace. The second half leaves the cache out. The
+ * embedding is a call to a provider: it delays the first byte, and it is not counted as overhead.
  */
 import { createClickHouse } from '@tomato/analytics';
 import { createDb, eq, schema } from '@tomato/db';
 import { envNum, envStr, sha256 } from '@tomato/shared';
 
 const GATEWAY = envStr('GATEWAY_URL', 'http://127.0.0.1:8080');
-const STANDIN = envStr('OPENAI_BASE_URL', 'http://127.0.0.1:9100/openai/v1');
+const STANDIN = `${envStr('STANDIN_URL', 'http://127.0.0.1:9100')}/openai/v1`;
 const CONCURRENCY = envNum('CONCURRENCY', 50);
-const TOTAL = envNum('TOTAL', 500);
+const TOTAL = envNum('TOTAL', 250);
 /** Streams start spread over this time, as users would. */
 const RAMP_MS = envNum('RAMP_MS', 3000);
 const MODEL = 'gpt-6-luna';
@@ -78,25 +79,31 @@ await run(gateway, key, CONCURRENCY * 6, { max_tokens: 5 });
 const from = Date.now();
 const a = await run(direct.url, 'load-test', Math.min(TOTAL, 200), direct.extra);
 const b = await run(gateway, key, TOTAL);
-const failed = b.samples.filter((s) => !s.ok).length;
+const middle = Date.now();
+// The same without the cache, which is off at this temperature. The difference is the embedding call.
+const c = await run(gateway, key, TOTAL, { temperature: 0.7 });
+const failed = [...b.samples, ...c.samples].filter((s) => !s.ok).length;
 
-console.log(`\n${TOTAL} streams through the gateway, ${CONCURRENCY} at a time: ${failed} failed, ${(TOTAL / b.seconds).toFixed(0)} streams per second\n`);
+console.log(`\n${2 * TOTAL} streams through the gateway, ${CONCURRENCY} at a time: ${failed} failed, ${((2 * TOTAL) / (b.seconds + c.seconds)).toFixed(0)} streams per second\n`);
 show('Straight to the stand-in: first byte', a.samples.map((s) => s.ttfb));
-show('Through the gateway: first byte', b.samples.map((s) => s.ttfb));
+show('Through the gateway: first byte', c.samples.map((s) => s.ttfb));
+show('  with cache lookup and embedding', b.samples.map((s) => s.ttfb));
 show('Straight to the stand-in: whole stream', a.samples.map((s) => s.total));
-show('Through the gateway: whole stream', b.samples.map((s) => s.total));
+show('Through the gateway: whole stream', c.samples.map((s) => s.total));
 
 const { db, pool } = createDb({ name: 'loadtest', max: 1 });
 const ch = createClickHouse();
 const [row] = await db.select({ team: schema.apiKeys.teamId }).from(schema.apiKeys).where(eq(schema.apiKeys.keyHash, sha256(key)));
-let overhead: number[] = [];
-for (let i = 0; i < 60 && overhead.length < TOTAL; i++) {
+let rows: { overhead_ms: number; at_ms: string }[] = [];
+for (let i = 0; i < 60 && rows.length < 2 * TOTAL; i++) {
   await new Promise((r) => setTimeout(r, 500));
-  const q = await ch.query({ query: 'SELECT overhead_ms FROM requests FINAL WHERE team_id = {team:String} AND ts >= fromUnixTimestamp64Milli({from:Int64})', query_params: { team: row?.team, from }, format: 'JSONEachRow' });
-  overhead = (await q.json<{ overhead_ms: number }>()).map((r) => r.overhead_ms);
+  const q = await ch.query({ query: 'SELECT overhead_ms, toString(toUnixTimestamp64Milli(ts)) AS at_ms FROM requests FINAL WHERE team_id = {team:String} AND ts >= fromUnixTimestamp64Milli({from:Int64})', query_params: { team: row?.team, from }, format: 'JSONEachRow' });
+  rows = await q.json<{ overhead_ms: number; at_ms: string }>();
 }
-show(`Gateway overhead (${overhead.length} traces)`, overhead);
+const overhead = rows.map((r) => r.overhead_ms);
+show(`Gateway overhead (${rows.length} traces)`, overhead);
+show('  with cache lookup and embedding', rows.filter((r) => Number(r.at_ms) < middle).map((r) => r.overhead_ms));
 await Promise.all([ch.close(), pool.end()]);
 const p95 = percentile(overhead, 0.95);
-console.log(`\nTarget: overhead p95 under 50 ms. ${p95 < 50 && failed === 0 && overhead.length >= TOTAL ? 'Met.' : 'NOT met.'}`);
+console.log(`\nTarget: overhead p95 under 50 ms. ${p95 < 50 && failed === 0 && rows.length >= 2 * TOTAL ? 'Met.' : 'NOT met.'}`);
 process.exit(p95 < 50 && failed === 0 ? 0 : 1);

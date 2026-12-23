@@ -117,6 +117,18 @@ it('threshold, TTL, switching off and purging work without a restart', async () 
   expect(cache(await ask(t.key, y))).toBe('miss');
 });
 
+it("a stand-in model's answer is not kept under the name of the model that was asked for", async () => {
+  const key = await hookTeam();
+  const q = `Which spices belong in a good sambar powder? ${uid()}`;
+  await fault({ provider: 'openai', mode: 'error', status: 500, count: 3, route: 'chat' });
+  const first = await ask(key, q, { model: 'gpt-6-sol' });
+  await clearFaults();
+  expect(first.headers.get('x-tomato-fallback')).toBe('true');
+  const second = await ask(key, q, { model: 'gpt-6-sol' });
+  expect(second.headers.get('x-tomato-cache')).toBe('miss');
+  expect(second.headers.get('x-tomato-provider')).toBe('openai');
+});
+
 it('when embeddings fail, answers still come and exact repeats still hit', async () => {
   await fault({ provider: 'openai', mode: 'slow', delay_ms: 3000, route: 'embeddings' });
   const q = `Do you deliver cut flowers in Bengaluru as well? ${uid()}`;

@@ -10,6 +10,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 D="$PWD/.data"; mkdir -p "$D"
+# Remembered, so that later calls (the failure tests too) find the same Python.
+[ -n "${CHDB_PYTHON:-}" ] && echo "export CHDB_PYTHON=$CHDB_PYTHON" > "$D/native.env"
 [ -f "$D/native.env" ] && . "$D/native.env"
 PGBIN="${PGBIN:-/usr/lib/postgresql/16/bin}"
 PY="${CHDB_PYTHON:-python3}"
@@ -29,7 +31,7 @@ up_postgres() {
 }
 down_postgres() { "${RUNAS[@]}" "$PGBIN/pg_ctl" -D "$D/pg" -m immediate stop >/dev/null || true; }
 start_redis() { redis-server --port "$1" --bind 127.0.0.1 --save '' --appendonly no --maxmemory "$2" --maxmemory-policy "$3" --daemonize yes --pidfile "$D/redis-$1.pid" --logfile "$D/redis-$1.log" >/dev/null; wait_for redis-cli -p "$1" ping; }
-up_redis() { start_redis "$R_PORT" 256mb noeviction; start_redis "$RC_PORT" 128mb allkeys-lfu; }
+up_redis() { start_redis "$R_PORT" 256mb noeviction; start_redis "$RC_PORT" 128mb volatile-lfu; }
 down_redis() { redis-cli -p "$R_PORT" shutdown nosave 2>/dev/null || true; redis-cli -p "$RC_PORT" shutdown nosave 2>/dev/null || true; }
 up_kafka() {
   if [ -f "$D/kafka.pid" ] && kill -0 "$(cat "$D/kafka.pid")" 2>/dev/null; then kill -USR2 "$(cat "$D/kafka.pid")"; return; fi

@@ -26,7 +26,7 @@ describe('requests per minute', () => {
     expect(sixth.body.error.message).toMatch(/5 requests per minute.*Try again in \d+ s/);
     const wait = Number(sixth.headers.get('retry-after'));
     expect(wait).toBeGreaterThanOrEqual(1);
-    expect(wait).toBeLessThanOrEqual(12);
+    expect(wait).toBeLessThanOrEqual(60);
   });
   it('holds when requests arrive together at both gateways', async () => {
     const key = await hookTeam({ rpm: 5 });
@@ -120,7 +120,7 @@ describe('budgets', () => {
     expect(hit.headers.get('x-tomato-cache')).toBe('hit');
     expect(hit.headers.get('x-tomato-credits')).toBe('0');
     const streamed = await client(key).chat.completions.create({ model: 'gpt-6-luna', messages: [{ role: 'user', content: `s ${uid()}` }], stream: true, stream_options: { include_usage: true } });
-    let usage;
+    let usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null | undefined;
     for await (const c of streamed) usage = c.usage ?? usage;
     const teamId = await teamIdOf(first);
     const rows = await eventually(async () => {

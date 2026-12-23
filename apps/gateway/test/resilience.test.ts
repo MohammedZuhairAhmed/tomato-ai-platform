@@ -9,13 +9,14 @@ beforeEach(() => void vi.useFakeTimers({ now: 1_000_000_000 }));
 afterEach(() => void vi.useRealTimers());
 
 describe('local rate limiter', () => {
-  it('rpm 5: five pass, the sixth waits exactly one interval', () => {
+  it('rpm 5: five pass, the sixth waits for the rest of the minute', () => {
     const l = new LocalLimiter();
     expect([1, 2, 3, 4, 5].map(() => l.take('k', 5))).toEqual([0, 0, 0, 0, 0]);
-    expect(l.take('k', 5)).toBe(12_000);
+    expect(l.take('k', 5)).toBe(60_000);
     vi.advanceTimersByTime(12_000);
-    expect(l.take('k', 5)).toBe(0);
-    expect(l.take('k', 5)).toBe(12_000);
+    expect(l.take('k', 5)).toBe(48_000);
+    vi.advanceTimersByTime(48_000);
+    expect([1, 2, 3, 4, 5].map(() => l.take('k', 5))).toEqual([0, 0, 0, 0, 0]);
     expect(l.take('other', 5)).toBe(0);
   });
 });
@@ -89,6 +90,21 @@ describe('provider key pool', () => {
     expect(a).toMatchObject({ key: 'sk-secret-1', org: 'org-a' });
     expect(b).toMatchObject({ key: 'sk-secret-2', org: 'default' });
     expect(a?.label).toMatch(/^openai-1-[0-9a-f]{4}$/);
+  });
+  it('a rate limit of the organisation does not bring a rejected key back', () => {
+    const p = pool('k1,k2');
+    const k1 = p.list('openai')[0] as never;
+    const k2 = p.list('openai')[1] as never;
+    p.rejected('openai', k1, 'revoked');
+    p.rateLimited('openai', k2, 1000);
+    vi.advanceTimersByTime(1100);
+    expect(label(p.pick('openai'))).toBe('k2');
+  });
+  it('a rate-limited key next to a rejected one means "wait", not "broken"', () => {
+    const p = pool('k1|a,k2|b');
+    p.rejected('openai', p.list('openai')[0] as never, 'revoked');
+    p.rateLimited('openai', p.list('openai')[1] as never, 1000);
+    expect(label(p.pick('openai'))).toBe('paused');
   });
   it('a rejected key is switched off and the next one takes over', () => {
     const p = pool('k1,k2');

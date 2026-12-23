@@ -56,7 +56,7 @@ describe('messages with the official SDK', () => {
       messages.push({ role: 'user', content: calls.map((c) => ({ type: 'tool_result' as const, tool_use_id: c.id, content: JSON.stringify(results[c.name]) })) });
     }
     expect(used).toEqual([['get_order', 'check_refund_eligibility'], ['issue_refund']]);
-    expect((last?.content.at(-1) as Anthropic.TextBlock).text).toContain('₹599');
+    expect((last?.content.at(-1) as Anthropic.TextBlock | undefined)?.text).toContain('₹599');
   });
 
   it('takes a history without its thinking blocks, but not with an edited past', async () => {
