@@ -1,0 +1,52 @@
+import { ApiError, type ChatMessage, contentText, matchBlockedTopic, RedactionSession } from '@tomato/shared';
+import type { RequestContext } from '../context.ts';
+import type { Services } from '../services.ts';
+
+/** Checks blocked topics, then replaces personal data. After this step nothing holds the raw text but the caller's answer map. */
+export function guardrailsIn(ctx: RequestContext, s: Services): void {
+  const { req, team } = ctx;
+  const span = ctx.tracer.start('guardrails.in');
+  try {
+    // Prompt variables often carry what a user typed, so they are checked too.
+    const userText = [...req.messages.filter((m) => m.role === 'user').map((m) => contentText(m.content)), ...Object.values(req.variables ?? {}).map(String)];
+    const redaction = new RedactionSession(s.config.detector(team));
+    const topic = matchBlockedTopic(userText.join('\n'), team.blocked_topics);
+
+    for (const m of req.messages) redaction.reserveLiterals(JSON.stringify([m.content, m.tool_calls]));
+    ctx.req = {
+      ...req,
+      messages: req.messages.map((m) => redactMessage(m, redaction)),
+      ...(req.tools ? { tools: redactDescriptions(req.tools, redaction) } : {}),
+      ...(req.response_format ? { response_format: redactDescriptions(req.response_format, redaction) } : {}),
+    };
+    // Set last: a trace only stores messages when this exists, so raw text can never get there.
+    ctx.redaction = redaction;
+    // Redaction runs first, so that the trace of a refused request is clean as well.
+    if (topic) throw new ApiError('blocked_topic', `This team does not allow requests about "${topic}".`, { extra: { topic } });
+    span.end('ok', Object.fromEntries(Object.entries(redaction.counts).map(([k, n]) => [`tomato.redactions.${k}`, n])));
+  } finally {
+    span.end('error');
+  }
+}
+
+function redactMessage(m: ChatMessage, r: RedactionSession): ChatMessage {
+  // Tool results and arguments are usually JSON and have to stay valid JSON.
+  const clean = (t: string) => (m.role === 'tool' ? r.redactMaybeJson(t) : r.redact(t));
+  const out: ChatMessage = { ...m };
+  if (typeof m.content === 'string') out.content = clean(m.content);
+  else if (Array.isArray(m.content)) out.content = m.content.map((p) => (typeof p.text === 'string' ? { ...p, text: clean(p.text) } : p));
+  if (m.name) out.name = r.redact(m.name);
+  if (m.tool_calls) {
+    out.tool_calls = m.tool_calls.map((c) => ({ ...c, function: { ...c.function, arguments: r.redactMaybeJson(c.function.arguments) } }));
+  }
+  return out;
+}
+
+/** Tool and schema definitions: only free text is changed, never names or patterns. */
+function redactDescriptions<T>(value: T, r: RedactionSession): T {
+  if (Array.isArray(value)) return value.map((v) => redactDescriptions(v, r)) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, k === 'description' && typeof v === 'string' ? r.redact(v) : redactDescriptions(v, r)]),
+  ) as T;
+}

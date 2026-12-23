@@ -1,0 +1,140 @@
+import {
+  type ChatRequest, type ErrorCode, type KeyConfig, type ModelInfo, newSpanId, newTraceId, newUlid, parseTraceparent, type RedactionSession, type Span,
+  type TeamConfig, type Usage,
+} from '@tomato/shared';
+
+type Attributes = Span['attributes'];
+
+/** An unfinished span. `end` may be called once; later calls are ignored. */
+export interface OpenSpan {
+  readonly id: string;
+  end(status?: 'ok' | 'error', attributes?: Attributes): void;
+}
+
+/** Collects the spans of one request. Plain objects in memory, sent as one event at the end. */
+export class Tracer {
+  readonly spans: Omit<Span, 'team_id' | 'trace_id' | 'service'>[] = [];
+  constructor(
+    private readonly rootId: string,
+    /** Added to performance.now(), this gives the time of day with microseconds. */
+    private readonly clockOffset = Date.now() - performance.now(),
+  ) {}
+
+  start(name: string, attributes: Attributes = {}): OpenSpan {
+    const id = newSpanId();
+    const start = performance.now();
+    let open = true;
+    return {
+      id,
+      end: (status = 'ok', more = {}) => {
+        if (!open) return;
+        open = false;
+        this.spans.push({
+          span_id: id, parent_span_id: this.rootId, name, start_ms: this.clockOffset + start, duration_ms: performance.now() - start, status, attributes: { ...attributes, ...more },
+        });
+      },
+    };
+  }
+}
+
+/** One call to a provider. Calls that used tokens are billed, whether or not they succeeded. */
+export interface Attempt {
+  provider: string;
+  model: string;
+  usage: Usage | null;
+  /** Counted by us from the text, because the provider never got to report it. */
+  estimated: boolean;
+  /** Started and neither finished nor failed. If the caller hangs up now, it is billed on an estimate. */
+  open: boolean;
+}
+
+export interface Candidate {
+  model: ModelInfo;
+}
+
+/** Everything known about one request. Each step reads what earlier steps set. */
+export interface RequestContext {
+  /** Made here for every request and used to dedupe billing. The trace id can come from the caller. */
+  readonly requestId: string;
+  readonly traceId: string;
+  readonly parentSpanId: string | null;
+  readonly rootSpanId: string;
+  readonly tracer: Tracer;
+  readonly startedAt: number;
+  readonly startMs: number;
+  /** Aborted when the caller hangs up or the overall deadline passes. */
+  readonly abort: AbortController;
+  readonly userTag: string;
+  /** Provider named in X-Tomato-Chaos, if any. */
+  chaos: string | null;
+
+  team: TeamConfig;
+  key: KeyConfig;
+  req: ChatRequest;
+  stream: boolean;
+  redaction: RedactionSession;
+  prompt: { id: string; version: number; redirected: boolean } | null;
+
+  /** `<route>/<policy>` or `<model>/<policy>`. */
+  route: string;
+  requestedModel: string;
+  candidates: Candidate[];
+  attempts: Attempt[];
+  /** Number of provider calls that were started, including chaos ones. */
+  tries: number;
+  served: ModelInfo | null;
+  fallback: boolean;
+
+  cache: 'hit' | 'miss' | 'bypass';
+  cacheLayer: '' | 'exact' | 'semantic';
+
+  /** Time spent waiting for providers and for the embedding call. */
+  externalMs: number;
+  ttfbMs: number;
+  status: number;
+  errorCode: ErrorCode | '';
+  /** The answer before real values are put back. This is the only form that is ever stored. */
+  redactedOutput: string | null;
+  outputValid: boolean | null;
+  repaired: boolean;
+}
+
+export function createContext(h: { traceparent?: string | undefined; user?: string | undefined }): RequestContext {
+  const parent = parseTraceparent(h.traceparent);
+  const rootSpanId = newSpanId();
+  return {
+    requestId: newUlid(),
+    traceId: parent?.traceId ?? newTraceId(),
+    parentSpanId: parent?.parentSpanId ?? null,
+    rootSpanId,
+    tracer: new Tracer(rootSpanId),
+    startedAt: performance.now(),
+    startMs: Date.now(),
+    abort: new AbortController(),
+    userTag: (h.user ?? '').slice(0, 100),
+    chaos: null,
+    // Set by the first steps, before anything reads them.
+    team: undefined as unknown as TeamConfig,
+    key: undefined as unknown as KeyConfig,
+    req: undefined as unknown as ChatRequest,
+    redaction: undefined as unknown as RedactionSession,
+    stream: false,
+    prompt: null,
+    route: '',
+    requestedModel: '',
+    candidates: [],
+    attempts: [],
+    tries: 0,
+    served: null,
+    fallback: false,
+    cache: 'bypass',
+    cacheLayer: '',
+    externalMs: 0,
+    ttfbMs: 0,
+    status: 0,
+    errorCode: '',
+    redactedOutput: null,
+    outputValid: null,
+    repaired: false,
+  };
+}
