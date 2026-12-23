@@ -1,6 +1,7 @@
 export * from './balance.ts';
 export * from './client.ts';
 export * from './control.ts';
+export * from './ledger.ts';
 export * from './password.ts';
 export * as schema from './schema.ts';
 export type {

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { type Dashboard, dashboard } from '@/lib/dashboard.ts';
 import type { BudgetView } from '@/lib/data.ts';
+import { describeError, log } from '@/lib/log.ts';
 import type { TimeRange } from '@/lib/ranges.ts';
 import { formatInr } from '@tomato/shared/money';
 import { LineChart } from './line-chart.tsx';
@@ -8,7 +9,7 @@ import { Badge, Card, Empty, errorRateOf, fmtCredits, fmtInt, fmtMs, fmtPct, hit
 
 export async function DashboardMetrics({ range, team }: { range: TimeRange; team: string | undefined }) {
   const d = await dashboard(range, team).catch((e: unknown) => {
-    console.error('dashboard:', e instanceof Error ? e.message : 'unknown');
+    log('error', 'dashboard query failed', { error: describeError(e) });
     return null;
   });
   if (!d) return <Unavailable what="The trace store (ClickHouse)" />;

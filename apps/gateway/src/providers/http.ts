@@ -1,6 +1,6 @@
 import { envBool, envStr } from '@tomato/shared';
 import { Agent, request } from 'undici';
-import { type FaultKind, ProviderError } from './types.ts';
+import { type CallOptions, type FaultKind, ProviderError } from './types.ts';
 
 /** The real provider, unless USE_STANDIN=true sends everything to the local stand-in. */
 export const baseUrl = (envName: string, official: string, standinPath: string): string =>
@@ -22,7 +22,7 @@ export async function post(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  signal: AbortSignal,
+  { signal, onRequestId }: CallOptions,
   classify: (status: number, body: string, headers: ProviderResponse['headers']) => { kind: FaultKind; message: string; code?: string },
 ): Promise<ProviderResponse> {
   const res = await request(url, {
@@ -34,6 +34,9 @@ export async function post(
   }).catch((e: unknown) => {
     throw asProviderError(e, signal);
   });
+  // OpenAI and Anthropic use different names for it.
+  const id = res.headers['x-request-id'] ?? res.headers['request-id'];
+  if (typeof id === 'string') onRequestId?.(id.slice(0, 128));
   if (res.statusCode >= 200 && res.statusCode < 300) return res as unknown as ProviderResponse;
   const text = await res.body.text().catch(() => '');
   const { kind, message, code } = classify(res.statusCode, text.slice(0, 20_000), res.headers);

@@ -70,8 +70,9 @@ export class OpenAiAdapter implements ProviderAdapter {
     this.pool = pool;
   }
 
-  private send(path: string, body: unknown, { apiKey, signal }: CallOptions): Promise<ProviderResponse> {
-    return post(this.pool, `${this.baseUrl}${path}`, { authorization: `Bearer ${apiKey}` }, body, signal, classifyOpenAi);
+  private send(path: string, body: unknown, opts: CallOptions): Promise<ProviderResponse> {
+    const headers = { authorization: `Bearer ${opts.apiKey}`, ...(opts.clientRequestId ? { 'x-client-request-id': opts.clientRequestId } : {}) };
+    return post(this.pool, `${this.baseUrl}${path}`, headers, body, opts, classifyOpenAi);
   }
 
   async chat(req: ChatRequest, model: ModelInfo, opts: CallOptions): Promise<ChatResult> {

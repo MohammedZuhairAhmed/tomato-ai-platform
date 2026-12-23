@@ -4,7 +4,6 @@ import {
 } from '@tomato/shared';
 import { poolOf } from '../budget.ts';
 import type { Attempt, RequestContext } from '../context.ts';
-import { log } from '../logger.ts';
 import { metrics } from '../metrics.ts';
 import type { Services } from '../services.ts';
 import { settings } from '../settings.ts';
@@ -65,7 +64,7 @@ export function finalize(ctx: RequestContext, s: Services, aborted: boolean): vo
   metrics.requests.inc({ status: String(ctx.status), provider: provider || 'none', cache: ctx.cache });
   metrics.latency.observe(latency);
   metrics.overhead.observe(overhead);
-  log.info({ trace_id: ctx.traceId, team: ctx.team?.name, status: ctx.status, code: ctx.errorCode || undefined, route: ctx.route, provider, model: ctx.served?.id, cache: ctx.cache, latency_ms: Math.round(latency) }, 'request');
+  logRequest(ctx, latency, overhead);
   // Requests without a valid key belong to nobody. They show up in logs and metrics only.
   if (!ctx.team) return;
 
@@ -86,6 +85,23 @@ export function finalize(ctx: RequestContext, s: Services, aborted: boolean): vo
     payload: ctx.team.payload_logging ? payload(ctx) : null,
   };
   s.events.trace({ schema_version: 1, event_id: ctx.requestId, summary, spans: [root, ...ctx.tracer.spans.map((sp) => ({ ...sp, ...common }))] }, ctx.team.id);
+}
+
+/** One line per request. Filter on `level` for failures: a refused request is a warning, a broken one an error. */
+function logRequest(ctx: RequestContext, latency: number, overhead: number): void {
+  const usage = totalUsage(ctx.attempts);
+  const level = ctx.status >= 500 ? 'error' : ctx.status >= 400 && ctx.status !== 499 ? 'warn' : 'info';
+  ctx.log[level](
+    {
+      request_id: ctx.requestId, status: ctx.status, team: ctx.team?.name, key: ctx.key?.key_prefix,
+      ...(ctx.errorCode ? { code: ctx.errorCode, reason: ctx.errorMessage } : {}),
+      route: ctx.route || undefined, asked_for: ctx.requestedModel || undefined, provider: ctx.served?.provider, model: ctx.served?.id,
+      prompt: ctx.prompt ? `${ctx.prompt.id}@${ctx.prompt.version}` : undefined,
+      stream: ctx.stream, cache: ctx.cache, fallback: ctx.fallback, attempts: ctx.tries, tokens_in: usage.prompt_tokens, tokens_out: usage.completion_tokens,
+      latency_ms: Math.round(latency), ttfb_ms: Math.round(ctx.ttfbMs || latency), overhead_ms: Math.round(overhead * 10) / 10,
+    },
+    ctx.status === 499 ? 'request ended by the caller' : ctx.status >= 400 ? 'request failed' : 'request',
+  );
 }
 
 function summarize(ctx: RequestContext, s: Services, latency: number, overhead: number): RequestSummary {

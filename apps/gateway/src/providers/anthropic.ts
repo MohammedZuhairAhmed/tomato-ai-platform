@@ -202,9 +202,9 @@ export class AnthropicAdapter implements ProviderAdapter {
     this.pool = pool;
   }
 
-  private send(body: unknown, { apiKey, signal }: CallOptions): Promise<ProviderResponse> {
-    const headers = { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
-    return post(this.pool, `${this.baseUrl}/v1/messages`, headers, body, signal, classifyClaude);
+  private send(body: unknown, opts: CallOptions): Promise<ProviderResponse> {
+    const headers = { 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01' };
+    return post(this.pool, `${this.baseUrl}/v1/messages`, headers, body, opts, classifyClaude);
   }
 
   async chat(req: ChatRequest, model: ModelInfo, opts: CallOptions): Promise<ChatResult> {

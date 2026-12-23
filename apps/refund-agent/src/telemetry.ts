@@ -4,6 +4,7 @@
  * Fire and forget: a trace that cannot be sent never changes an answer.
  */
 import { newSpanId } from '@tomato/shared';
+import { createLog, describeError, type Log } from '@tomato/shared/log';
 
 export interface AgentSpan {
   spanId: string;
@@ -53,10 +54,12 @@ export class TraceSender {
   private readonly url: string;
   private readonly apiKey: string;
   private readonly service: string;
+  private readonly log: Log;
   constructor(gatewayUrl: string, apiKey: string, service: string) {
     this.url = `${gatewayUrl}/v1/traces`;
     this.apiKey = apiKey;
     this.service = service;
+    this.log = createLog(service);
   }
 
   send(traceId: string, spans: AgentSpan[]): void {
@@ -68,9 +71,9 @@ export class TraceSender {
     })
       .then(async (res) => {
         await res.body?.cancel();
-        if (!res.ok) console.warn(`traces not accepted: HTTP ${res.status}`);
+        if (!res.ok) this.log('warn', 'spans not accepted by the gateway', { trace_id: traceId, status: res.status });
       })
-      .catch((e: Error) => console.warn(`traces not sent: ${e.message}`))
+      .catch((e: unknown) => this.log('warn', 'spans not sent', { trace_id: traceId, error: describeError(e) }))
       .finally(() => this.pending.delete(p));
     this.pending.add(p);
   }

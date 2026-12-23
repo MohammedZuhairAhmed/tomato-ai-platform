@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ApiError, sha256 } from '@tomato/shared';
 import { z } from 'zod';
+import { describeError, log } from './log.ts';
 import { promptVersions, providerHealth, type Stores, teamUsage, topSpendingTeams } from './queries.ts';
 
 const day = z.string().default('today').describe('today, yesterday or YYYY-MM-DD. Indian calendar days.');
@@ -12,31 +13,34 @@ const readOnly = { annotations: { readOnlyHint: true, openWorldHint: false } };
 /** Four read-only tools. There is no tool that changes anything. */
 function buildMcp(stores: Stores): McpServer {
   const mcp = new McpServer({ name: 'tomato-ai-platform', version: '0.1.0' });
-  const reply = async (work: Promise<object>) => {
+  const reply = async (tool: string, work: Promise<object>) => {
+    const started = Date.now();
     try {
-      return { content: [{ type: 'text' as const, text: JSON.stringify(await work, null, 2) }] };
+      const result = await work;
+      log('info', 'tool call', { tool, ms: Date.now() - started });
+      return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }] };
     } catch (e) {
       // Only our own messages are passed on. Anything else could contain addresses or queries.
       const text = e instanceof ApiError ? e.message : 'The platform data could not be read right now.';
-      if (!(e instanceof ApiError)) console.error('tool failed:', (e as Error).message);
+      log(e instanceof ApiError ? 'warn' : 'error', 'tool call failed', { tool, ms: Date.now() - started, error: describeError(e) });
       return { isError: true, content: [{ type: 'text' as const, text }] };
     }
   };
   mcp.registerTool(
     'top_spending_teams',
     { ...readOnly, description: 'Which teams spent the most on a day, from the billing ledger. Answers "which team spent the most yesterday?"', inputSchema: { day, limit: z.number().int().min(1).max(50).default(5) } },
-    (a) => reply(topSpendingTeams(stores, a.day, a.limit)),
+    (a) => reply('top_spending_teams', topSpendingTeams(stores, a.day, a.limit)),
   );
   mcp.registerTool(
     'team_usage',
     { ...readOnly, description: 'Requests, tokens, rupees, latency, errors and budgets of one team on a day.', inputSchema: { team: z.string().describe('Team name, e.g. refund-agent'), day } },
-    (a) => reply(teamUsage(stores, a.team, a.day)),
+    (a) => reply('team_usage', teamUsage(stores, a.team, a.day)),
   );
-  mcp.registerTool('provider_health', { ...readOnly, description: 'Circuit breaker state per provider, and open alerts.', inputSchema: {} }, () => reply(providerHealth(stores)));
+  mcp.registerTool('provider_health', { ...readOnly, description: 'Circuit breaker state per provider, and open alerts.', inputSchema: {} }, () => reply('provider_health', providerHealth(stores)));
   mcp.registerTool(
     'prompt_versions',
     { ...readOnly, description: 'Which prompt version is live, what was revoked, and who changed what lately.', inputSchema: { prompt: z.string().optional().describe('Prompt name. Leave out for all.') } },
-    (a) => reply(promptVersions(stores, a.prompt)),
+    (a) => reply('prompt_versions', promptVersions(stores, a.prompt)),
   );
   return mcp;
 }
@@ -61,7 +65,7 @@ export function buildServer(stores: Stores, token: string): Server {
       await mcp.connect(transport as Parameters<typeof mcp.connect>[0]);
       await transport.handleRequest(req, res);
     } catch (e) {
-      console.error('request failed:', (e as Error).message);
+      log('error', 'request failed', { error: describeError(e) });
       if (!res.headersSent) json(500, { error: 'internal error' });
     }
   });

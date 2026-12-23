@@ -11,7 +11,7 @@ export type ChatEvent =
   | TurnEvent
   | { type: 'restart'; conversation_id: string; message: string }
   | { type: 'done'; provider: string | null; prompt_version: number | null; fallback: boolean; trace_id: string; trace_url: string }
-  | { type: 'error'; code: string; message: string; retry_after_s: number | null };
+  | { type: 'error'; code: string; message: string; retry_after_s: number | null; trace_id?: string | undefined };
 
 export async function handleMessage(
   deps: TurnDeps,
@@ -53,11 +53,12 @@ export async function handleMessage(
     }
   } catch (e) {
     if (signal.aborted) return;
+    // runTurn has logged the reason under this id, so that a customer can quote it.
+    const trace_id = (e as { traceId?: string }).traceId;
     if (e instanceof GatewayError) {
-      emit({ type: 'error', code: e.code, message: customerMessage(e), retry_after_s: e.retryAfterS });
+      emit({ type: 'error', code: e.code, message: customerMessage(e), retry_after_s: e.retryAfterS, trace_id });
     } else {
-      console.error('turn failed:', (e as Error).message);
-      emit({ type: 'error', code: 'internal_error', message: 'Something went wrong. Please try again.', retry_after_s: null });
+      emit({ type: 'error', code: 'internal_error', message: 'Something went wrong. Please try again.', retry_after_s: null, trace_id });
     }
   } finally {
     conversation.busy = false;

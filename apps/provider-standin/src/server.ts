@@ -92,7 +92,7 @@ export function createStandin(pace: Pace = { ttfbMs: 5, chunkMs: 1 }): Server {
         return;
       }
       const isClaude = req.url?.startsWith('/anthropic/') ?? false;
-      if (!(error instanceof ApiError)) console.error('stand-in bug', error);
+      if (!(error instanceof ApiError)) console.log(JSON.stringify({ ts: new Date().toISOString(), level: 'error', service: 'provider-standin', msg: 'stand-in bug', error: String(error) }));
       const known = error instanceof ApiError ? error : isClaude ? claudeError(500, 'api_error', 'The stand-in itself failed, see its log') : openaiError(500, 'The stand-in itself failed, see its log', { type: 'server_error' });
       const id = newRequestId();
       if (isClaude) sendJson(res, known.status, { ...known.body, request_id: id }, { 'request-id': id, ...known.headers });

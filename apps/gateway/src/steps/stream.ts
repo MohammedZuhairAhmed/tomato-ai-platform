@@ -157,6 +157,7 @@ export async function forward(ctx: RequestContext, s: Services, out: SseWriter, 
     stream.scope.abort(new ProviderError('aborted', 'The answer is no longer needed'));
     if (e instanceof ClientGone || ctx.abort.signal.aborted) throw new ClientGone();
     if (attempt.provider !== 'mock') s.breakers.report(attempt.provider, 'fail');
+    ctx.log.warn({ provider: attempt.provider, model: attempt.model, provider_request_id: attempt.providerRequestId, sent_chars: text.length, err: e }, 'stream broke in the middle of the answer');
     throw new ApiError('upstream_error', 'The provider stopped in the middle of the answer. Try again.');
   } finally {
     stream.release();

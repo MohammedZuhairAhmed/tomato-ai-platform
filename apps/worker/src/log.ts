@@ -1,23 +1,9 @@
-import { scrub } from '@tomato/shared';
+import { createLog } from '@tomato/shared/log';
 
-/** One JSON object per line. */
-export function log(level: 'info' | 'warn' | 'error', msg: string, fields: Record<string, unknown> = {}): void {
-  console.log(JSON.stringify({ ts: new Date().toISOString(), level, service: 'worker', msg, ...fields }));
-}
+export { codeOf, describeError } from '@tomato/shared/log';
+export const log = createLog('worker');
 
-/**
- * The innermost cause of an error, safe to log or store. The database layer wraps errors in one whose
- * text contains the whole query with its parameters, which could be customer data; the cause does not.
- */
-export function describeError(e: unknown): string {
-  let inner = e;
-  while (inner instanceof Error && inner.cause instanceof Error) inner = inner.cause;
-  const code = codeOf(inner);
-  const text = inner instanceof Error ? inner.message : String(inner);
-  return scrub(`${code ? `${code} ` : ''}${text}`.replace(/\s+/g, ' ')).slice(0, 300);
-}
-
-export function codeOf(e: unknown): string | undefined {
-  const code = (e as { code?: unknown } | null)?.code;
-  return typeof code === 'string' ? code : undefined;
+/** For log lines about a message that may not even be valid JSON. */
+export function traceIdOf(value: string): string | undefined {
+  return /"trace_id":"([0-9a-f]{32})"/.exec(value)?.[1];
 }

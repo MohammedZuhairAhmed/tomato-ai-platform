@@ -90,6 +90,7 @@ class Execution<T> {
     const { ctx, s } = this;
     const provider = model.provider;
     const skip = (reason: string, chaos = false): string => {
+      ctx.log.info({ provider, model: model.id, reason }, 'provider skipped');
       ctx.tracer.start('provider.attempt', { 'gen_ai.system': provider, 'gen_ai.request.model': model.id, 'tomato.skipped': reason, 'tomato.chaos': chaos }).end('error');
       return chaos ? 'chaos' : reason;
     };
@@ -135,7 +136,8 @@ class Execution<T> {
           s.breakers.report(provider, 'ok');
           s.shared.recordLatency(provider, model.id, ctx.stream ? 'stream' : 'full', ms);
         }
-        span.end('ok', usageAttributes(attempt));
+        span.end('ok', { ...providerId(attempt), ...usageAttributes(attempt) });
+        ctx.log.debug({ provider, model: model.id, key: key.label, retry: retries, ms: Math.round(ms), provider_request_id: attempt.providerRequestId }, 'provider answered');
         return { value, attempt };
       } catch (e) {
         attempt.open = ctx.abort.signal.aborted;
@@ -143,8 +145,15 @@ class Execution<T> {
         const err = e instanceof ProviderError ? e : new ProviderError(e instanceof ApiError ? 'caller' : 'unavailable', (e as Error).message);
         if (err.detail.usage) attempt.usage = err.detail.usage;
         metrics.attempts.inc({ provider, outcome: err.kind });
-        span.end('error', { 'error.type': err.kind, 'error.message': err.message.slice(0, 500), ...(err.detail.status ? { 'http.response.status_code': err.detail.status } : {}), ...usageAttributes(attempt) });
+        span.end('error', { 'error.type': err.kind, 'error.message': err.message.slice(0, 500), ...(err.detail.status ? { 'http.response.status_code': err.detail.status } : {}), ...providerId(attempt), ...usageAttributes(attempt) });
         if (err.kind === 'aborted' || ctx.abort.signal.aborted) throw new ClientGone();
+        ctx.log.warn(
+          {
+            provider, model: model.id, key: key.label, kind: err.kind, provider_status: err.detail.status, reason: err.message.slice(0, 300),
+            retry: retries, ms: Math.round(performance.now() - started), provider_request_id: attempt.providerRequestId,
+          },
+          'provider call failed',
+        );
         this.errors.push(err);
 
         if (err.kind === 'caller') {
@@ -196,6 +205,10 @@ class Execution<T> {
     const scope: CallScope = {
       apiKey,
       signal: abort.signal,
+      clientRequestId: `${ctx.traceId}-${ctx.tries}`,
+      onRequestId: (id) => {
+        attempt.providerRequestId = id;
+      },
       abort: (reason) => abort.abort(reason),
       keepSlot: () => {
         kept = true;
@@ -226,6 +239,7 @@ class Execution<T> {
   }
 }
 
+const providerId = (a: Attempt): Record<string, string> => (a.providerRequestId ? { 'tomato.provider_request_id': a.providerRequestId } : {});
 const usageAttributes = (a: Attempt): Record<string, number | boolean> =>
   a.usage
     ? {

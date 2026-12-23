@@ -35,13 +35,33 @@ let worker: ReturnType<typeof startWorker>;
 let watcher: BroadcastConsumer;
 let costMc: number; // of one usageEvent() attempt with 1000 + 500 tokens
 
-/** The mock broker creates a topic when a producer asks for its metadata. */
+const withAdmin = async (work: (a: ReturnType<typeof RdKafka.AdminClient.create>) => Promise<void>): Promise<void> => {
+  const a = RdKafka.AdminClient.create({ 'bootstrap.servers': process.env.KAFKA_BROKERS as string });
+  try {
+    await work(a);
+  } finally {
+    a.disconnect();
+  }
+};
+/** The mock broker creates a topic when a producer asks for its metadata. A real one has to be told to. */
 async function createTopics(names: string[]): Promise<void> {
   const p = new RdKafka.Producer({ 'bootstrap.servers': process.env.KAFKA_BROKERS as string });
   await new Promise<void>((res, rej) => p.connect({}, (e) => (e ? rej(e) : res())));
   for (const t of names) await new Promise<void>((res, rej) => p.getMetadata({ topic: t, timeout: 5000 }, (e) => (e ? rej(e) : res())));
   await new Promise<void>((r) => p.disconnect(() => r()));
+  await withAdmin(async (a) => {
+    const existing = await new Promise<string[]>((res, rej) => a.listTopics({ timeout: 10_000 }, (e, t) => (e ? rej(e) : res(t))));
+    for (const t of names.filter((n) => !existing.includes(n))) {
+      await new Promise<void>((res, rej) => a.createTopic({ topic: t, num_partitions: 4, replication_factor: 1 }, 10_000, (e) => (e ? rej(e) : res())));
+    }
+  });
 }
+/** A real broker keeps the topics of every run. The mock broker never answers this, so it gets three seconds. */
+const deleteTopics = (names: string[]): Promise<void> =>
+  withAdmin(async (a) => {
+    const all = names.map((t) => new Promise<void>((res) => a.deleteTopic(t, 3000, () => res())));
+    await Promise.race([Promise.all(all), new Promise((res) => setTimeout(res, 3000))]);
+  });
 
 async function team(over: { daily?: number | null; monthly?: number | null; dailyTokens?: number | null; hook?: { expiresAt: Date } } = {}): Promise<string> {
   const id = `team_test_${newUlid()}`;
@@ -100,6 +120,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker.stop();
   await watcher.close();
+  await deleteTopics(Object.values(topics));
   await d.db.delete(ledgerEntries).where(inArray(ledgerEntries.teamId, myTeams));
   await d.db.delete(consumerOffsets).where(like(consumerOffsets.consumerGroup, `test-${run}%`));
   await d.db.delete(configOutbox).where(like(configOutbox.topic, `test.${run}%`));
@@ -315,7 +336,9 @@ describe('trace sink', () => {
     await d.producer.send(topics.traces, t, { schema_version: 1, event_id: newUlid(), summary: s, spans: [agent] });
     const query = async (table: string) =>
       (await d.ch.query({ query: `SELECT * FROM ${table} FINAL WHERE team_id = {t:String}`, query_params: { t }, format: 'JSONEachRow' })).json<Record<string, string>>();
-    await until(async () => expect(await query('spans')).toHaveLength(1));
+    // Requests, spans and payloads are three inserts, in this order. When the last one is there, all are.
+    await until(async () => expect(await query('payloads')).toHaveLength(1));
+    expect(await query('spans')).toHaveLength(1);
     const [stored] = await query('spans');
     expect(stored).toMatchObject({ trace_id: agent.trace_id, span_id: agent.span_id });
     expect(JSON.parse(stored!.attributes!)).toEqual({ note: 'customer [PHONE]' });

@@ -50,7 +50,8 @@ export class ApiError extends Error {
     this.extra = opts.extra ?? {};
   }
 
-  toBody(): { error: Record<string, unknown> } {
+  /** The trace id goes into the body too: people paste the error, not the headers. */
+  toBody(traceId?: string): { error: Record<string, unknown> } {
     return {
       error: {
         message: this.message,
@@ -58,6 +59,7 @@ export class ApiError extends Error {
         param: this.param,
         code: this.code,
         ...this.extra,
+        ...(traceId ? { trace_id: traceId } : {}),
       },
     };
   }

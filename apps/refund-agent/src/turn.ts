@@ -5,6 +5,7 @@ import { StreamErrorRetryProcessor } from '@mastra/core/processors';
 import { createTool } from '@mastra/core/tools';
 import type { Config } from './config.ts';
 import { GatewayError, GatewaySession, type ServedBy } from './gateway.ts';
+import { describeError, log } from './log.ts';
 import { type AgentSpan, recordTool, type TraceSender } from './telemetry.ts';
 import { TOOL_NAMES, TOOL_SPECS, type ToolName } from './tool-specs.ts';
 import type { createToolImpls } from './tools.ts';
@@ -119,7 +120,14 @@ export async function runTurn(
   });
   traces.send(session.traceId, spans);
 
-  if (failure) throw failure;
+  const { provider: servedBy, promptVersion, fallback } = session.servedBy;
+  log(failure && !signal.aborted ? 'error' : 'info', failure ? (signal.aborted ? 'chat turn ended by the visitor' : 'chat turn failed') : 'chat turn', {
+    trace_id: session.traceId, conversation_id: input.conversationId, ms: Date.now() - startMs, tools: spans.filter((s) => s.parentSpanId).map((s) => s.name),
+    provider: servedBy, prompt_version: promptVersion, fallback,
+    ...(failure ? { code: failure instanceof GatewayError ? failure.code : 'internal_error', error: describeError(failure) } : {}),
+  });
+
+  if (failure) throw Object.assign(failure, { traceId: session.traceId });
   return { answer: answer.trim(), servedBy: session.servedBy };
 }
 

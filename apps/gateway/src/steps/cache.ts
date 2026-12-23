@@ -3,7 +3,6 @@ import { type ChatResult, EMBEDDING_MODEL, findModel, makeUsage } from '@tomato/
 import { type CacheKey, cacheKey, sameMeaningAllowed } from '../cache/keys.ts';
 import type { CachedAnswer } from '../cache/semantic.ts';
 import type { RequestContext } from '../context.ts';
-import { log } from '../logger.ts';
 import type { OpenAiAdapter } from '../providers/openai.ts';
 import type { Services } from '../services.ts';
 import { settings } from '../settings.ts';
@@ -61,7 +60,7 @@ function hit(ctx: RequestContext, layer: 'exact' | 'semantic', answer: CachedAns
 /** The key and the query already filter on the team. This catches a bug in either of them. */
 function owned(ctx: RequestContext, a: CachedAnswer): boolean {
   if (a.team_id === ctx.team.id) return true;
-  log.fatal({ security: 'cache_isolation', team_id: ctx.team.id, trace_id: ctx.traceId }, 'refused a cache entry of another team');
+  ctx.log.fatal({ security: 'cache_isolation', team_id: ctx.team.id }, 'refused a cache entry of another team');
   return false;
 }
 
@@ -78,9 +77,10 @@ async function embed(ctx: RequestContext, s: Services, question: string): Promis
     chargePlatform(s, ctx, { provider, model: EMBEDDING_MODEL.id, usage: makeUsage(tokens, 0), estimated: false, open: false });
     span.end('ok', { 'gen_ai.usage.input_tokens': tokens });
     return vector;
-  } catch {
+  } catch (err) {
     // Slow or failing embeddings only cost the semantic layer, never the request.
     span.end('error');
+    ctx.log.warn({ err }, 'embedding failed, the semantic cache was not asked');
     return null;
   }
 }

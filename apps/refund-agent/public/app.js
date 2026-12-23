@@ -94,7 +94,7 @@ async function ask(text) {
       addMeta(answer.row, e);
     } else if (e.type === 'error') {
       finished = true;
-      append(el('div', 'notice', e.message));
+      append(el('div', 'notice', e.trace_id ? `${e.message} Reference: ${e.trace_id}` : e.message));
     }
     log.scrollTop = log.scrollHeight;
   }

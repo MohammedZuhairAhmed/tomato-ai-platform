@@ -40,6 +40,18 @@ export function parseTraceparent(
   return { traceId: m[1], parentSpanId: m[2] };
 }
 
+/**
+ * The trace id of a request that arrives from outside, best source first: a W3C `traceparent`, then an
+ * `x-request-id` that is a UUID or 32 hex characters (most proxies and Kubernetes ingresses add one),
+ * otherwise a new id.
+ */
+export function incomingTrace(h: { traceparent?: string | undefined; requestId?: string | undefined }): { traceId: string; parentSpanId: string | null } {
+  const parent = parseTraceparent(h.traceparent);
+  if (parent) return parent;
+  const id = h.requestId?.trim().toLowerCase().replaceAll('-', '') ?? '';
+  return { traceId: /^[0-9a-f]{32}$/.test(id) && !/^0+$/.test(id) ? id : newTraceId(), parentSpanId: null };
+}
+
 export const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
 /** `tmt_` + 40 random characters. The raw key is returned to the caller once and never stored. */

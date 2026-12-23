@@ -1,4 +1,5 @@
 import type { TraceRow } from '@tomato/analytics';
+import type { LedgerLine } from '@tomato/db';
 import { formatInr } from '@tomato/shared/money';
 import Link from 'next/link';
 import { orderSpans, type SpanNode } from '@/lib/span-tree.ts';
@@ -6,7 +7,7 @@ import { Badge, Card, Empty, fmtCredits, fmtInt, fmtMs } from './ui.tsx';
 import { LocalTime } from './widgets.tsx';
 
 /** One trace: a card per gateway request, then every span as a waterfall. Opening a row needs no script. */
-export function TraceView({ requests, spans, isPublic = false }: { requests: TraceRow[]; spans: Parameters<typeof orderSpans>[0]; isPublic?: boolean }) {
+export function TraceView({ requests, spans, charges = [], isPublic = false }: { requests: TraceRow[]; spans: Parameters<typeof orderSpans>[0]; charges?: LedgerLine[]; isPublic?: boolean }) {
   const nodes = orderSpans(spans);
   const start = Math.min(...spans.map((s) => s.start_ms));
   const total = Math.max(1, ...spans.map((s) => s.start_ms + s.duration_ms - start));
@@ -26,7 +27,42 @@ export function TraceView({ requests, spans, isPublic = false }: { requests: Tra
       {requests.map((r) => (
         <RequestCard key={r.request_id} r={r} isPublic={isPublic} />
       ))}
+      {charges.length > 0 && <Charges lines={charges} />}
     </>
+  );
+}
+
+/** The last step of a request: the worker has put it in the ledger. */
+function Charges({ lines }: { lines: LedgerLine[] }) {
+  return (
+    <Card title="Charged in the ledger" flush>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Recorded</th>
+              <th>Model</th>
+              <th className="r">Tokens</th>
+              <th className="r">Cost</th>
+              <th>Prices</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => (
+              <tr key={`${l.event_id}/${l.provider}/${l.model}/${l.recorded_at.getTime()}`}>
+                <th scope="row" className="nw">
+                  <LocalTime at={l.recorded_at.toISOString()} />
+                </th>
+                <td className="nw">{l.model}</td>
+                <td className="r">{fmtInt(l.tokens)}</td>
+                <td className="r">{formatInr(-l.amount_mc)}</td>
+                <td>{l.pricing_version}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }
 

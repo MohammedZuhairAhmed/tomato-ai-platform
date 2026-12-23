@@ -4,6 +4,7 @@ import { createBlockingRedis } from '@tomato/redis';
 import { DelayedError, type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
 import { asc, inArray } from '@tomato/db';
 import { RunError } from './gateway-client.ts';
+import { describeError, log } from './log.ts';
 import { executeRun, markFailed, type RunDeps } from './run.ts';
 
 export const QUEUE_NAME = 'evals';
@@ -19,9 +20,11 @@ export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Wo
 
   const process = async (job: Job<EvalJob>, token?: string): Promise<void> => {
     const runId = job.data.run_id;
+    const started = Date.now();
+    log('info', 'eval run started', { run_id: runId, attempt: job.attemptsMade + 1 });
     try {
       const outcome = await executeRun(deps, runId, stopping.signal);
-      console.log(`eval run ${runId}: ${outcome}`);
+      log('info', 'eval run finished', { run_id: runId, outcome, ms: Date.now() - started });
     } catch (e) {
       if (e === STOPPING) {
         // Back into the queue, so the next process continues where this one stopped.
@@ -29,8 +32,8 @@ export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Wo
         throw new DelayedError();
       }
       const message = (e as Error).message;
-      console.error(`eval run ${runId} failed: ${message}`);
       const final = e instanceof RunError || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      log('error', 'eval run failed', { run_id: runId, error: describeError(e), will_retry: !final });
       if (final) await markFailed(deps.db, runId, message);
       if (e instanceof RunError) throw new UnrecoverableError(message);
       throw e;
@@ -44,7 +47,7 @@ export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Wo
     lockDuration: 60_000,
     maxStalledCount: 5,
   });
-  worker.on('error', (e) => console.error('queue error:', e.message));
+  worker.on('error', (e) => log('error', 'queue error', { error: describeError(e) }));
 
   return {
     worker,

@@ -3,6 +3,7 @@ import { createDb } from '@tomato/db';
 import { TraceSender } from '@tomato/refund-agent/telemetry';
 import { envNum, envStr } from '@tomato/shared';
 import { GatewayClient } from './gateway-client.ts';
+import { describeError, log } from './log.ts';
 import { requeueUnfinished, startWorker } from './worker.ts';
 
 const gatewayUrl = envStr('GATEWAY_URL', 'http://127.0.0.1:8080').replace(/\/+$/, '');
@@ -18,9 +19,9 @@ const health = createServer((req, res) => {
 }).listen(envNum('EVAL_RUNNER_HEALTH_PORT', 9202));
 
 requeueUnfinished(deps)
-  .then((n) => n && console.log(`${n} unfinished run(s) found, continuing`))
-  .catch((e: Error) => console.error(`could not look for unfinished runs: ${e.message}`));
-console.log(`eval-runner ready, gateway ${gatewayUrl}`);
+  .then((n) => n && log('info', 'unfinished runs found, continuing', { runs: n }))
+  .catch((e: unknown) => log('error', 'could not look for unfinished runs', { error: describeError(e) }));
+log('info', 'eval-runner ready', { gateway: gatewayUrl });
 
 let stopped = false;
 async function shutdown(): Promise<void> {

@@ -4,6 +4,7 @@ import type { TraceSender } from '@tomato/refund-agent/telemetry';
 import { selectCard } from '@tomato/shared';
 import { and, asc, count, eq, inArray, isNull } from '@tomato/db';
 import { type GatewayClient, RunError } from './gateway-client.ts';
+import { log } from './log.ts';
 import { type Candidate, playCase } from './play-case.ts';
 import { summarise } from './scorers.ts';
 
@@ -56,6 +57,7 @@ export async function executeRun(deps: RunDeps, runId: string, signal: AbortSign
     for (let job = todo.shift(); job; job = todo.shift()) {
       const { c, candidate } = job;
       const r = await playCase({ client: deps.client, traces: deps.traces, card }, c, candidate, both);
+      if (r.error) log('warn', 'eval case has no result', { trace_id: r.traceId, run_id: runId, case_id: c.id, version: candidate.version, model: candidate.model, error: r.error });
       const row = { ...r, runId, caseId: c.id, version: candidate.version, model: candidate.model };
       await db
         .insert(evalResults)

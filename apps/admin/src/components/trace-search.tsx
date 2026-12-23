@@ -1,7 +1,7 @@
 'use client';
 import { useRouter } from 'next/navigation';
 
-/** The id from the x-tomato-trace-id header opens its trace directly. */
+/** Takes the id a caller has: x-request-id, error.trace_id, or the provider's own request id. */
 export function TraceSearch() {
   const router = useRouter();
   return (
@@ -14,7 +14,7 @@ export function TraceSearch() {
         if (id) router.push(`/traces/${encodeURIComponent(id)}`);
       }}
     >
-      <input name="id" className="mono" aria-label="Trace id" placeholder="Trace id" style={{ width: 240 }} />
+      <input name="id" className="mono" aria-label="Trace, request or provider id" placeholder="Trace, request or provider id" style={{ width: 240 }} />
       <button type="submit">Open</button>
     </form>
   );

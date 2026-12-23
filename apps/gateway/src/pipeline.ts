@@ -1,7 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, type ChatChunk, type ChatResult, makeUsage, mcToCredits } from '@tomato/shared';
 import { createContext, type RequestContext } from './context.ts';
-import { log } from './logger.ts';
 import { metrics } from './metrics.ts';
 import type { Services } from './services.ts';
 import { settings } from './settings.ts';
@@ -25,7 +24,7 @@ const header = (req: FastifyRequest, name: string): string | undefined => {
 
 /** The whole hot path, top to bottom. Each step may end the request by throwing an ApiError. */
 export async function chatCompletions(request: FastifyRequest, reply: FastifyReply, s: Services): Promise<void> {
-  const ctx = createContext({ traceparent: header(request, 'traceparent'), user: header(request, 'x-tomato-user') });
+  const ctx = createContext({ traceparent: header(request, 'traceparent'), requestId: header(request, 'x-request-id'), user: header(request, 'x-tomato-user') });
   const out = new SseWriter(reply, ctx, () => responseHeaders(ctx));
   reply.raw.on('close', () => {
     if (!reply.raw.writableFinished) ctx.abort.abort();
@@ -160,6 +159,8 @@ const credits = (mc: number): string => String(Number(mcToCredits(mc).toFixed(3)
 function responseHeaders(ctx: RequestContext): Record<string, string> {
   return {
     'x-tomato-trace-id': ctx.traceId,
+    // The OpenAI SDKs read this one: `response._request_id`, and `request_id` on their errors.
+    'x-request-id': ctx.traceId,
     'x-tomato-cache': ctx.cache === 'hit' ? 'hit' : 'miss',
     'x-tomato-fallback': String(ctx.fallback),
     ...(ctx.route ? { 'x-tomato-route': ctx.route } : {}),
@@ -179,18 +180,19 @@ function sendJson(ctx: RequestContext, reply: FastifyReply, status: number, body
 
 function toApiError(e: unknown, ctx: RequestContext): ApiError {
   if (e instanceof ApiError) return e;
-  log.error({ err: e, trace_id: ctx.traceId }, 'unexpected error');
+  ctx.log.error({ err: e }, 'unexpected error');
   return new ApiError('internal_error', 'Something went wrong in the gateway. Quote the trace id when you report this.');
 }
 
 async function sendError(ctx: RequestContext, reply: FastifyReply, out: SseWriter, e: ApiError): Promise<void> {
   ctx.errorCode = e.code;
+  ctx.errorMessage = e.message;
   if (!out.open) {
-    sendJson(ctx, reply, e.status, e.toBody(), e.retryAfterS ? { 'retry-after': String(e.retryAfterS) } : {});
+    sendJson(ctx, reply, e.status, e.toBody(ctx.traceId), e.retryAfterS ? { 'retry-after': String(e.retryAfterS) } : {});
     return;
   }
   // The status line is long gone. The error goes into the stream and the stream ends without [DONE].
   ctx.status = e.status;
-  await out.write(JSON.stringify(e.toBody())).catch(() => {});
+  await out.write(JSON.stringify(e.toBody(ctx.traceId))).catch(() => {});
   reply.raw.end();
 }

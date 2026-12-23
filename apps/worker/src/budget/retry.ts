@@ -5,7 +5,7 @@ import { sendToDlq } from '../dlq.ts';
 import { isPoison } from '../errors.ts';
 import { GroupConsumer } from '@tomato/kafka';
 import type { RoleStates } from '../health.ts';
-import { describeError } from '../log.ts';
+import { describeError, log, traceIdOf } from '../log.ts';
 import { type Role, reportFailure, sleep } from '../loop.ts';
 import { metrics, published } from '../metrics.ts';
 import { loadOffsets, saveOffsets } from '../offsets.ts';
@@ -22,6 +22,7 @@ export async function sendToRetry(d: Deps, m: Incoming, attempt: number, error: 
     error,
   });
   published(topic);
+  log('warn', 'usage event failed, trying again later', { trace_id: traceIdOf(m.value), attempt, error });
 }
 
 /**
@@ -74,6 +75,7 @@ async function retryOne(d: Deps, m: Incoming): Promise<void> {
       return changed;
     });
     await publishStatuses(d, statuses);
+    log('info', 'usage event charged on a retry', { trace_id: traceIdOf(m.value), attempt });
     metrics.events.inc({ role: 'budget-retry', result: 'ok' });
   } catch (e) {
     if (!isPoison(e)) throw e;

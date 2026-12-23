@@ -82,10 +82,13 @@ async function processOneByOne(d: Deps, good: { m: Incoming; event: LedgerEvent 
 }
 
 /** Ledger rows, balances and Kafka offsets in one transaction: all of them happen, or none. */
-export function commit(d: Deps, batch: Incoming[], events: LedgerEvent[], cards: RateCard[]): Promise<BudgetStatus[]> {
-  return d.db.transaction(async (tx) => {
-    const statuses = await applyEvents(tx, events, cards, d.config.now());
+export async function commit(d: Deps, batch: Incoming[], events: LedgerEvent[], cards: RateCard[]): Promise<BudgetStatus[]> {
+  const statuses = await d.db.transaction(async (tx) => {
+    const changed = await applyEvents(tx, events, cards, d.config.now());
     await saveOffsets(tx, d.config.groups.usage, batch);
-    return statuses;
+    return changed;
   });
+  // One line per request would double the log, so this is for LOG_LEVEL=debug. The ledger row says the same.
+  for (const e of events) if (e.kind === 'usage') log('debug', 'usage charged', { trace_id: e.trace_id, event_id: e.event_id, team_id: e.team_id });
+  return statuses;
 }

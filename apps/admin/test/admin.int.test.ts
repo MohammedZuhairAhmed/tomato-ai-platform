@@ -91,7 +91,9 @@ describe.skipIf(!canRun)('admin', () => {
       const wrong = await post('/api/admin/login', { email: adminEmail, password: 'nope' }, ip);
       const unknown = await post('/api/admin/login', { email: `nobody-${uid}@test.example`, password: 'nope' }, ip);
       expect([wrong.status, unknown.status]).toEqual([401, 401]);
-      expect(await wrong.json()).toEqual(await unknown.json());
+      // Everything but the trace id, which is new for every answer.
+      const [a, b] = (await Promise.all([wrong.json(), unknown.json()])) as { error: { trace_id: string } }[];
+      expect({ ...a?.error, trace_id: '' }).toEqual({ ...b?.error, trace_id: '' });
     });
 
     it('stops guessing after a few tries, for that address and email only', async () => {

@@ -2,6 +2,7 @@ import { createDb } from '@tomato/db';
 import { refreshDemoOrders } from '@tomato/db/seed';
 import { loadConfig } from './config.ts';
 import { ConversationStore } from './conversations.ts';
+import { describeError, log } from './log.ts';
 import { buildServer } from './server.ts';
 import { TraceSender } from './telemetry.ts';
 import { createToolImpls } from './tools.ts';
@@ -16,12 +17,12 @@ const app = buildServer({ config, db, traces, tools: createToolImpls(db, config.
 
 // Demo dates are relative to "now". Without this, every order would be outside the refund window a
 // week after the last deploy.
-const refresh = () => refreshDemoOrders(db).catch((e: Error) => console.warn(`demo dates not refreshed: ${e.message}`));
+const refresh = () => refreshDemoOrders(db).catch((e: unknown) => log('warn', 'demo dates not refreshed', { error: describeError(e) }));
 await refresh();
 const refreshTimer = setInterval(refresh, 6 * 3_600_000);
 
 await app.listen({ port: config.port, host: '0.0.0.0' });
-console.log(`refund-agent on :${config.port}, gateway ${config.gatewayUrl}`);
+log('info', 'refund-agent listening', { port: config.port, gateway: config.gatewayUrl });
 
 let stopping = false;
 async function shutdown(): Promise<void> {

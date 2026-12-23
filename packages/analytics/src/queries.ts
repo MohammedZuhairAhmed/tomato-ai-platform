@@ -143,6 +143,23 @@ export interface TraceSpan {
 }
 
 /** One trace as a flat list of spans in start order, plus the gateway requests that belong to it. */
+/**
+ * Turns whatever id somebody has into a trace id: the trace id itself (also written as a UUID), the
+ * `request_id` of a log line, or the id a provider gave to one of the calls. Null when nothing matches.
+ */
+export async function findTraceId(ch: ClickHouseClient, id: string): Promise<string | null> {
+  const hex = id.toLowerCase().replaceAll('-', '');
+  if (/^[0-9a-f]{32}$/.test(hex)) return hex;
+  const found = await rows<{ trace_id: string }>(
+    ch,
+    `SELECT trace_id FROM requests WHERE request_id = {id:String} LIMIT 1
+     UNION ALL
+     SELECT trace_id FROM spans WHERE name = 'provider.attempt' AND JSONExtractString(attributes, 'tomato.provider_request_id') = {id:String} LIMIT 1`,
+    { id },
+  );
+  return found[0]?.trace_id ?? null;
+}
+
 export async function getTrace(ch: ClickHouseClient, traceId: string): Promise<{ requests: TraceRow[]; spans: TraceSpan[] }> {
   const p = { trace: traceId };
   const [requests, spans] = await Promise.all([

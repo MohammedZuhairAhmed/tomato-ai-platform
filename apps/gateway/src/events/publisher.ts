@@ -16,6 +16,7 @@ export class EventPublisher {
   private readonly inFlight = new Set<Promise<void>>();
   private readonly timer: NodeJS.Timeout;
   private draining = false;
+  private wasHealthy = true;
 
   constructor(readonly spool: UsageSpool) {
     this.timer = setInterval(() => void this.drain(), 2000);
@@ -27,7 +28,7 @@ export class EventPublisher {
     const done = sent
       .catch(() => this.spool.append(event))
       // Kafka and the disk both failed. The log line is the last copy of the charge.
-      .catch(() => log.fatal({ event_id: event.event_id, team_id: event.team_id, cost_mc: event.provisional_mc, attempts: JSON.stringify(event.attempts) }, 'usage event could not be stored'))
+      .catch(() => log.fatal({ event_id: event.event_id, trace_id: event.trace_id, team_id: event.team_id, cost_mc: event.provisional_mc, attempts: JSON.stringify(event.attempts) }, 'usage event could not be stored'))
       .finally(() => this.inFlight.delete(done));
     this.inFlight.add(done);
   }
@@ -35,6 +36,7 @@ export class EventPublisher {
   trace(event: TraceEvent, teamId: string): void {
     if (!this.producer.healthy || this.pendingTraces >= MAX_PENDING_TRACES) {
       metrics.tracesDropped.inc();
+      log.debug({ trace_id: event.spans[0]?.trace_id }, 'trace dropped');
       return;
     }
     this.pendingTraces++;
@@ -44,7 +46,17 @@ export class EventPublisher {
       .finally(() => this.pendingTraces--);
   }
 
+  /** One line when Kafka goes and one when it is back, instead of one per request. */
+  private noteHealth(): void {
+    const { healthy } = this.producer;
+    if (healthy === this.wasHealthy) return;
+    this.wasHealthy = healthy;
+    if (healthy) log.info('Kafka is back');
+    else log.error('Kafka is not reachable: usage events wait on disk, traces are dropped until it is back');
+  }
+
   private async drain(): Promise<void> {
+    this.noteHealth();
     if (this.draining || this.spool.depth === 0) return;
     this.draining = true;
     try {

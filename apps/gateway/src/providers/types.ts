@@ -26,6 +26,10 @@ export interface CallOptions {
   signal: AbortSignal;
   /** The platform's key for this provider, chosen by providers/credentials.ts. */
   apiKey: string;
+  /** Our id for this call. OpenAI logs it, so a call that timed out can still be found there. */
+  clientRequestId?: string;
+  /** Told the provider's own id for the call, also when the call fails. */
+  onRequestId?: (id: string) => void;
 }
 
 /** One adapter per provider. Both directions use the OpenAI Chat Completions format. */

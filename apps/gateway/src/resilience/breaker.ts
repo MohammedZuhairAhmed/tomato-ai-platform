@@ -1,3 +1,4 @@
+import { log } from '../logger.ts';
 import { BREAKER, type BreakerState, keys, type LimiterScripts } from '@tomato/redis';
 
 interface Seen {
@@ -22,7 +23,10 @@ export class Breakers {
 
   /** Called once a second with the shared state. */
   setSeen(scope: string, state: BreakerState, openedAtS: number): void {
+    const before = this.seen.get(scope)?.state ?? 'closed';
     this.seen.set(scope, { state, openedAtS });
+    // A chaos test has a breaker of its own, which says nothing about the provider.
+    if (state !== before) log[scope.includes(':') ? 'debug' : state === 'open' ? 'error' : 'info']({ provider: scope, from: before, to: state }, 'circuit breaker changed');
   }
 
   state = (scope: string): BreakerState => (this.redisUp ? (this.seen.get(scope)?.state ?? 'closed') : this.localOf(scope).state);

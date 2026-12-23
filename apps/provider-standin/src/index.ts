@@ -11,7 +11,7 @@ const port = number('PORT', 9100);
 const host = process.env.HOST || '127.0.0.1';
 const server = createStandin({ ttfbMs: number('STANDIN_TTFB_MS', 5), chunkMs: number('STANDIN_CHUNK_MS', 1) });
 
-server.listen(port, host, () => console.log(`provider stand-in on http://${host}:${port} (synthetic answers, not a real provider)`));
+server.listen(port, host, () => console.log(JSON.stringify({ ts: new Date().toISOString(), level: 'info', service: 'provider-standin', msg: 'listening. Its answers are synthetic, it is not a real provider', host, port })));
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {

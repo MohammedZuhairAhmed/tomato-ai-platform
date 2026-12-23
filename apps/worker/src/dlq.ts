@@ -2,7 +2,7 @@ import type { Incoming } from '@tomato/kafka';
 import { raiseAlert } from '@tomato/redis';
 import { scrub } from '@tomato/shared';
 import type { Deps } from './deps.ts';
-import { log } from './log.ts';
+import { log, traceIdOf } from './log.ts';
 import { metrics, published } from './metrics.ts';
 
 /** Redis hash with one counter per dead letter topic. Read by the dashboard. */
@@ -22,7 +22,7 @@ export async function sendToDlq(d: Deps, topic: string, m: Incoming, error: stri
   });
   published(topic);
   metrics.dlq.inc({ topic });
-  log('error', 'message sent to the dead letter topic', { topic, source: `${m.topic}/${m.partition}/${m.offset}`, error: reason });
+  log('error', 'message sent to the dead letter topic', { trace_id: traceIdOf(value), topic, source: `${m.topic}/${m.partition}/${m.offset}`, error: reason });
   // The counter and the alert are for people. Redis being down must not stop the pipeline.
   await d.redis.hincrby(DLQ_STATS, topic, 1).catch(() => {});
   await raiseAlert(d.redis, { id: `dlq:${topic}`, severity: 'warning', message: `Messages are arriving in ${topic}. Latest reason: ${reason}` }).catch(() => {});

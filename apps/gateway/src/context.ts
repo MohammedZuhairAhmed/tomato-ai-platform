@@ -1,7 +1,8 @@
 import {
-  type ChatRequest, type ErrorCode, type KeyConfig, type ModelInfo, newSpanId, newTraceId, newUlid, parseTraceparent, type RedactionSession, type Span,
+  type ChatRequest, type ErrorCode, type KeyConfig, type ModelInfo, newSpanId, newUlid, incomingTrace, type RedactionSession, type Span,
   type TeamConfig, type Usage,
 } from '@tomato/shared';
+import { type Logger, log } from './logger.ts';
 
 type Attributes = Span['attributes'];
 
@@ -46,6 +47,8 @@ export interface Attempt {
   estimated: boolean;
   /** Started and neither finished nor failed. If the caller hangs up now, it is billed on an estimate. */
   open: boolean;
+  /** The provider's own id for this call. Their support asks for it. */
+  providerRequestId?: string;
 }
 
 export interface Candidate {
@@ -60,6 +63,8 @@ export interface RequestContext {
   readonly parentSpanId: string | null;
   readonly rootSpanId: string;
   readonly tracer: Tracer;
+  /** Every line written with it carries the trace id. */
+  readonly log: Logger;
   readonly startedAt: number;
   readonly startMs: number;
   /** Aborted when the caller hangs up or the overall deadline passes. */
@@ -93,6 +98,8 @@ export interface RequestContext {
   ttfbMs: number;
   status: number;
   errorCode: ErrorCode | '';
+  /** Our own words for the caller. For the log line. */
+  errorMessage: string;
   /** The answer before real values are put back. This is the only form that is ever stored. */
   redactedOutput: string | null;
   /** The spend of this request is in the shared counters. */
@@ -101,15 +108,17 @@ export interface RequestContext {
   repaired: boolean;
 }
 
-export function createContext(h: { traceparent?: string | undefined; user?: string | undefined }): RequestContext {
-  const parent = parseTraceparent(h.traceparent);
+export function createContext(h: { traceparent?: string | undefined; requestId?: string | undefined; user?: string | undefined }): RequestContext {
+  const { traceId, parentSpanId } = incomingTrace(h);
   const rootSpanId = newSpanId();
+  const requestId = newUlid();
   return {
-    requestId: newUlid(),
-    traceId: parent?.traceId ?? newTraceId(),
-    parentSpanId: parent?.parentSpanId ?? null,
+    requestId,
+    traceId,
+    parentSpanId,
     rootSpanId,
     tracer: new Tracer(rootSpanId),
+    log: log.child({ trace_id: traceId }) as Logger,
     startedAt: performance.now(),
     startMs: Date.now(),
     abort: new AbortController(),
@@ -135,6 +144,7 @@ export function createContext(h: { traceparent?: string | undefined; user?: stri
     ttfbMs: 0,
     status: 0,
     errorCode: '',
+    errorMessage: '',
     redactedOutput: null,
     settled: false,
     outputValid: null,
