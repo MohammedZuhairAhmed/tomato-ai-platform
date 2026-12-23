@@ -1,0 +1,22 @@
+{
+  "name": "@tomato/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:@node-rs/argon2 --external:pg-native \"--banner:js=import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url);\" --outfile=dist/index.js",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@node-rs/argon2": "^2.2.2",
+    "@tomato/analytics": "workspace:*",
+    "@tomato/db": "workspace:*",
+    "@tomato/redis": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": { "esbuild": "^0.28.2", "tsx": "^4.23.16" }
+}
