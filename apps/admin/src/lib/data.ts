@@ -1,0 +1,283 @@
+/** Reads from Postgres. Writes to configuration go through @tomato/db's control functions only. */
+import 'server-only';
+import {
+  type Actor, type BalanceRow, checkEvalGate, exhausted, type GateResult, grantMc, grantTokens, periodState, rollover, schema, toTeamConfig,
+} from '@tomato/db';
+import { ApiError, newUlid, type Period } from '@tomato/shared';
+import { and, asc, count, desc, eq, inArray, isNull, lt } from '@tomato/db';
+import { db, evalQueue } from './clients.ts';
+
+const { apiKeys, auditLog, balances, budgets, evalCases, evalDatasets, evalResults, evalRuns, promptEvents, prompts, promptVersions, teams } = schema;
+
+// ---------- teams ----------
+
+export interface BudgetView {
+  period: Period;
+  period_key: string;
+  limit_mc: number | null;
+  limit_tokens: number | null;
+  top_up_mc: number;
+  carried_mc: number;
+  /** Spendable this period: limit + top-ups - debt carried in. Null means no limit. */
+  grant_mc: number | null;
+  grant_tokens: number | null;
+  spent_mc: number;
+  spent_tokens: number;
+  debt_mc: number;
+  exhausted: 'inr' | 'tokens' | null;
+}
+
+/** An idle team's row still shows its last period, so it is rolled forward to today before it is shown. */
+export function toBudgetView(row: BalanceRow, now = Date.now()): BudgetView {
+  const b = rollover(row, now)?.next ?? row;
+  const grant = grantMc(b);
+  return {
+    period: b.period,
+    period_key: b.periodKey,
+    limit_mc: b.limitMc,
+    limit_tokens: b.limitTokens,
+    top_up_mc: b.topUpMc,
+    carried_mc: b.carriedMc,
+    grant_mc: grant,
+    grant_tokens: grantTokens(b),
+    spent_mc: b.spentMc,
+    spent_tokens: b.spentTokens,
+    debt_mc: grant === null ? 0 : Math.max(0, b.spentMc - grant),
+    exhausted: exhausted(periodState(b)),
+  };
+}
+
+export async function budgetsByTeam(teamIds: string[]): Promise<Map<string, BudgetView[]>> {
+  if (teamIds.length === 0) return new Map();
+  const rows = await db().select().from(balances).where(inArray(balances.teamId, teamIds)).orderBy(asc(balances.period));
+  return new Map([...Map.groupBy(rows, (r) => r.teamId)].map(([id, r]) => [id, r.map((x) => toBudgetView(x))]));
+}
+
+/** Teams made by the public test hook can be many, so they are listed only when asked for. */
+export async function listTeams(includeHookTeams = false) {
+  const rows = await db()
+    .select()
+    .from(teams)
+    .where(and(isNull(teams.deletedAt), includeHookTeams ? undefined : eq(teams.createdViaEvalHook, false)))
+    .orderBy(asc(teams.createdViaEvalHook), asc(teams.name))
+    .limit(500);
+  const ids = rows.map((t) => t.id);
+  const [budgetViews, keyCounts] = await Promise.all([
+    budgetsByTeam(ids),
+    ids.length
+      ? db().select({ teamId: apiKeys.teamId, n: count() }).from(apiKeys).where(and(inArray(apiKeys.teamId, ids), isNull(apiKeys.revokedAt))).groupBy(apiKeys.teamId)
+      : [],
+  ]);
+  const keysOf = new Map(keyCounts.map((k) => [k.teamId, k.n]));
+  return rows.map((t) => ({ ...toTeamConfig(t), budgets: budgetViews.get(t.id) ?? [], active_keys: keysOf.get(t.id) ?? 0 }));
+}
+
+export async function getTeam(id: string) {
+  const [team] = await db().select().from(teams).where(and(eq(teams.id, id), isNull(teams.deletedAt)));
+  if (!team) return null;
+  const [keyRows, balanceRows, limitRows] = await Promise.all([
+    db().select().from(apiKeys).where(eq(apiKeys.teamId, id)).orderBy(desc(apiKeys.createdAt)),
+    db().select().from(balances).where(eq(balances.teamId, id)).orderBy(asc(balances.period)),
+    db().select().from(budgets).where(eq(budgets.teamId, id)).orderBy(asc(budgets.period)),
+  ]);
+  return {
+    team: toTeamConfig(team),
+    created_at: team.createdAt.toISOString(),
+    keys: keyRows.map((k) => ({
+      id: k.id,
+      name: k.name,
+      prefix: k.keyPrefix,
+      rpm: k.rpm,
+      created_at: k.createdAt.toISOString(),
+      last_used_at: k.lastUsedAt?.toISOString() ?? null,
+      revoked_at: k.revokedAt?.toISOString() ?? null,
+    })),
+    /** What the admin configured. `balances` follows a second or two later, once the aggregator applied it. */
+    limits: limitRows.map((b) => ({ period: b.period, limit_mc: b.limitMc, limit_tokens: b.limitTokens })),
+    balances: balanceRows.map((b) => toBudgetView(b)),
+  };
+}
+export type TeamDetail = NonNullable<Awaited<ReturnType<typeof getTeam>>>;
+
+// ---------- prompts ----------
+
+export const listPrompts = () =>
+  db()
+    .select({
+      id: prompts.id,
+      name: prompts.name,
+      description: prompts.description,
+      live_version: prompts.liveVersion,
+      revision: prompts.revision,
+      critical: prompts.critical,
+      versions: count(promptVersions.version),
+    })
+    .from(prompts)
+    .leftJoin(promptVersions, eq(promptVersions.promptId, prompts.id))
+    .groupBy(prompts.id)
+    .orderBy(asc(prompts.name));
+
+export async function getPrompt(id: string) {
+  const [p] = await db().select().from(prompts).where(eq(prompts.id, id));
+  if (!p) return null;
+  const [versionRows, events] = await Promise.all([
+    db().select().from(promptVersions).where(eq(promptVersions.promptId, id)).orderBy(desc(promptVersions.version)),
+    db().select().from(promptEvents).where(eq(promptEvents.promptId, id)).orderBy(desc(promptEvents.id)).limit(100),
+  ]);
+  const revoked = new Map(p.revokedVersions.map((r) => [r.version, r]));
+  // The gate only matters for versions that could be promoted; older ones are checked on promote.
+  const candidates = versionRows.filter((v) => v.version !== p.liveVersion && !revoked.has(v.version)).slice(0, 10);
+  const gates: Record<number, GateResult> = {};
+  for (const v of candidates) gates[v.version] = await checkEvalGate(db(), p, v.version);
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    critical: p.critical,
+    live_version: p.liveVersion,
+    revision: p.revision,
+    versions: versionRows.map((v) => ({
+      version: v.version,
+      template: v.template,
+      variables: v.variables,
+      notes: v.notes,
+      created_by: v.createdBy,
+      created_at: v.createdAt.toISOString(),
+      revoked: revoked.get(v.version) ?? null,
+    })),
+    gates,
+    events: events.map((e) => ({
+      id: e.id,
+      action: e.action,
+      from_version: e.fromVersion,
+      to_version: e.toVersion,
+      mode: e.mode,
+      migration_note: e.migrationNote,
+      actor: e.actor,
+      reason: e.reason,
+      eval_run_id: e.evalRunId,
+      at: e.at.toISOString(),
+    })),
+  };
+}
+export type PromptDetail = NonNullable<Awaited<ReturnType<typeof getPrompt>>>;
+
+// ---------- evals ----------
+
+export const listDatasets = () =>
+  db()
+    .select({
+      id: evalDatasets.id,
+      name: evalDatasets.name,
+      description: evalDatasets.description,
+      cases: count(evalCases.id),
+    })
+    .from(evalDatasets)
+    .leftJoin(evalCases, eq(evalCases.datasetId, evalDatasets.id))
+    .groupBy(evalDatasets.id)
+    .orderBy(asc(evalDatasets.name));
+
+const runColumns = {
+  id: evalRuns.id,
+  status: evalRuns.status,
+  done: evalRuns.done,
+  total: evalRuns.total,
+  versions: evalRuns.versions,
+  models: evalRuns.models,
+  summary: evalRuns.summary,
+  error: evalRuns.error,
+  created_by: evalRuns.createdBy,
+  created_at: evalRuns.createdAt,
+  dataset_id: evalRuns.datasetId,
+  dataset: evalDatasets.name,
+  prompt_id: evalRuns.promptId,
+  prompt: prompts.name,
+};
+const runs = () =>
+  db().select(runColumns).from(evalRuns).innerJoin(evalDatasets, eq(evalDatasets.id, evalRuns.datasetId)).innerJoin(prompts, eq(prompts.id, evalRuns.promptId));
+
+export const listRuns = () => runs().orderBy(desc(evalRuns.createdAt)).limit(100);
+
+export async function getRun(id: string) {
+  const [run] = await runs().where(eq(evalRuns.id, id));
+  if (!run) return null;
+  const results = await db()
+    .select({ r: evalResults, name: evalCases.name, critical: evalCases.critical, tags: evalCases.tags, input: evalCases.input, expected: evalCases.expected })
+    .from(evalResults)
+    .innerJoin(evalCases, eq(evalCases.id, evalResults.caseId))
+    .where(eq(evalResults.runId, id))
+    .orderBy(asc(evalCases.name), asc(evalResults.version), asc(evalResults.model));
+  return {
+    ...run,
+    results: results.map(({ r, name, critical, tags, input, expected }) => ({
+      case_id: r.caseId,
+      case_name: name,
+      critical,
+      tags,
+      question: input.messages.at(-1)?.content ?? '',
+      expected_decision: expected.decision,
+      version: r.version,
+      model: r.model,
+      passed: r.passed,
+      scores: r.scores,
+      decision: r.decision,
+      output: r.output,
+      latency_ms: r.latencyMs,
+      cost_mc: r.costMc,
+      tokens: r.tokens,
+      trace_id: r.traceId,
+      error: r.error,
+    })),
+  };
+}
+export type RunDetail = NonNullable<Awaited<ReturnType<typeof getRun>>>;
+
+export async function startRun(
+  input: { dataset_id: string; prompt_id: string; versions: number[]; models: string[] },
+  actor: Actor,
+): Promise<string> {
+  const [cases, known, prompt] = await Promise.all([
+    db().select({ n: count() }).from(evalCases).where(eq(evalCases.datasetId, input.dataset_id)),
+    db().select({ v: promptVersions.version }).from(promptVersions).where(eq(promptVersions.promptId, input.prompt_id)),
+    db().select({ id: prompts.id }).from(prompts).where(eq(prompts.id, input.prompt_id)),
+  ]);
+  const caseCount = cases[0]?.n ?? 0;
+  if (!prompt.length) throw new ApiError('prompt_not_found', 'No prompt with that id');
+  if (caseCount === 0) throw new ApiError('invalid_request', 'That dataset does not exist or has no cases', { param: 'dataset_id' });
+  const missing = input.versions.filter((v) => !known.some((k) => k.v === v));
+  if (missing.length) throw new ApiError('invalid_request', `Version ${missing.join(', ')} does not exist`, { param: 'versions' });
+
+  const id = `run_${newUlid()}`;
+  const total = caseCount * input.versions.length * input.models.length;
+  await db().transaction(async (tx) => {
+    await tx.insert(evalRuns).values({
+      id, datasetId: input.dataset_id, promptId: input.prompt_id, versions: input.versions, models: input.models, total, createdBy: actor.name,
+    });
+    await tx.insert(auditLog).values({ actor: actor.name, action: 'eval.start', target: id, after: { ...input, total } });
+  });
+  try {
+    await evalQueue().add('run', { run_id: id }, { jobId: id });
+  } catch {
+    const error = 'The job queue was not reachable, so the run never started';
+    await db().update(evalRuns).set({ status: 'failed', error, finishedAt: new Date() }).where(eq(evalRuns.id, id));
+    throw new ApiError('service_unavailable', error);
+  }
+  return id;
+}
+
+// ---------- audit ----------
+
+export async function listAudit(opts: { before?: number | undefined; target?: string | undefined; limit?: number } = {}) {
+  const rows = await db()
+    .select()
+    .from(auditLog)
+    .where(and(opts.before ? lt(auditLog.id, opts.before) : undefined, opts.target ? eq(auditLog.target, opts.target) : undefined))
+    .orderBy(desc(auditLog.id))
+    .limit(opts.limit ?? 50);
+  return rows.map((r) => ({ ...r, at: r.at.toISOString() }));
+}
+
+/** For actions whose effect is in Redis (faults, alerts, provider keys), which control.ts does not cover. */
+export async function writeAudit(actor: Actor, action: string, target: string, after: unknown = null): Promise<void> {
+  await db().insert(auditLog).values({ actor: actor.name, action, target, after });
+}

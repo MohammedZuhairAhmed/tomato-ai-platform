@@ -1,0 +1,28 @@
+{
+  "name": "@tomato/admin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p ${PORT:-3000}",
+    "build": "NEXT_TELEMETRY_DISABLED=1 next build && cp -r .next/static .next/standalone/apps/admin/.next/",
+    "start": "PORT=${PORT:-3000} HOSTNAME=${HOSTNAME_BIND:-0.0.0.0} node .next/standalone/apps/admin/server.js",
+    "typecheck": "NEXT_TELEMETRY_DISABLED=1 next typegen && tsc -p ."
+  },
+  "dependencies": {
+    "@tomato/analytics": "workspace:*",
+    "@tomato/db": "workspace:*",
+    "@tomato/redis": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "ajv": "^8.20.0",
+    "bullmq": "^6.9.1",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0"
+  }
+}

@@ -1,0 +1,223 @@
+import { formatInr } from '@tomato/shared';
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { Promote } from '@/components/prompt-forms.tsx';
+import { RunStatus } from '@/components/run-status.tsx';
+import { Badge, Card, Empty, fmtCredits, fmtMs, fmtPct } from '@/components/ui.tsx';
+import { AutoRefresh, LocalTime } from '@/components/widgets.tsx';
+import { requireUser } from '@/lib/auth.ts';
+import { getPrompt, getRun, type RunDetail } from '@/lib/data.ts';
+import { bestVersion } from '@/lib/eval-winner.ts';
+
+export const metadata: Metadata = { title: 'Eval run' };
+
+export default async function EvalRunPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ show?: string }> }) {
+  const { role } = await requireUser();
+  const run = await getRun((await params).id);
+  if (!run) notFound();
+  const prompt = await getPrompt(run.prompt_id);
+  const running = run.status === 'queued' || run.status === 'running';
+  const onlyFailed = (await searchParams).show === 'failed';
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>
+            {run.prompt}: {run.versions.map((v) => `v${v}`).join(' vs ')}
+          </h1>
+          <p className="muted small">
+            {run.dataset} · started <LocalTime at={run.created_at.toISOString()} /> by {run.created_by}
+          </p>
+        </div>
+        <div className="row">
+          {running && <AutoRefresh seconds={3} />}
+          <RunStatus run={run} />
+          <Link className="button" href={`/prompts/${run.prompt_id}`}>
+            Open prompt
+          </Link>
+        </div>
+      </div>
+      {run.error && <p className="note bad">{run.error}</p>}
+      <Summary run={run} live={prompt?.live_version ?? null}>
+        {(version) =>
+          prompt && (
+            <Promote
+              label={`Promote v${version}`}
+              promptId={prompt.id}
+              version={version}
+              liveVersion={prompt.live_version}
+              revision={prompt.revision}
+              gate={prompt.gates[version]}
+              role={role}
+            />
+          )
+        }
+      </Summary>
+      <Cases run={run} onlyFailed={onlyFailed} />
+    </>
+  );
+}
+
+function Summary({ run, live, children }: { run: RunDetail; live: number | null; children: (version: number) => React.ReactNode }) {
+  if (!run.summary) {
+    return <Card title="Results">{run.status === 'failed' ? 'This run did not finish.' : 'The comparison appears here when every case has run.'}</Card>;
+  }
+  const best = bestVersion(run.summary);
+  const rows = run.summary.toSorted((a, b) => a.model.localeCompare(b.model) || a.version - b.version);
+  return (
+    <Card title="Results" flush>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>Model</th>
+              <th className="r">Accuracy</th>
+              <th className="r">Critical cases</th>
+              <th className="r">p50</th>
+              <th className="r">p95</th>
+              <th className="r">Mean cost per case</th>
+              <th className="r">Errors</th>
+              <th>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => {
+              const firstOfVersion = rows.find((r) => r.version === s.version) === s;
+              return (
+                <tr key={`${s.version}/${s.model}`}>
+                  <th scope="row" className="nw">
+                    v{s.version}{' '}
+                    {s.version === best && (
+                      <Badge tone="info" icon="★">
+                        best
+                      </Badge>
+                    )}{' '}
+                    {s.version === live && (
+                      <Badge tone="good" icon="●">
+                        live
+                      </Badge>
+                    )}
+                  </th>
+                  <td className="nw">{s.model}</td>
+                  <td className="r">
+                    <b>
+                      {s.passed}/{s.total}
+                    </b>{' '}
+                    ({fmtPct(s.accuracy)})
+                  </td>
+                  <td className="r">
+                    {s.critical_passed}/{s.critical_total}
+                    {s.critical_passed < s.critical_total && (
+                      <>
+                        {' '}
+                        <Badge tone="bad" icon="✕">
+                          failed
+                        </Badge>
+                      </>
+                    )}
+                  </td>
+                  <td className="r">{fmtMs(s.p50_ms)}</td>
+                  <td className="r">{fmtMs(s.p95_ms)}</td>
+                  <td className="r">
+                    {formatInr(s.mean_cost_mc)} <span className="muted small">{fmtCredits(s.mean_cost_mc)}</span>
+                  </td>
+                  <td className="r">{s.errors}</td>
+                  <td className="r">{s.version === best && s.version !== live && firstOfVersion && children(s.version)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+function Cases({ run, onlyFailed }: { run: RunDetail; onlyFailed: boolean }) {
+  const all = [...Map.groupBy(run.results, (r) => r.case_id).values()];
+  const cases = onlyFailed ? all.filter((rows) => rows.some((r) => !r.passed)) : all;
+  return (
+    <Card
+      title="Cases"
+      flush
+      actions={
+        <nav className="seg" aria-label="Filter cases">
+          <Link href="?" aria-current={!onlyFailed} scroll={false}>
+            All {all.length}
+          </Link>
+          <Link href="?show=failed" aria-current={onlyFailed} scroll={false}>
+            With a failure
+          </Link>
+        </nav>
+      }
+    >
+      {cases.length === 0 && <Empty>{onlyFailed && all.length ? 'No case failed.' : 'No results yet.'}</Empty>}
+      <div className="cases">
+        {cases.map((rows) => (
+          <Case key={rows[0]?.case_id} rows={rows} />
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function Case({ rows }: { rows: RunDetail['results'] }) {
+  const c = rows[0];
+  if (!c) return null;
+  return (
+    <details className="case">
+      <summary>
+        <span>
+          <b>{c.case_name}</b> {c.critical && <Badge tone="warn">critical</Badge>}
+          <span className="muted small case-question">{c.question}</span>
+        </span>
+        <span className="row">
+          {rows.map((r) => (
+            <Badge key={`${r.version}/${r.model}`} tone={r.passed ? 'good' : 'bad'} icon={r.passed ? '✓' : '✕'}>
+              v{r.version} {r.model}
+            </Badge>
+          ))}
+        </span>
+      </summary>
+      <div className="detail">
+        <p>
+          <span className="muted">Question:</span> {c.question}
+          <br />
+          <span className="muted">Expected decision:</span> <code>{c.expected_decision}</code>
+        </p>
+        <div className="grid2">
+          {rows.map((r) => (
+            <div key={`${r.version}/${r.model}`} className="card">
+              <div className="body">
+                <div className="head">
+                  <h3>
+                    v{r.version} on {r.model}
+                  </h3>
+                  <span className="small muted num">
+                    {fmtMs(r.latency_ms)} · {formatInr(r.cost_mc)} {r.trace_id && <Link href={`/traces/${r.trace_id}`}>trace</Link>}
+                  </span>
+                </div>
+                <p>
+                  <span className="muted">Decision:</span> <code>{r.decision ?? 'none'}</code>
+                </p>
+                <ul className="scores">
+                  {Object.entries(r.scores).map(([name, s]) => (
+                    <li key={name}>
+                      <span className={s.pass ? 'ok' : 'no'}>{s.pass ? '✓' : '✕'}</span> {name}
+                      {s.detail && <span className="muted">: {s.detail}</span>}
+                    </li>
+                  ))}
+                </ul>
+                {r.error ? <p className="note bad">{r.error}</p> : <pre>{r.output}</pre>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </details>
+  );
+}
