@@ -1,0 +1,413 @@
+import type { BudgetPeriodState, PiiConfig, RateCard, Routing } from '@tomato/shared';
+import { sql } from 'drizzle-orm';
+import {
+  bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, vector,
+} from 'drizzle-orm/pg-core';
+
+const at = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
+/** Money and token counters. All values are far below 2^53, so plain numbers are exact. */
+const big = (name: string) => bigint(name, { mode: 'number' });
+
+// ---------- Tenants ----------
+
+export const teams = pgTable('teams', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  revision: big('revision').notNull().default(1),
+  routing: jsonb('routing').$type<Routing>().notNull(),
+  rpm: integer('rpm').notNull(),
+  tpm: integer('tpm'),
+  pii: jsonb('pii').$type<PiiConfig>().notNull(),
+  cacheEnabled: boolean('cache_enabled').notNull().default(true),
+  cacheTtlS: integer('cache_ttl_s').notNull().default(3600),
+  cacheThreshold: real('cache_threshold').notNull().default(0.95),
+  cacheEpoch: integer('cache_epoch').notNull().default(1),
+  blockedTopics: jsonb('blocked_topics').$type<string[]>().notNull().default([]),
+  registryOnly: boolean('registry_only').notNull().default(false),
+  piiRehydrate: boolean('pii_rehydrate').notNull().default(true),
+  payloadLogging: boolean('payload_logging').notNull().default(true),
+  allowedProviders: jsonb('allowed_providers').$type<string[] | null>(),
+  outputSchema: jsonb('output_schema').$type<Record<string, unknown> | null>(),
+  maxOutputTokens: integer('max_output_tokens'),
+  createdViaEvalHook: boolean('created_via_eval_hook').notNull().default(false),
+  expiresAt: at('expires_at'),
+  deletedAt: at('deleted_at'),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    keyHash: text('key_hash').notNull().unique(),
+    keyPrefix: text('key_prefix').notNull(),
+    teamId: text('team_id').notNull().references(() => teams.id),
+    name: text('name').notNull(),
+    rpm: integer('rpm'),
+    revision: big('revision').notNull().default(1),
+    revokedAt: at('revoked_at'),
+    lastUsedAt: at('last_used_at'),
+    createdAt: at('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('api_keys_team_idx').on(t.teamId)],
+);
+
+/** Small platform-wide values, e.g. the global cache epoch. */
+export const platformSettings = pgTable('platform_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  revision: big('revision').notNull().default(1),
+});
+
+// ---------- Budgets and the ledger ----------
+
+/** What the admin configured. `null` means no limit of that kind. */
+export const budgets = pgTable(
+  'budgets',
+  {
+    teamId: text('team_id').notNull().references(() => teams.id),
+    period: text('period').$type<'daily' | 'monthly'>().notNull(),
+    limitMc: big('limit_mc'),
+    limitTokens: big('limit_tokens'),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.period] })],
+);
+
+/** Append-only. A usage event has one line per provider call; (event_id, line) is the dedupe key. */
+export const ledgerEntries = pgTable(
+  'ledger_entries',
+  {
+    eventId: text('event_id').notNull(),
+    line: integer('line').notNull().default(0),
+    teamId: text('team_id').notNull(),
+    kind: text('kind')
+      .$type<'usage' | 'top_up' | 'limit_change' | 'close_period' | 'carry_forward' | 'opening'>()
+      .notNull(),
+    period: text('period').$type<'daily' | 'monthly'>(),
+    periodKey: text('period_key'),
+    /** Negative for charges, positive for money added. */
+    amountMc: big('amount_mc').notNull(),
+    tokens: big('tokens').notNull().default(0),
+    provider: text('provider'),
+    model: text('model'),
+    pricingVersion: text('pricing_version'),
+    traceId: text('trace_id'),
+    actor: text('actor'),
+    detail: jsonb('detail').$type<Record<string, unknown>>(),
+    ts: at('ts').notNull(),
+    recordedAt: at('recorded_at').notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.eventId, t.line] }),
+    index('ledger_team_ts_idx').on(t.teamId, t.ts),
+    index('ledger_ts_idx').on(t.ts),
+  ],
+);
+
+/** Derived from the ledger and written in the same transaction as it. One row per team and period. */
+export const balances = pgTable(
+  'balances',
+  {
+    teamId: text('team_id').notNull().references(() => teams.id),
+    period: text('period').$type<'daily' | 'monthly'>().notNull(),
+    periodKey: text('period_key').notNull(),
+    limitMc: big('limit_mc'),
+    limitTokens: big('limit_tokens'),
+    topUpMc: big('top_up_mc').notNull().default(0),
+    carriedMc: big('carried_mc').notNull().default(0),
+    carriedTokens: big('carried_tokens').notNull().default(0),
+    spentMc: big('spent_mc').notNull().default(0),
+    spentTokens: big('spent_tokens').notNull().default(0),
+    seq: big('seq').notNull().default(1),
+    updatedAt: at('updated_at').notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.period] }), index('balances_period_idx').on(t.period, t.periodKey)],
+);
+
+/** Kafka offsets saved in the same transaction as the ledger rows they produced. */
+export const consumerOffsets = pgTable(
+  'consumer_offsets',
+  {
+    consumerGroup: text('consumer_group').notNull(),
+    topic: text('topic').notNull(),
+    partition: integer('partition').notNull(),
+    nextOffset: big('next_offset').notNull(),
+    updatedAt: at('updated_at').notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.consumerGroup, t.topic, t.partition] })],
+);
+
+export const rateCards = pgTable('rate_cards', {
+  pricingVersion: text('pricing_version').primaryKey(),
+  effectiveFrom: at('effective_from').notNull(),
+  fxUsdInr: real('fx_usd_inr').notNull(),
+  markup: real('markup').notNull().default(0),
+  models: jsonb('models').$type<RateCard['models']>().notNull(),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+// ---------- Prompt registry ----------
+
+export const prompts = pgTable('prompts', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  description: text('description').notNull().default(''),
+  liveVersion: integer('live_version'),
+  revision: big('revision').notNull().default(1),
+  revokedVersions: jsonb('revoked_versions')
+    .$type<{ version: number; mode: 'block' | 'redirect'; migration_note: string | null }[]>()
+    .notNull()
+    .default([]),
+  critical: boolean('critical').notNull().default(false),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+/** Immutable: there is no code path that updates or deletes a row. */
+export const promptVersions = pgTable(
+  'prompt_versions',
+  {
+    promptId: text('prompt_id').notNull().references(() => prompts.id),
+    version: integer('version').notNull(),
+    template: text('template').notNull(),
+    variables: jsonb('variables').$type<string[]>().notNull(),
+    sha256: text('sha256').notNull(),
+    notes: text('notes').notNull().default(''),
+    createdBy: text('created_by').notNull(),
+    createdAt: at('created_at').notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.promptId, t.version] })],
+);
+
+export const promptEvents = pgTable(
+  'prompt_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    promptId: text('prompt_id').notNull().references(() => prompts.id),
+    action: text('action').$type<'create' | 'promote' | 'rollback' | 'revoke' | 'unrevoke'>().notNull(),
+    fromVersion: integer('from_version'),
+    toVersion: integer('to_version'),
+    mode: text('mode'),
+    migrationNote: text('migration_note'),
+    actor: text('actor').notNull(),
+    reason: text('reason').notNull().default(''),
+    evalRunId: text('eval_run_id'),
+    at: at('at').notNull().defaultNow(),
+  },
+  (t) => [index('prompt_events_prompt_idx').on(t.promptId, t.id)],
+);
+
+/** Transactional outbox: written with the change it announces, published to Kafka by the relay. */
+export const configOutbox = pgTable(
+  'config_outbox',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    topic: text('topic').notNull(),
+    key: text('key').notNull(),
+    payload: jsonb('payload').notNull(),
+    createdAt: at('created_at').notNull().defaultNow(),
+    publishedAt: at('published_at'),
+  },
+  (t) => [index('config_outbox_unpublished_idx').on(t.id).where(sql`${t.publishedAt} is null`)],
+);
+
+// ---------- Evals ----------
+
+export const evalDatasets = pgTable('eval_datasets', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  description: text('description').notNull().default(''),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+export interface EvalCaseInput {
+  /** The conversation so far. The last message is from the user. */
+  messages: { role: 'user' | 'assistant'; content: string }[];
+  variables: Record<string, string>;
+}
+export interface EvalCaseExpected {
+  decision: 'eligible' | 'not_eligible' | 'escalate' | 'ask_for_order_id';
+  /** Tools that must be called, in this order (other calls may come between). */
+  tools?: string[];
+  forbidden_tools?: string[];
+  must_match?: string[];
+  must_not_match?: string[];
+  /** Rubric for the LLM judge. No rubric means no judge call. */
+  rubric?: string;
+}
+
+export const evalCases = pgTable(
+  'eval_cases',
+  {
+    id: text('id').primaryKey(),
+    datasetId: text('dataset_id').notNull().references(() => evalDatasets.id),
+    name: text('name').notNull(),
+    input: jsonb('input').$type<EvalCaseInput>().notNull(),
+    expected: jsonb('expected').$type<EvalCaseExpected>().notNull(),
+    critical: boolean('critical').notNull().default(false),
+    tags: jsonb('tags').$type<string[]>().notNull().default([]),
+  },
+  (t) => [index('eval_cases_dataset_idx').on(t.datasetId)],
+);
+
+export interface EvalSummaryRow {
+  version: number;
+  model: string;
+  passed: number;
+  total: number;
+  accuracy: number;
+  critical_passed: number;
+  critical_total: number;
+  p50_ms: number;
+  p95_ms: number;
+  mean_cost_mc: number;
+  errors: number;
+}
+
+export const evalRuns = pgTable(
+  'eval_runs',
+  {
+    id: text('id').primaryKey(),
+    datasetId: text('dataset_id').notNull().references(() => evalDatasets.id),
+    promptId: text('prompt_id').notNull().references(() => prompts.id),
+    versions: jsonb('versions').$type<number[]>().notNull(),
+    models: jsonb('models').$type<string[]>().notNull(),
+    status: text('status').$type<'queued' | 'running' | 'done' | 'failed'>().notNull().default('queued'),
+    done: integer('done').notNull().default(0),
+    total: integer('total').notNull().default(0),
+    summary: jsonb('summary').$type<EvalSummaryRow[]>(),
+    error: text('error'),
+    createdBy: text('created_by').notNull(),
+    createdAt: at('created_at').notNull().defaultNow(),
+    finishedAt: at('finished_at'),
+  },
+  (t) => [index('eval_runs_prompt_idx').on(t.promptId, t.createdAt)],
+);
+
+export const evalResults = pgTable(
+  'eval_results',
+  {
+    runId: text('run_id').notNull().references(() => evalRuns.id),
+    caseId: text('case_id').notNull().references(() => evalCases.id),
+    version: integer('version').notNull(),
+    model: text('model').notNull(),
+    passed: boolean('passed').notNull(),
+    scores: jsonb('scores').$type<Record<string, { pass: boolean; detail: string }>>().notNull(),
+    decision: text('decision'),
+    output: text('output').notNull().default(''),
+    latencyMs: integer('latency_ms').notNull(),
+    costMc: big('cost_mc').notNull(),
+    tokens: integer('tokens').notNull().default(0),
+    traceId: text('trace_id'),
+    error: text('error'),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.caseId, t.version, t.model] })],
+);
+
+// ---------- Semantic cache ----------
+
+export const cacheEntries = pgTable(
+  'cache_entries',
+  {
+    id: text('id').primaryKey(),
+    teamId: text('team_id').notNull(),
+    /** `<global epoch>.<team epoch>`: bumping either one hides every older row at once. */
+    cacheEpoch: text('cache_epoch').notNull(),
+    systemHash: text('system_hash').notNull(),
+    promptRef: text('prompt_ref').notNull(),
+    route: text('route').notNull(),
+    /** Earlier conversation turns, and the parameters that shape an answer. */
+    contextHash: text('context_hash').notNull(),
+    paramsHash: text('params_hash').notNull(),
+    question: text('question').notNull(),
+    /** Numbers and negations in the question. Must match exactly for a semantic hit. */
+    guardTokens: text('guard_tokens').notNull(),
+    embedding: vector('embedding', { dimensions: 1536 }).notNull(),
+    response: jsonb('response').notNull(),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    hitCount: integer('hit_count').notNull().default(0),
+    createdAt: at('created_at').notNull().defaultNow(),
+    expiresAt: at('expires_at').notNull(),
+  },
+  (t) => [
+    // The filter columns leave the rows of one team, prompt and conversation, and the similarity to
+    // each is computed exactly (about 2 ms for 2,000 rows). An HNSW index was tried and removed: it
+    // finds the 40 nearest rows of ALL teams first and filters afterwards, which often leaves none.
+    index('cache_entries_lookup_idx').on(t.teamId, t.systemHash, t.contextHash, t.paramsHash),
+    index('cache_entries_expiry_idx').on(t.expiresAt),
+  ],
+);
+
+// ---------- Admin ----------
+
+export const adminUsers = pgTable('admin_users', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  name: text('name').notNull(),
+  passwordHash: text('password_hash').notNull(),
+  role: text('role').$type<'viewer' | 'editor' | 'admin'>().notNull(),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+export const adminSessions = pgTable('admin_sessions', {
+  /** sha256 of the cookie value, so a database leak does not leak sessions. */
+  tokenHash: text('token_hash').primaryKey(),
+  userId: text('user_id').notNull().references(() => adminUsers.id, { onDelete: 'cascade' }),
+  expiresAt: at('expires_at').notNull(),
+});
+
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    actor: text('actor').notNull(),
+    action: text('action').notNull(),
+    target: text('target').notNull(),
+    before: jsonb('before'),
+    after: jsonb('after'),
+    reason: text('reason').notNull().default(''),
+    at: at('at').notNull().defaultNow(),
+  },
+  (t) => [index('audit_log_at_idx').on(t.at)],
+);
+
+// ---------- Synthetic data for the refund agent ----------
+
+export const demoOrders = pgTable('demo_orders', {
+  id: text('id').primaryKey(),
+  customerName: text('customer_name').notNull(),
+  customerPhone: text('customer_phone').notNull(),
+  customerEmail: text('customer_email').notNull(),
+  item: text('item').notNull(),
+  amountInr: integer('amount_inr').notNull(),
+  status: text('status').$type<'placed' | 'in_transit' | 'delivered' | 'cancelled'>().notNull(),
+  orderedAt: at('ordered_at').notNull(),
+  deliveredAt: at('delivered_at'),
+  refundedAt: at('refunded_at'),
+});
+
+export const demoRefunds = pgTable(
+  'demo_refunds',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull().references(() => demoOrders.id),
+    amountInr: integer('amount_inr').notNull(),
+    reason: text('reason').notNull(),
+    createdAt: at('created_at').notNull().defaultNow(),
+  },
+  // The database, not the model, guarantees that an order is refunded at most once.
+  (t) => [uniqueIndex('demo_refunds_order_idx').on(t.orderId)],
+);
+
+export const demoEscalations = pgTable('demo_escalations', {
+  id: text('id').primaryKey(),
+  orderId: text('order_id').notNull(),
+  note: text('note').notNull(),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+export type TeamRow = typeof teams.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type PromptRow = typeof prompts.$inferSelect;
+export type BalanceRow = typeof balances.$inferSelect;
+export type { BudgetPeriodState };

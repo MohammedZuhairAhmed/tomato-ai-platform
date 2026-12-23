@@ -1,0 +1,744 @@
+/**
+ * Every change to platform configuration goes through this file. Each function runs in one
+ * transaction that writes the change, its audit row and its outbox row together, so a change is
+ * never committed without being announced, or announced without being committed.
+ */
+import {
+  ApiError, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc, type KeyConfig,
+  newApiKey, newUlid, type Period, PERIODS, periodKey, type PiiConfig, type PromptConfig, PiiDetector, type RateCard, type Routing, sha256,
+  type TeamConfig, TOPICS,
+} from '@tomato/shared';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import type { Db, Executor, Tx } from './client.ts';
+import {
+  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PromptRow, prompts, promptEvents,
+  promptVersions, rateCards, type TeamRow, teams,
+} from './schema.ts';
+
+export interface Actor {
+  name: string;
+  role: 'viewer' | 'editor' | 'admin' | 'system';
+}
+export const SYSTEM: Actor = { name: 'system', role: 'system' };
+
+// ---------- row -> config message ----------
+
+export function toTeamConfig(t: TeamRow): TeamConfig {
+  return {
+    id: t.id,
+    name: t.name,
+    revision: t.revision,
+    routing: { default: t.routing.default, routes: t.routing.routes ?? {} },
+    rpm: t.rpm,
+    tpm: t.tpm,
+    pii: t.pii as TeamConfig['pii'],
+    cache: { enabled: t.cacheEnabled, ttl_s: t.cacheTtlS, threshold: Number(t.cacheThreshold.toFixed(4)) },
+    cache_epoch: t.cacheEpoch,
+    blocked_topics: t.blockedTopics,
+    registry_only: t.registryOnly,
+    pii_rehydrate: t.piiRehydrate,
+    payload_logging: t.payloadLogging,
+    allowed_providers: t.allowedProviders ?? null,
+    output_schema: t.outputSchema ?? null,
+    max_output_tokens: t.maxOutputTokens,
+    created_via_eval_hook: t.createdViaEvalHook,
+    expires_at: t.expiresAt?.toISOString() ?? null,
+    deleted: t.deletedAt !== null,
+  };
+}
+
+export const toKeyConfig = (k: ApiKeyRow): KeyConfig => ({
+  key_hash: k.keyHash,
+  key_id: k.id,
+  key_prefix: k.keyPrefix,
+  team_id: k.teamId,
+  rpm: k.rpm,
+  revoked: k.revokedAt !== null,
+  revision: k.revision,
+});
+
+async function toPromptConfig(db: Executor, p: PromptRow): Promise<PromptConfig> {
+  const live =
+    p.liveVersion === null
+      ? undefined
+      : (
+          await db
+            .select()
+            .from(promptVersions)
+            .where(and(eq(promptVersions.promptId, p.id), eq(promptVersions.version, p.liveVersion)))
+        )[0];
+  return {
+    prompt_id: p.id,
+    name: p.name,
+    revision: p.revision,
+    live: live ? { version: live.version, template: live.template, variables: live.variables } : null,
+    revoked: p.revokedVersions,
+  };
+}
+
+const outbox = (tx: Tx, topic: string, key: string, payload: unknown) =>
+  tx.insert(configOutbox).values({ topic, key, payload });
+
+const audit = (
+  tx: Tx,
+  actor: Actor,
+  action: string,
+  target: string,
+  change: { before?: unknown; after?: unknown; reason?: string } = {},
+) =>
+  tx.insert(auditLog).values({
+    actor: actor.name,
+    action,
+    target,
+    before: change.before ?? null,
+    after: change.after ?? null,
+    reason: change.reason ?? '',
+  });
+
+function requireRole(actor: Actor, roles: Actor['role'][], what: string): void {
+  if (actor.role !== 'system' && !roles.includes(actor.role)) {
+    throw new ApiError('forbidden', `The ${actor.role} role cannot ${what}`);
+  }
+}
+function requireReason(reason: string | undefined, what: string): string {
+  if (!reason?.trim()) throw new ApiError('invalid_request', `A reason is required to ${what}`, { param: 'reason' });
+  return reason.trim();
+}
+
+// ---------- teams ----------
+
+export interface BudgetInput {
+  period: Period;
+  limitInr: number | null;
+  limitTokens: number | null;
+}
+
+export interface CreateTeamInput {
+  id?: string;
+  name: string;
+  routing: Routing;
+  rpm: number;
+  tpm?: number | null;
+  blockedTopics?: string[];
+  budgets?: BudgetInput[];
+  allowedProviders?: string[] | null;
+  maxOutputTokens?: number | null;
+  createdViaEvalHook?: boolean;
+  expiresAt?: Date | null;
+  cache?: { enabled: boolean; ttl_s: number; threshold: number };
+  keyName?: string;
+  /** Fixed key for seeded demo teams. Never used for real teams. */
+  fixedKey?: string;
+}
+
+export async function createTeam(
+  db: Db,
+  input: CreateTeamInput,
+  actor: Actor,
+): Promise<{ team: TeamConfig; key: KeyConfig; apiKey: string }> {
+  requireRole(actor, ['admin'], 'create teams');
+  const cache = input.cache ?? DEFAULT_CACHE;
+  return db.transaction(async (tx) => {
+    const [team] = await tx
+      .insert(teams)
+      .values({
+        id: input.id ?? `team_${newUlid()}`,
+        name: input.name,
+        routing: input.routing,
+        rpm: input.rpm,
+        tpm: input.tpm ?? null,
+        pii: DEFAULT_PII,
+        blockedTopics: input.blockedTopics ?? [],
+        allowedProviders: input.allowedProviders ?? null,
+        maxOutputTokens: input.maxOutputTokens ?? null,
+        createdViaEvalHook: input.createdViaEvalHook ?? false,
+        expiresAt: input.expiresAt ?? null,
+        cacheEnabled: cache.enabled,
+        cacheTtlS: cache.ttl_s,
+        cacheThreshold: cache.threshold,
+      })
+      .returning()
+      .catch((e: unknown) => {
+        if (pgCode(e) === '23505') throw new ApiError('conflict', `A team called "${input.name}" already exists`);
+        throw e;
+      });
+    if (!team) throw new Error('team insert returned nothing');
+
+    // The opening balance is written here, in the same transaction, so a team with a zero budget is
+    // already on deny when its key is first used. Later changes belong to the budget aggregator.
+    const now = new Date();
+    for (const period of PERIODS) {
+      const b = input.budgets?.find((x) => x.period === period);
+      const limitMc = b?.limitInr == null ? null : inrToMc(b.limitInr);
+      const limitTokens = b?.limitTokens ?? null;
+      await tx.insert(budgets).values({ teamId: team.id, period, limitMc, limitTokens });
+      await tx
+        .insert(balances)
+        .values({ teamId: team.id, period, periodKey: periodKey(period, now), limitMc, limitTokens });
+      await tx.insert(ledgerEntries).values({
+        eventId: newUlid(),
+        teamId: team.id,
+        kind: 'opening',
+        period,
+        periodKey: periodKey(period, now),
+        amountMc: limitMc ?? 0,
+        actor: actor.name,
+        ts: now,
+        detail: { limit_mc: limitMc, limit_tokens: limitTokens },
+      });
+    }
+    const config = toTeamConfig(team);
+    await outbox(tx, TOPICS.teams, team.id, config);
+    const key = await insertKey(tx, team.id, input.keyName ?? 'default', null, input.fixedKey);
+    await audit(tx, actor, 'team.create', team.id, { after: { name: team.name, rpm: team.rpm } });
+    return { team: config, key: key.config, apiKey: key.apiKey };
+  });
+}
+
+export interface TeamPatch {
+  name?: string;
+  routing?: Routing;
+  rpm?: number;
+  tpm?: number | null;
+  blockedTopics?: string[];
+  registryOnly?: boolean;
+  piiRehydrate?: boolean;
+  payloadLogging?: boolean;
+  allowedProviders?: string[] | null;
+  outputSchema?: Record<string, unknown> | null;
+  maxOutputTokens?: number | null;
+  cacheEnabled?: boolean;
+  cacheTtlS?: number;
+  cacheThreshold?: number;
+  pii?: PiiConfig;
+}
+
+const ADMIN_ONLY: (keyof TeamPatch)[] = ['rpm', 'tpm', 'maxOutputTokens'];
+
+export async function updateTeam(
+  db: Db,
+  teamId: string,
+  patch: TeamPatch,
+  actor: Actor,
+  reason?: string,
+): Promise<TeamConfig> {
+  requireRole(actor, ['editor', 'admin'], 'change teams');
+  if (ADMIN_ONLY.some((k) => patch[k] !== undefined)) requireRole(actor, ['admin'], 'change limits');
+  return db.transaction(async (tx) => {
+    const before = await lockTeam(tx, teamId);
+    if (patch.pii) {
+      const newlyDisabled = patch.pii.disabled.filter((d) => !before.pii.disabled.includes(d));
+      const changed = newlyDisabled.length > 0 || patch.pii.disabled.length !== before.pii.disabled.length;
+      if (changed) {
+        requireRole(actor, ['admin'], 'switch default PII detectors on or off');
+        if (newlyDisabled.length) requireReason(reason, 'switch off a default PII detector');
+      }
+      assertPiiConfig(patch.pii);
+    }
+    const [after] = await tx
+      .update(teams)
+      .set({ ...patch, revision: sql`${teams.revision} + 1` })
+      .where(eq(teams.id, teamId))
+      .returning();
+    const config = toTeamConfig(after as TeamRow);
+    await outbox(tx, TOPICS.teams, teamId, config);
+    const keys = Object.keys(patch) as (keyof TeamPatch)[];
+    await audit(tx, actor, 'team.update', teamId, {
+      before: Object.fromEntries(keys.map((k) => [k, before[k]])),
+      after: patch,
+      reason: reason ?? '',
+    });
+    return config;
+  });
+}
+
+/** Compiles every pattern and runs it on a hostile sample, so a bad detector fails on save. */
+export function assertPiiConfig(pii: PiiConfig): void {
+  const sample = `${'a1 '.repeat(3000)}EMP-12345 ${'9'.repeat(2000)}`;
+  try {
+    const detector = new PiiDetector(pii);
+    const start = performance.now();
+    detector.find(sample);
+    if (performance.now() - start > 250) throw new Error('detectors are too slow on a 10 KB sample');
+  } catch (e) {
+    throw new ApiError('invalid_request', `Invalid PII settings: ${(e as Error).message}`, { param: 'pii' });
+  }
+}
+
+export async function deleteTeam(db: Db, teamId: string, actor: Actor, reason?: string): Promise<void> {
+  requireRole(actor, ['admin'], 'delete teams');
+  await db.transaction(async (tx) => {
+    await lockTeam(tx, teamId);
+    const [t] = await tx
+      .update(teams)
+      .set({ deletedAt: new Date(), revision: sql`${teams.revision} + 1` })
+      .where(eq(teams.id, teamId))
+      .returning();
+    await outbox(tx, TOPICS.teams, teamId, toTeamConfig(t as TeamRow));
+    await audit(tx, actor, 'team.delete', teamId, { reason: reason ?? '' });
+  });
+}
+
+/** O(1) purge: old entries stay in place but no lookup can reach them any more. */
+export async function purgeTeamCache(db: Db, teamId: string, actor: Actor, reason?: string): Promise<TeamConfig> {
+  requireRole(actor, ['admin'], 'purge caches');
+  return db.transaction(async (tx) => {
+    await lockTeam(tx, teamId);
+    const [t] = await tx
+      .update(teams)
+      .set({ cacheEpoch: sql`${teams.cacheEpoch} + 1`, revision: sql`${teams.revision} + 1` })
+      .where(eq(teams.id, teamId))
+      .returning();
+    const config = toTeamConfig(t as TeamRow);
+    await outbox(tx, TOPICS.teams, teamId, config);
+    await audit(tx, actor, 'team.purge_cache', teamId, { after: { cache_epoch: config.cache_epoch }, reason: reason ?? '' });
+    return config;
+  });
+}
+
+export async function purgeAllCaches(db: Db, actor: Actor, reason: string): Promise<GlobalConfig> {
+  requireRole(actor, ['admin'], 'purge caches');
+  requireReason(reason, 'purge every cache');
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(platformSettings)
+      .values({ key: GLOBAL_KEY, value: { cache_epoch: 2 }, revision: 2 })
+      .onConflictDoUpdate({
+        target: platformSettings.key,
+        set: {
+          value: sql`jsonb_build_object('cache_epoch', (${platformSettings.value}->>'cache_epoch')::int + 1)`,
+          revision: sql`${platformSettings.revision} + 1`,
+        },
+      })
+      .returning();
+    const config = toGlobalConfig(row);
+    await outbox(tx, TOPICS.teams, GLOBAL_KEY, config);
+    await audit(tx, actor, 'cache.purge_all', GLOBAL_KEY, { after: config, reason });
+    return config;
+  });
+}
+
+const toGlobalConfig = (row: typeof platformSettings.$inferSelect | undefined): GlobalConfig => ({
+  id: GLOBAL_KEY,
+  revision: row?.revision ?? 1,
+  cache_epoch: (row?.value as { cache_epoch?: number } | undefined)?.cache_epoch ?? 1,
+});
+
+async function lockTeam(tx: Tx, teamId: string): Promise<TeamRow> {
+  const [t] = await tx.select().from(teams).where(and(eq(teams.id, teamId), isNull(teams.deletedAt))).for('update');
+  if (!t) throw new ApiError('not_found', `No team with id ${teamId}`);
+  return t;
+}
+
+// ---------- keys ----------
+
+async function insertKey(tx: Tx, teamId: string, name: string, rpm: number | null, fixedKey?: string) {
+  const fresh = newApiKey();
+  const key = fixedKey ? { key: fixedKey, hash: sha256(fixedKey), prefix: fixedKey.slice(0, 10) } : fresh;
+  const [row] = await tx
+    .insert(apiKeys)
+    .values({ id: `key_${newUlid()}`, keyHash: key.hash, keyPrefix: key.prefix, teamId, name, rpm })
+    .returning();
+  const config = toKeyConfig(row as ApiKeyRow);
+  await outbox(tx, TOPICS.keys, config.key_hash, config);
+  return { config, apiKey: key.key };
+}
+
+/** Returns the raw key. It is shown once and cannot be read again. */
+export async function createKey(
+  db: Db,
+  teamId: string,
+  input: { name: string; rpm?: number | null; fixedKey?: string },
+  actor: Actor,
+): Promise<{ key: KeyConfig; apiKey: string }> {
+  requireRole(actor, ['admin'], 'create keys');
+  return db.transaction(async (tx) => {
+    await lockTeam(tx, teamId);
+    const { config, apiKey } = await insertKey(tx, teamId, input.name, input.rpm ?? null, input.fixedKey);
+    await audit(tx, actor, 'key.create', config.key_id, { after: { team_id: teamId, prefix: config.key_prefix, rpm: config.rpm } });
+    return { key: config, apiKey };
+  });
+}
+
+export async function revokeKey(db: Db, keyId: string, actor: Actor, reason?: string): Promise<KeyConfig> {
+  requireRole(actor, ['admin'], 'revoke keys');
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(apiKeys)
+      .set({ revokedAt: new Date(), revision: sql`${apiKeys.revision} + 1` })
+      .where(and(eq(apiKeys.id, keyId), isNull(apiKeys.revokedAt)))
+      .returning();
+    if (!row) throw new ApiError('not_found', 'No active key with that id');
+    const config = toKeyConfig(row);
+    await outbox(tx, TOPICS.keys, config.key_hash, config);
+    await audit(tx, actor, 'key.revoke', keyId, { reason: reason ?? '' });
+    return config;
+  });
+}
+
+// ---------- budgets (applied by the aggregator, in order with usage) ----------
+
+export async function setBudget(db: Db, teamId: string, input: BudgetInput, actor: Actor, reason?: string): Promise<void> {
+  requireRole(actor, ['admin'], 'change limits');
+  if ((input.limitInr ?? 0) < 0 || (input.limitTokens ?? 0) < 0) {
+    throw new ApiError('invalid_request', 'A budget cannot be negative');
+  }
+  await db.transaction(async (tx) => {
+    await lockTeam(tx, teamId);
+    const limitMc = input.limitInr === null ? null : inrToMc(input.limitInr);
+    const limitTokens = input.limitTokens === null ? null : Math.round(input.limitTokens);
+    const where = and(eq(budgets.teamId, teamId), eq(budgets.period, input.period));
+    const [before] = await tx.select().from(budgets).where(where);
+    await tx
+      .insert(budgets)
+      .values({ teamId, period: input.period, limitMc, limitTokens })
+      .onConflictDoUpdate({ target: [budgets.teamId, budgets.period], set: { limitMc, limitTokens } });
+    const command: BudgetCommand = {
+      schema_version: 1,
+      kind: 'limit_change',
+      event_id: newUlid(),
+      ts: new Date().toISOString(),
+      team_id: teamId,
+      period: input.period,
+      limit_mc: limitMc,
+      limit_tokens: limitTokens,
+      actor: actor.name,
+    };
+    await outbox(tx, TOPICS.usage, teamId, command);
+    await audit(tx, actor, 'budget.set', teamId, { before, after: { period: input.period, limitMc, limitTokens }, reason: reason ?? '' });
+  });
+}
+
+export async function topUp(db: Db, teamId: string, period: Period, amountInr: number, actor: Actor, reason?: string): Promise<void> {
+  requireRole(actor, ['admin'], 'top up budgets');
+  if (!(amountInr > 0)) throw new ApiError('invalid_request', 'A top-up must be more than zero', { param: 'amount_inr' });
+  await db.transaction(async (tx) => {
+    await lockTeam(tx, teamId);
+    const command: BudgetCommand = {
+      schema_version: 1,
+      kind: 'top_up',
+      event_id: newUlid(),
+      ts: new Date().toISOString(),
+      team_id: teamId,
+      period,
+      amount_mc: inrToMc(amountInr),
+      actor: actor.name,
+    };
+    await outbox(tx, TOPICS.usage, teamId, command);
+    await audit(tx, actor, 'budget.top_up', teamId, { after: { period, amount_inr: amountInr }, reason: reason ?? '' });
+  });
+}
+
+// ---------- prompts ----------
+
+export async function createPrompt(
+  db: Db,
+  input: { name: string; description?: string; template: string; notes?: string; critical?: boolean; makeLive?: boolean },
+  actor: Actor,
+): Promise<PromptConfig> {
+  requireRole(actor, ['editor', 'admin'], 'create prompts');
+  if (!/^[a-z0-9][a-z0-9._-]{0,79}$/.test(input.name)) {
+    throw new ApiError('invalid_request', 'Prompt names use a-z, 0-9, dot, dash and underscore', { param: 'name' });
+  }
+  return db.transaction(async (tx) => {
+    const [p] = await tx
+      .insert(prompts)
+      .values({
+        id: `prompt_${newUlid()}`,
+        name: input.name,
+        description: input.description ?? '',
+        critical: input.critical ?? false,
+        liveVersion: input.makeLive ? 1 : null,
+      })
+      .returning()
+      .catch((e: unknown) => {
+        if (pgCode(e) === '23505') throw new ApiError('conflict', `A prompt called "${input.name}" already exists`);
+        throw e;
+      });
+    const prompt = p as PromptRow;
+    await insertVersion(tx, prompt.id, 1, input.template, input.notes ?? '', actor);
+    await tx.insert(promptEvents).values({ promptId: prompt.id, action: 'create', toVersion: 1, actor: actor.name });
+    const config = await toPromptConfig(tx, prompt);
+    await outbox(tx, TOPICS.prompts, prompt.id, config);
+    await audit(tx, actor, 'prompt.create', prompt.id, { after: { name: prompt.name } });
+    return config;
+  });
+}
+
+const insertVersion = (tx: Tx, promptId: string, version: number, template: string, notes: string, actor: Actor) =>
+  tx.insert(promptVersions).values({
+    promptId,
+    version,
+    template,
+    variables: extractVariables(template),
+    sha256: sha256(template),
+    notes,
+    createdBy: actor.name,
+  });
+
+/** Adds an immutable version. It is not live until promoted. */
+export async function addPromptVersion(
+  db: Db,
+  promptId: string,
+  input: { template: string; notes?: string },
+  actor: Actor,
+): Promise<number> {
+  requireRole(actor, ['editor', 'admin'], 'add prompt versions');
+  if (!input.template.trim()) throw new ApiError('invalid_request', 'The template is empty', { param: 'template' });
+  return db.transaction(async (tx) => {
+    await lockPrompt(tx, promptId);
+    const [last] = await tx
+      .select({ v: sql<number>`coalesce(max(${promptVersions.version}), 0)::int` })
+      .from(promptVersions)
+      .where(eq(promptVersions.promptId, promptId));
+    const version = (last?.v ?? 0) + 1;
+    await insertVersion(tx, promptId, version, input.template, input.notes ?? '', actor);
+    await audit(tx, actor, 'prompt.add_version', promptId, { after: { version } });
+    return version;
+  });
+}
+
+async function lockPrompt(tx: Tx, promptId: string): Promise<PromptRow> {
+  const [p] = await tx.select().from(prompts).where(eq(prompts.id, promptId)).for('update');
+  if (!p) throw new ApiError('prompt_not_found', `No prompt with id ${promptId}`);
+  return p;
+}
+
+export interface GateResult {
+  required: boolean;
+  passed: boolean;
+  reason: string;
+  runId: string | null;
+}
+
+/** Tolerance is 2 points or one case, whichever is larger: with 24 cases one case is 4 points. */
+export const GATE_TOLERANCE = 0.02;
+
+export async function checkEvalGate(db: Executor, prompt: PromptRow, version: number): Promise<GateResult> {
+  if (!prompt.critical) return { required: false, passed: true, reason: 'This prompt has no eval gate', runId: null };
+  const runs = await db
+    .select()
+    .from(evalRuns)
+    .where(and(eq(evalRuns.promptId, prompt.id), eq(evalRuns.status, 'done')))
+    .orderBy(desc(evalRuns.createdAt))
+    .limit(20);
+  const run = runs.find(
+    (r) => r.versions.includes(version) && (prompt.liveVersion === null || prompt.liveVersion === version || r.versions.includes(prompt.liveVersion)),
+  );
+  if (!run?.summary) {
+    return {
+      required: true,
+      passed: false,
+      reason: `Version ${version} has no finished eval run that also covers the live version`,
+      runId: null,
+    };
+  }
+  for (const cand of run.summary.filter((s) => s.version === version)) {
+    if (cand.critical_passed < cand.critical_total) {
+      const failed = cand.critical_total - cand.critical_passed;
+      return { required: true, passed: false, reason: `${failed} critical case(s) failed on ${cand.model}`, runId: run.id };
+    }
+    const live = run.summary.find((s) => s.version === prompt.liveVersion && s.model === cand.model);
+    const tolerance = Math.max(GATE_TOLERANCE, cand.total ? 1 / cand.total : 0) + 1e-9;
+    if (live && cand.accuracy < live.accuracy - tolerance) {
+      return {
+        required: true,
+        passed: false,
+        reason: `Accuracy on ${cand.model} is ${cand.passed}/${cand.total}, below the live version's ${live.passed}/${live.total}`,
+        runId: run.id,
+      };
+    }
+  }
+  return { required: true, passed: true, reason: 'The latest eval run passed', runId: run.id };
+}
+
+export interface PromoteInput {
+  version: number;
+  expectedRevision: number;
+  reason: string;
+  /** Admin only: promote although the eval gate has not passed. */
+  overrideGate?: boolean;
+  /** Also revoke the version that was live until now. Admin only. */
+  revokePrevious?: { mode: 'block' | 'redirect'; migrationNote?: string | null };
+}
+
+export async function promotePrompt(
+  db: Db,
+  promptId: string,
+  input: PromoteInput,
+  actor: Actor,
+  action: 'promote' | 'rollback' = 'promote',
+): Promise<PromptConfig> {
+  requireRole(actor, ['editor', 'admin'], 'promote prompts');
+  return db.transaction(async (tx) => {
+    const [p] = await tx.select().from(prompts).where(eq(prompts.id, promptId));
+    if (!p) throw new ApiError('prompt_not_found', `No prompt with id ${promptId}`);
+    const [v] = await tx
+      .select({ version: promptVersions.version })
+      .from(promptVersions)
+      .where(and(eq(promptVersions.promptId, promptId), eq(promptVersions.version, input.version)));
+    if (!v) throw new ApiError('not_found', `Version ${input.version} does not exist`);
+    if (p.revokedVersions.some((r) => r.version === input.version)) {
+      throw new ApiError('conflict', `Version ${input.version} is revoked. Un-revoke it first`);
+    }
+    // Rolling back returns to a version that was already live, so it skips the gate.
+    const gate = action === 'rollback' ? null : await checkEvalGate(tx, p, input.version);
+    if (gate && !gate.passed) {
+      if (!input.overrideGate) throw new ApiError('conflict', `Eval gate not passed: ${gate.reason}`, { extra: { gate } });
+      requireRole(actor, ['admin'], 'override the eval gate');
+      requireReason(input.reason, 'override the eval gate');
+    }
+    // Compare-and-swap: only the caller who saw the current revision wins.
+    const [updated] = await tx
+      .update(prompts)
+      .set({ liveVersion: input.version, revision: sql`${prompts.revision} + 1` })
+      .where(and(eq(prompts.id, promptId), eq(prompts.revision, input.expectedRevision)))
+      .returning();
+    if (!updated) {
+      throw new ApiError('conflict', 'Someone else changed this prompt. Reload it and try again', { extra: { revision: p.revision } });
+    }
+    await tx.insert(promptEvents).values({
+      promptId,
+      action,
+      fromVersion: p.liveVersion,
+      toVersion: input.version,
+      mode: gate && !gate.passed ? 'gate_overridden' : null,
+      actor: actor.name,
+      reason: input.reason,
+      evalRunId: gate?.runId ?? null,
+    });
+    let row = updated;
+    if (input.revokePrevious && p.liveVersion !== null && p.liveVersion !== input.version) {
+      row = await applyRevoke(tx, updated, { version: p.liveVersion, reason: input.reason, ...input.revokePrevious }, actor);
+    }
+    const config = await toPromptConfig(tx, row);
+    await outbox(tx, TOPICS.prompts, promptId, config);
+    await audit(tx, actor, `prompt.${action}`, promptId, {
+      before: { live_version: p.liveVersion },
+      after: { live_version: input.version },
+      reason: input.reason,
+    });
+    return config;
+  });
+}
+
+/** Rollback is a promote of the version that was live before the current one. */
+export async function rollbackPrompt(
+  db: Db,
+  promptId: string,
+  input: { expectedRevision: number; reason: string },
+  actor: Actor,
+): Promise<PromptConfig> {
+  const [p] = await db.select().from(prompts).where(eq(prompts.id, promptId));
+  if (!p) throw new ApiError('prompt_not_found', `No prompt with id ${promptId}`);
+  const events = await db
+    .select()
+    .from(promptEvents)
+    .where(and(eq(promptEvents.promptId, promptId), inArray(promptEvents.action, ['promote', 'rollback'])))
+    .orderBy(desc(promptEvents.id));
+  const revoked = new Set(p.revokedVersions.map((r) => r.version));
+  const previous = events.find((e) => e.toVersion === p.liveVersion && e.fromVersion !== null && !revoked.has(e.fromVersion));
+  if (!previous?.fromVersion) throw new ApiError('conflict', 'There is no earlier live version to roll back to');
+  return promotePrompt(db, promptId, { ...input, version: previous.fromVersion }, actor, 'rollback');
+}
+
+export interface RevokeInput {
+  version: number;
+  reason: string;
+  mode: 'block' | 'redirect';
+  migrationNote?: string | null;
+}
+
+async function applyRevoke(tx: Tx, p: PromptRow, input: RevokeInput, actor: Actor): Promise<PromptRow> {
+  requireRole(actor, ['admin'], 'revoke prompt versions');
+  requireReason(input.reason, 'revoke a version');
+  if (p.liveVersion === input.version) throw new ApiError('conflict', 'The live version cannot be revoked. Promote another one first');
+  if (input.mode === 'redirect' && !input.migrationNote?.trim()) {
+    throw new ApiError('invalid_request', 'Redirect mode needs a migration note', { param: 'migration_note' });
+  }
+  if (p.revokedVersions.some((r) => r.version === input.version)) throw new ApiError('conflict', `Version ${input.version} is already revoked`);
+  const note = input.mode === 'redirect' ? (input.migrationNote ?? null) : null;
+  const [row] = await tx
+    .update(prompts)
+    .set({
+      revokedVersions: [...p.revokedVersions, { version: input.version, mode: input.mode, migration_note: note }],
+      revision: sql`${prompts.revision} + 1`,
+    })
+    .where(eq(prompts.id, p.id))
+    .returning();
+  await tx.insert(promptEvents).values({
+    promptId: p.id,
+    action: 'revoke',
+    fromVersion: input.version,
+    toVersion: null,
+    mode: input.mode,
+    migrationNote: note,
+    actor: actor.name,
+    reason: input.reason,
+  });
+  await audit(tx, actor, 'prompt.revoke', p.id, { after: { version: input.version, mode: input.mode }, reason: input.reason });
+  return row as PromptRow;
+}
+
+export async function revokePromptVersion(db: Db, promptId: string, input: RevokeInput, actor: Actor): Promise<PromptConfig> {
+  return db.transaction(async (tx) => {
+    const p = await lockPrompt(tx, promptId);
+    const [v] = await tx
+      .select({ version: promptVersions.version })
+      .from(promptVersions)
+      .where(and(eq(promptVersions.promptId, promptId), eq(promptVersions.version, input.version)));
+    if (!v) throw new ApiError('not_found', `Version ${input.version} does not exist`);
+    const config = await toPromptConfig(tx, await applyRevoke(tx, p, input, actor));
+    await outbox(tx, TOPICS.prompts, promptId, config);
+    return config;
+  });
+}
+
+export async function unrevokePromptVersion(
+  db: Db,
+  promptId: string,
+  input: { version: number; reason: string },
+  actor: Actor,
+): Promise<PromptConfig> {
+  requireRole(actor, ['admin'], 'un-revoke prompt versions');
+  requireReason(input.reason, 'un-revoke a version');
+  return db.transaction(async (tx) => {
+    const p = await lockPrompt(tx, promptId);
+    if (!p.revokedVersions.some((r) => r.version === input.version)) throw new ApiError('conflict', `Version ${input.version} is not revoked`);
+    const [row] = await tx
+      .update(prompts)
+      .set({ revokedVersions: p.revokedVersions.filter((r) => r.version !== input.version), revision: sql`${prompts.revision} + 1` })
+      .where(eq(prompts.id, promptId))
+      .returning();
+    await tx.insert(promptEvents).values({ promptId, action: 'unrevoke', toVersion: input.version, actor: actor.name, reason: input.reason });
+    const config = await toPromptConfig(tx, row as PromptRow);
+    await outbox(tx, TOPICS.prompts, promptId, config);
+    await audit(tx, actor, 'prompt.unrevoke', promptId, { after: { version: input.version }, reason: input.reason });
+    return config;
+  });
+}
+
+// ---------- pricing ----------
+
+export async function addRateCard(db: Db, card: RateCard, actor: Actor): Promise<void> {
+  requireRole(actor, ['admin'], 'change prices');
+  await db.transaction(async (tx) => {
+    const inserted = await tx
+      .insert(rateCards)
+      .values({
+        pricingVersion: card.pricing_version,
+        effectiveFrom: new Date(card.effective_from),
+        fxUsdInr: card.fx_usd_inr,
+        markup: card.markup,
+        models: card.models,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (inserted.length === 0) throw new ApiError('conflict', `Pricing version ${card.pricing_version} already exists`);
+    await outbox(tx, TOPICS.pricing, card.pricing_version, card);
+    await audit(tx, actor, 'pricing.add', card.pricing_version, { after: { fx: card.fx_usd_inr, markup: card.markup } });
+  });
+}
+
+export const pgCode = (e: unknown): string | undefined =>
+  (e as { code?: string }).code ?? (e as { cause?: { code?: string } }).cause?.code;
