@@ -1,0 +1,112 @@
+import { keys } from '@tomato/redis';
+import { type ChatResult, EMBEDDING_MODEL, findModel, makeUsage } from '@tomato/shared';
+import { type CacheKey, cacheKey, sameMeaningAllowed } from '../cache/keys.ts';
+import type { CachedAnswer } from '../cache/semantic.ts';
+import type { RequestContext } from '../context.ts';
+import { log } from '../logger.ts';
+import type { OpenAiAdapter } from '../providers/openai.ts';
+import type { Services } from '../services.ts';
+import { settings } from '../settings.ts';
+import { chargePlatform } from './finalize.ts';
+
+/** What a miss leaves behind, so the answer can be stored under the same key without computing it again. */
+export interface CacheMiss {
+  key: CacheKey;
+  /** Still on its way when there was nothing to compare with. The answer does not wait for it. */
+  vector: Promise<string | null>;
+}
+
+/** Exact text first (Redis, about 1 ms), then meaning (embedding + pgvector). Any problem is a miss. */
+export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: CachedAnswer } | { miss: CacheMiss | null }> {
+  const key = cacheKey(ctx, s.config.cacheEpoch(ctx.team));
+  if (!key) return { miss: null };
+  ctx.cache = 'miss';
+  const span = ctx.tracer.start('cache.lookup');
+
+  const raw = await s.cacheRedis.get(keys.exactCache(ctx.team.id, key.exact)).catch(() => null);
+  const exact = raw ? (JSON.parse(raw) as CachedAnswer) : null;
+  if (exact && owned(ctx, exact)) {
+    span.end('ok', { 'tomato.cache': 'exact' });
+    return hit(ctx, 'exact', exact);
+  }
+
+  const embedding = embed(ctx, s, key.question);
+  if (!(await s.semantic.hasCandidates(ctx.team.id, key).catch(() => false))) {
+    span.end('ok', { 'tomato.cache': 'miss', 'tomato.cache_candidates': false });
+    return { miss: { key, vector: embedding } };
+  }
+  const waiting = performance.now();
+  const vector = await embedding;
+  ctx.externalMs += performance.now() - waiting;
+  const near = vector && (await s.semantic.nearest(ctx.team.id, key, vector).catch(() => null));
+  const similarity: Record<string, number> = near ? { 'tomato.cache_similarity': Number(near.similarity.toFixed(4)) } : {};
+  if (near && near.similarity >= ctx.team.cache.threshold && sameMeaningAllowed(key, near) && owned(ctx, near.answer)) {
+    s.semantic.hit(near.id);
+    saveExact(ctx, s, key, near.answer);
+    span.end('ok', { 'tomato.cache': 'semantic', ...similarity });
+    return hit(ctx, 'semantic', near.answer);
+  }
+  span.end('ok', { 'tomato.cache': 'miss', ...similarity });
+  return { miss: { key, vector: embedding } };
+}
+
+function hit(ctx: RequestContext, layer: 'exact' | 'semantic', answer: CachedAnswer): { hit: CachedAnswer } {
+  ctx.cache = 'hit';
+  ctx.cacheLayer = layer;
+  ctx.served = findModel(answer.model) ?? null;
+  ctx.redactedOutput = answer.content;
+  return { hit: answer };
+}
+
+/** The key and the query already filter on the team. This catches a bug in either of them. */
+function owned(ctx: RequestContext, a: CachedAnswer): boolean {
+  if (a.team_id === ctx.team.id) return true;
+  log.fatal({ security: 'cache_isolation', team_id: ctx.team.id, trace_id: ctx.traceId }, 'refused a cache entry of another team');
+  return false;
+}
+
+async function embed(ctx: RequestContext, s: Services, question: string): Promise<string | null> {
+  const provider = EMBEDDING_MODEL.provider;
+  // A team that may not use this provider must not have its questions sent there either.
+  if (!(ctx.team.allowed_providers?.includes(provider) ?? true) || s.breakers.state(provider) !== 'closed' || s.shared.hasFault(provider)) return null;
+  const credential = s.credentials.pick(provider);
+  if ('blocked' in credential) return null;
+  const span = ctx.tracer.start('cache.embed', { 'gen_ai.request.model': EMBEDDING_MODEL.id });
+  try {
+    const signal = AbortSignal.timeout(settings.timeouts.embeddingMs);
+    const { vector, tokens } = await (s.adapters.get(provider) as OpenAiAdapter).embed(question, { apiKey: credential.key, signal });
+    chargePlatform(s, ctx, { provider, model: EMBEDDING_MODEL.id, usage: makeUsage(tokens, 0), estimated: false, open: false });
+    span.end('ok', { 'gen_ai.usage.input_tokens': tokens });
+    return vector;
+  } catch {
+    // Slow or failing embeddings only cost the semantic layer, never the request.
+    span.end('error');
+    return null;
+  }
+}
+
+function saveExact(ctx: RequestContext, s: Services, key: CacheKey, a: CachedAnswer): Promise<unknown> {
+  // The lifetime counts from when the answer was made. A hit never extends it.
+  const ttlMs = a.expires_at - Date.now();
+  if (ttlMs <= 0) return Promise.resolve();
+  return s.cacheRedis.set(keys.exactCache(ctx.team.id, key.exact), JSON.stringify(a), 'PX', ttlMs).catch(() => {});
+}
+
+/**
+ * Stores a good, complete answer. The exact entry is written before the caller sees the last byte, so
+ * asking again at once is a hit. The slower vector row follows in the background.
+ */
+export async function store(ctx: RequestContext, s: Services, miss: CacheMiss | null, result: ChatResult): Promise<void> {
+  const choice = result.choices[0];
+  const content = choice?.message.content;
+  if (!miss || !ctx.served || !content || choice.finish_reason !== 'stop' || choice.message.tool_calls || choice.message.refusal) return;
+  if (ctx.repaired || ctx.outputValid === false) return;
+  // A model can make up something that looks like personal data. That is not kept.
+  if (s.config.detector(ctx.team).find(content).length) return;
+  const answer: CachedAnswer = {
+    team_id: ctx.team.id, content, finish_reason: 'stop', provider: ctx.served.provider, model: ctx.served.id, usage: result.usage,
+    expires_at: Date.now() + ctx.team.cache.ttl_s * 1000,
+  };
+  void miss.vector.then((v) => v && s.semantic.store(miss.key, v, answer));
+  await saveExact(ctx, s, miss.key, answer);
+}
