@@ -1,0 +1,29 @@
+{
+  "name": "@tomato/refund-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./policy": "./src/policy.ts",
+    "./tool-specs": "./src/tool-specs.ts",
+    "./telemetry": "./src/telemetry.ts"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:@mastra/core --external:@node-rs/argon2 --external:pg-native \"--banner:js=import { createRequire as nodeRequire } from 'node:module'; const require = nodeRequire(import.meta.url);\" --outfile=dist/index.js",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.111",
+    "@mastra/core": "^1.91.0",
+    "@node-rs/argon2": "^2.2.2",
+    "@tomato/db": "workspace:*",
+    "@tomato/shared": "workspace:*",
+    "fastify": "^5.12.10",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
