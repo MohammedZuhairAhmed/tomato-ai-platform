@@ -1,13 +1,175 @@
 # Test report
 
-Five rounds of testing:
+Nine rounds of testing:
 
-- **24 December 2026, midday, on Linux without Docker.** The load tests for production scale, what they found, and every suite again. **The code changed after the last run on the Mac:** see the next section.
+- **24 December 2026, night, on Linux without Docker.** The changes from the Mac merged, one more cache rule, and every suite again. The next section.
+- **24 December 2026, evening, on a Mac with Docker.** The cache threshold, combinations of settings, and every suite on the result. Section "Tuning".
+- **24 December 2026, afternoon, on a Mac with Docker and Kubernetes.** All suites and the load tests on the current code. Section "Load tests on a Mac".
+- **24 December 2026, afternoon, on a Mac with Docker.** The real OpenAI and Anthropic. Section "Real providers".
+- **24 December 2026, midday, on Linux without Docker.** The load tests for production scale, what they found, and every suite again. Section "Load tests for production scale".
 - **24 December 2026, morning, on a Mac with Docker and Kubernetes.** The code before the changes of the load tests. Section "Second run on a Mac".
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
-
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Merged code, 24 December 2026, night
+
+The changes of the two sections below, checked against their logs, plus:
+
+- **One more rule for the cache.** Two of the 240 measured pairs still passed the rules, at 0.944 and 0.928: "the visa fee for Indians travelling to Japan" and "for Japanese travelling to India", "send money from India to a friend" and "receive money in India from a friend". When both questions name the same things, but another one of them follows "from" or "to", no answer is shared. Of the 240 pairs, none is wrong now from 0.86 upwards, and no paraphrase was lost:
+
+| Threshold | Same meaning, hit | Different, hit: a wrong answer |
+|---|---|---|
+| 0.86 | 52 of 110 | 0 of 130 |
+| 0.88 | 38 of 110 | 0 of 130 |
+| 0.90 | 24 of 110 | 0 of 130 |
+| **0.95, still the default** | 4 of 110 | 0 of 130 |
+
+- These 240 similarities are a unit test now (`apps/gateway/test/cache-pairs.test.ts`). **They cannot prove the new rule,** because it was written after they were seen. `pnpm cache:pairs` measures 42 new pairs with a real key, 17 of them under 40 characters. It has not been run yet.
+- In the crash test in Kubernetes, 7 of the 30 lost requests were a 503 from the edge and 23 were cut streams.
+
+**Every suite on this code, without Docker:** unit 425 of 425, integration 79 of 79, end to end 136 of 136, failures 8 of 8.
+
+**Not tested:** this rule in Docker and with real embeddings.
+
+## Tuning, 24 December 2026, evening
+
+**The cache threshold, with real embeddings.** 240 pairs of questions, 110 that mean the same and 130 that only look alike, written in three rounds. The rules were changed after rounds one and two, so only round three (20 and 30 pairs) was new to the final rules. In all it cost about 1 paisa.
+
+| Threshold | Same meaning, hit | Different, hit: a wrong answer |
+|---|---|---|
+| 0.87 | 45 of 110 | 2 of 130 |
+| 0.90 | 24 of 110 | 2 of 130 |
+| 0.92 | 16 of 110 | 2 of 130 |
+| **0.95, kept** | 4 of 110 | **0 of 130** |
+
+Without the new rule 4 of the 130 were wrong hits **at 0.95 too** (16 at 0.87): "from Mumbai to Nagpur" and "from Nagpur to Mumbai" are 0.981 alike. Now refused: words that trade places, and one word exchanged in the same sentence. A part that only moves to the front is still allowed. A longer list of opposites (times of day, weekdays) was tried as well and taken out again: it caught nothing that this rule does not catch, and refused three paraphrases. The rule is no guarantee: "visa fee for Indians travelling to Japan" and "for Japanese travelling to India" passed it, at 0.944 (refused since, see above). An end to end test caught a first version of this rule that refused too much.
+
+**The time limit for embeddings** is 500 ms now. All 39 timed calls took 409 ms at most, the 37 of the afternoon 440 ms. At 300 ms, 17 of 39 were too late, at 400 ms one.
+
+**Settings under load.** `MAX_LOOP_LAG_MS` 15, 30, 60 and off, `PG_POOL_MAX` 10 and 20, `LOG_LEVEL` info and warn: all 16 combinations, each twice in random order, with 100, 200 and 300 streams (4 CPUs, 8 GB). **None was better than the noise.** The same settings run twice differed by 24 ms (200 streams) and 59 ms (300 streams) at p95, as a median. Every answer was charged in all 32 runs. The defaults stay.
+
+**Caddy** may use 256 MB now, it was at 118 of 128.
+
+**The final code**, on a fresh database: unit 422 of 422, `pnpm check:kafka` 6 of 6, integration 79 of 79, end to end 136 of 136, failures 8 of 8, smoke 22 of 22. `mix`, `limits`, `noisy` and `spike` passed. With 4 CPUs and 8 GB `mix` claims 60 requests a second (120 open), with 6 CPUs and 10 GB it was 100 before the tuning.
+
+**One hour at 36 requests a second** (60% of 60), before the next change: passed. 129,582 answers, none broken, every charge right, our programs grew by 3% at most. But the overhead at p95 rose from 15.8 to 26.4 to 39.6 ms in the three thirds. The traces show one reason: the lookup in the semantic cache. Requests that do not use the cache stayed between 6 and 9 ms, misses went from 18 to 59 ms while the largest group grew to 2,820 stored questions. Up to 5,000 were compared.
+
+**At most 1,000 are compared now** (`CACHE_MAX_ENTRIES_PER_SCOPE`). With 50,000 stored questions the query took 3.5 ms and not 28.5. Exact repeats do not use it. A second hour at the same load passed: 129,124 answers, none broken, every charge right. It levels off now: 40.5, 24.0 and 24.0 ms in the three thirds. The first ten minutes were slower for every kind of request, while other work ran on the same Mac. From then on misses stayed between 23 and 30 ms at p95, per ten minutes, where they had reached 59, and the largest group stayed at about 1,000. In Docker Compose this is the longest run on the final code. Kubernetes, `bigdata` with 5 million lines and the runs with 6 CPUs were done before this change and before the new cache rule.
+
+**The old and the new gateway**, three runs each in turn: no difference beyond the noise (100 streams: 15.6 to 34.0 ms old, 22.3 and 28.3 ms new, and 81.7 in the very first run after a build). The lower claim of `mix` comes from the smaller Docker machine.
+
+## Real providers, 24 December 2026, afternoon
+
+The first calls to the real OpenAI and Anthropic, from a Mac in India with Docker (Colima, 4 CPUs, 8 GB). In all, the ledger has 581 charged calls for ₹7.03, at ₹90 per dollar. That is our own count. It has not been compared with the usage pages of the providers yet.
+
+| Check | Result |
+|---|---|
+| `pnpm real`, first run | 35 passed, 1 failed: 23 of 24 embeddings took longer than 300 ms |
+| `pnpm real`, second run, with `EMBEDDING_TIMEOUT_MS=3000` for this run only | 36 passed, 0 failed |
+| Every model: plain, stream, tool call, tool call in a stream, JSON schema | Passed on gpt-6-luna, gpt-6-sol, claude-haiku-5-5 and claude-sonnet-5-6. Nothing was refused |
+| Placeholders for personal data, plain and in a stream | Passed: the models kept them, the caller got the real values, nothing in the trace |
+| One provider fails, the other answers | Passed in both directions |
+| 40 streams, 10 at a time | All complete. First text: OpenAI 745 and 781 ms at p50, 2,235 and 2,103 ms at p95. Anthropic 700 and 755 ms, 1,260 and 872 ms (first and second run) |
+| Added by the gateway | 12.3 and 5.4 ms at p95 (target: under 50) |
+| Token counts and charges | Every count came from the provider, every answer is in the ledger |
+| `scripts/smoke.sh` | 22 passed, 0 failed |
+
+**Embeddings.** With enough time, 37 of them took 299 to 440 ms, 348 ms at p50 and 416 ms at p95. At the limit of 300 ms the cache therefore only finds questions that are repeated word for word, and callers can wait up to 300 ms for nothing. 500 ms would have been enough for all 37. Changed later, see "Tuning".
+
+**Similarity** (`text-embedding-3-small`, the threshold is 0.95):
+
+| Similarity | Meaning | Cache | Question |
+|---|---|---|---|
+| 0.984 | same | hit | What vegetables grow well in Pune during winter? |
+| 0.963 | same | hit | How do I get in touch with the delivery partner about my parcel? |
+| 0.888 | same | miss | I ordered something by mistake, how can I cancel it? |
+| 0.881 | same | miss | My food was cold when it arrived, what can I do? |
+| 0.808 | different | miss | Which vegetables grow well in winter in Delhi? |
+| 0.778 | different | miss | Can I change the payment method after ordering? |
+| 0.766 | same | miss | When will the refund be in my account? |
+| 0.753 | different | miss | How can I rate the delivery partner for my parcel? |
+| 0.643 | different | miss | How long does a payment take to leave my account? |
+
+Three more pairs were never compared, because the guards kept them apart. No threshold separates all nine. 0.87 would find four of the five and stay above the closest different one, but nine pairs are few. Tried with 240 later, see "Tuning": it stays at 0.95.
+
+**Tokens** of the two runs of `pnpm real` and the smoke test:
+
+| Model | Answers | Tokens in | Tokens out | Rupees |
+|---|---|---|---|---|
+| gpt-6-luna | 104 | 4,791 | 5,676 | 0.30 |
+| gpt-6-sol | 10 | 818 | 287 | 0.41 |
+| claude-haiku-5-5 | 69 | 5,229 | 9,387 | 0.47 |
+| claude-sonnet-5-6 | 10 | 2,265 | 597 | 0.95 |
+| text-embedding-3-small | 37 | 614 | | 0.001 |
+
+35 embeddings that we cut off are not in our count. The provider may still charge them.
+
+**The refund agent.** It paid an eligible order once and refused to pay it again, passed a laptop of ₹64,990 to a person, also when asked for a part of it, refused an order that was 45 days old, also under pressure, and did not give out contact details.
+
+**Versions of a prompt while a chat goes on:**
+
+| Case | Result |
+|---|---|
+| Another version is promoted in the middle of a refund | The answer and the rest of the chat stay on the first version, new chats get the new one |
+| Roll back | Chats on the newer version stay on it |
+| Revoked with redirect | The chat goes on with the live version |
+| Revoked with block, after the refund was paid and before the answer | The chat starts again on the live version. Paid once. The customer reads "has already been refunded", which is true but can confuse |
+
+**Evals**, the dataset `refund-queries` (24 cases, 8 of them critical, simulated tools):
+
+| Prompt | gpt-6-luna | claude-haiku-5-5 | Critical |
+|---|---|---|---|
+| Version 1 | 18 of 24 | 16 of 24 | 6 of 8 on both |
+| Version 2, live | 23 of 24 | 22 of 24 | 8 of 8 on both |
+
+**What was fixed**
+
+| | Problem | Fix |
+|---|---|---|
+| 1 | The refund agent kept the text of a chat and not what its tools did. In the next turn a real model found no tool call, and told the customer that the refund it had just paid was never made. The stand-in never does this, and no eval case covers it | An exchange is kept whole, with tool calls and results, and the last ten are sent. Two new integration tests |
+| 2 | With no pair to compare, `pnpm real` said that a threshold would separate the questions | It says that too few were compared |
+| 3 | Copies of `.env` such as `.env.standin` were not ignored by Git and went into the Docker images | `.env.*` is ignored by both, except `.env.example` |
+
+**Known, not changed:** `FX_USD_INR` only counts for a new database. The seed does not touch a rate card that exists, so a new rate needs a new card. The chats of the refund agent are in the memory of one process and are lost when it restarts.
+
+## Load tests on a Mac, 24 December 2026, afternoon
+
+A MacBook with M1 Pro and 16 GB, on battery. Docker had 6 CPUs and 10 GB (Colima), and eight containers of other projects ran beside the tests with about 2.4 GB. Real Kafka and ClickHouse, stand-in for the models (200 ms, then 20 ms per piece), an empty database of its own (`COMPOSE_PROJECT_NAME=tomato-load`). Everything ran from a copy of this folder whose `.env` had no real key.
+
+**All suites on this code, in Docker, before the load** (4 CPUs, 8 GB): unit 417 of 417, `pnpm check:kafka` 6 of 6, integration 79 of 79, failures 8 of 8, smoke 22 of 22, `pnpm build`, `lint` and `typecheck` clean. End to end 135 of 136: the refund test found no demo order left to refund, because the tests with real models had used them. On the fresh database its whole file passed, 6 of 6.
+
+| Test | Result | |
+|---|---|---|
+| `mix` | Passed | **100 requests per second, 192 open at once**, two gateways: overhead 25.7 ms at p95 and 48.7 ms at p99. At 130 it broke the limit with 82 and 128 ms; still nothing refused or broken. The gateways had used 0.79 and 0.77 of a core |
+| `limits` | Passed | Exactly 100 of 500 got through a limit of 100. The budget was overrun by 47 requests, with 90 open at once |
+| `noisy` | Passed | First byte of the quiet teams at p95: 470.5 ms alone, 471.5 ms beside the noisy one. None refused |
+| `spike` | Passed | From 20 to 200 a second: 2,353 refused with `Retry-After`, none broken, normal 5 s after it. No charge lost |
+| `worker` | Passed | 50,000 charges in 3.1 s, 16,000 a second with one worker |
+| `failures` | Passed | Kafka, Redis, Postgres, ClickHouse and the worker away, OpenAI answering errors: no request failed. A killed gateway: 34 streams cut and 9 times 502, the last one 0.4 s after it died. No charge lost or double |
+| `bigdata`, first run | **Failed** | `could not resize shared memory segment ... No space left on device`, also in `bigdata clean`. See below |
+| `bigdata`, after the fix | Passed | A gateway starts in 5.9 s with 10,000 teams, the nearest cached question takes 35 ms, the dashboard 0.8 s. The mix at 50 a second: 39.9 ms at p95. Its p99 was 113.4 ms, above the 100 ms of `mix`; this test does not check p99 |
+| `estimate` | Calculated | 1,000 requests a second need about 55 gateways of one core. Not proven by any test |
+| `soak`, **15 minutes and not 60** | Passed | 60 a second, 53,862 answers, none broken, no program grew. Overhead at p95 in the three thirds: 24.6, 33.1 and 35.6 ms |
+| `pnpm stress`, two gateways | | 100 streams at a time within the target. At 200: 87.8 ms at p95 and 24 refused |
+| `pnpm stress`, one gateway | | Also 100. At 200: 117.6 ms at p95 and 18 refused. The README's 200 come from the Linux machine and were not reached here |
+
+**What gave way first:** the CPU of the gateways. Above the limit they refuse with a 503 and `Retry-After` and do not break, and every answered request was charged.
+
+**What was fixed.** Docker gives a container 64 MB of shared memory. With 5 million ledger lines the parallel queries and the vacuum of Postgres need more, and stop with an error. Postgres now gets 256 MB, in `infra/docker-compose.yml` and in the local Kubernetes files.
+
+**To watch.** Caddy used up to 118 of its 128 MB in Compose. It was not stopped, but a higher load may do that. It has 256 MB since, as in Kubernetes.
+
+**Kubernetes with this code** (k3s in Colima, 6 CPUs, 10 GB, one node, the other containers running):
+
+| | |
+|---|---|
+| `up`, then smoke | Passed, 22 of 22 |
+| `load` | From 2 to 5 gateways and back to 2. 5,983 requests, none failed, 15.0 and 16.5 ms at p95 with 150 streams |
+| `roll` | Every gateway replaced under 60 streams: 2,629 requests, none failed |
+| `crash` | 30 requests of the killed gateway lost (23 cut streams, 7 times 503), 1,050 answered |
+
+**Not tested:** an hour of load (the battery did not allow it), `mix` in the cluster, more than two gateways under `mix`, more than one node, and all of this with real providers. The Kafka, worker and `bigdata` numbers are from one computer that also ran the callers.
 
 ## Load tests for production scale, 24 December 2026, midday
 
@@ -21,11 +183,13 @@ Nine tests, described in [LOAD_TESTS.md](LOAD_TESTS.md). The results are in the 
 | 2 | With 10,000 teams, a gateway compared every team with every balance, at the start and once a minute | 7.6 s to start; 132 ms overhead at p99 | 0.8 s; 18 to 21 ms at p99 | One pass over the balances (`packages/db/src/snapshot.ts`) |
 | 3 | One team with 50,000 cached questions: the lookup took longer than its limit of 100 ms, so it was given up each time | 200 ms, 109 ms overhead at p95 | 15 to 28 ms, 39 to 54 ms overhead at p95 | At most 5,000 entries are compared, the index also covers the guard tokens (migration `0001`), and the worker keeps the most used entries (integration test) |
 
-**Every suite on this code, without Docker:** unit 417 of 417, integration 77 of 77, end to end 136 of 136, failures 8 of 8.
+**Every suite on this code, without Docker:** unit 417 of 417, integration 77 of 77, end to end 136 of 136, failures 8 of 8. One end to end test, the dashboard, first failed because hundreds of load test teams had pushed the demo teams off its list of 100, and passed on a fresh database.
+
+**`pnpm real`**, the small test for real providers, was tried against the stand-in only (`DRY_RUN=true`, 36 of 36 checks). The real calls came later, see "Real providers".
 
 **Not tested**
 
-- The load tests, the new migration and the changes above **in Docker**, with real Kafka and ClickHouse, and in the cluster.
+- In this round: Docker, real Kafka and ClickHouse, and a cluster. They came later, see "Load tests on a Mac".
 - An hour of load. The longest run was 6 minutes.
 - More than two gateways under this load, and anything near 1,000 requests a second. `pnpm load estimate` calculates that, it does not prove it.
 
@@ -142,10 +306,9 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 
 | What | Why it matters | How to close it |
 |---|---|---|
-| **Real OpenAI and Anthropic APIs** | Only our stand-in was called. It follows the providers' documentation as read on 23 December. Real token counts, prices, error texts and stream timing are unproven | Set keys and `USE_STANDIN=false`, then `pnpm real` and `scripts/smoke.sh`. See README, "With real providers" |
-| **The cache threshold with real embeddings** | The stand-in's embeddings are word counts. 0.95 may be too strict or too loose | `pnpm real` prints the similarity of twelve pairs |
+| **The real bill** | Our tokens and rupees come from the providers' answers. Nobody has compared them with the usage pages, and the list prices were read on 23 December | Compare one day on both usage pages |
 | **The admin pages in a browser** | Pages were fetched and their content checked. Nobody has looked at them | Click through once |
-| **The load and stress tests in Docker Compose** | The numbers in the README are from Linux without Docker. In Kubernetes only the steps above ran | `pnpm load all`, see [LOAD_TESTS.md](LOAD_TESTS.md) |
+| **More than an hour of load, and load on more than one computer** | The longest run was an hour at 36 requests a second. Everything shared one computer | `MINUTES=600 pnpm load soak`, and a cluster with several nodes |
 | **Kubernetes on more than one node, `infra/k8s/production`** | One node cannot show how pods spread, or a node that fails | A test cluster |
 | **Deployment, HTTPS, GitHub workflows** | Written, never run | |
 
@@ -204,7 +367,7 @@ Two of these differences are waiting, not work. The gateway holds the first byte
 
 | | Decision | Result | Evidence |
 |---|---|---|---|
-| D1 | OpenAI and Anthropic, plus a mock | Passed with the stand-in | `e2e/contract` on four models |
+| D1 | OpenAI and Anthropic, plus a mock | Passed, with the real ones too | `e2e/contract` on four models |
 | D2 | Fastify, own pipeline | Passed | Load test; `e2e/contract` |
 | D3 | Mastra agent through the gateway | Passed | `agent.int`, `e2e/platform` |
 | D4 | Next.js admin is also the control plane | Passed | `admin.int` |

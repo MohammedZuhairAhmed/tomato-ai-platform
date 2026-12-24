@@ -28,7 +28,7 @@ MINUTES=60 pnpm load soak                   # an hour, by itself
 
 Each test ends with `PASS` or `FAIL` and writes its numbers to `reports/<test>.json`. `mix` comes first: the others use the load it found. To skip it, set `CLAIM_RPS`.
 
-**5. Clean up.** `docker compose --env-file .env -f infra/docker-compose.yml down -v` with `COMPOSE_PROJECT_NAME=tomato-load` still set removes the test data. Then `unset COMPOSE_PROJECT_NAME`, and start the normal system again.
+**5. Clean up.** Hundreds of test teams would otherwise fill the dashboard, which lists the 100 that spent most. `docker compose --env-file .env -f infra/docker-compose.yml down -v` with `COMPOSE_PROJECT_NAME=tomato-load` still set removes the test data. Then `unset COMPOSE_PROJECT_NAME`, and start the normal system again.
 
 ## The tests
 

@@ -515,7 +515,7 @@ scope = cache_epoch, prompt_id@version, system_hash, route (with the model or po
 key   = sha256(team_id, scope, the question exactly as written)
 
 L1 exact (Redis):   GET cache:x:{team}:<key>                      → hit (~1 ms)
-L2 semantic:        embed the question text (300 ms timeout)
+L2 semantic:        embed the question text (500 ms timeout)
                     WHERE team_id, every part of the scope and guard_tokens match
                       AND expires_at > now()
                     ORDER BY cosine distance LIMIT 1
@@ -527,6 +527,8 @@ miss → provider → exact entry before the last byte, vector row in the backgr
 
 **Guard tokens** are the parts of a question that change its answer while hardly moving its embedding: numbers, signs (`+ - * / < >`, currency), negations and opposites ("before"/"after", "nahi"). They must be equal. "Can I return it after 7 days?" and "… after 10 days?" are nearly the same vector and never share an answer.
 
+**Look-alikes** are refused as well, because real embeddings put them above 0.95: words that trade places ("from Mumbai to Nagpur", "from Nagpur to Mumbai") one word exchanged in the same sentence ("the train to Goa", "the bus to Goa"), and the same names in other roles ("Indians travelling to Japan", "Japanese travelling to India"). The threshold of 0.95 was tried on 240 pairs of questions with `text-embedding-3-small`: 4 of 110 paraphrases hit and none of 130 different ones. At 0.90 it would be 24 and none, at 0.88 it would be 38 and none. The last rule was written after these pairs were seen, so `pnpm cache:pairs` tries it on new ones.
+
 Streaming hits are replayed as SSE chunks. `system_hash` covers the final system text (rendered registry prompt plus any client system message).
 
 ### 12.3 Team isolation (three independent layers)
@@ -535,7 +537,7 @@ Streaming hits are replayed as SSE chunks. `system_hash` covers the final system
 2. Every vector query filters `team_id = $1`.
 3. Before serving, code asserts `row.team_id === ctx.team.id`; a mismatch is refused and logged as a security event.
 
-**No approximate index.** The first design had an HNSW index. Measured with many teams in one table, a filtered HNSW search collected its 40 nearest rows over all teams, filtered them by team and was often left with none. An ordinary index on the filter columns finds a team's comparable rows, and the distance is computed exactly for those: about 5 microseconds a row. At most 5,000 rows are compared; the worker keeps the most used ones of each group and drops the rest. With 50,000 entries of one team, `pnpm load bigdata` measured 15 to 28 ms for a lookup, and 200 ms before this limit and before the index covered the guard tokens. For more than that the next step is a partition per team with its own HNSW index, or pgvector's iterative scan.
+**No approximate index.** The first design had an HNSW index. Measured with many teams in one table, a filtered HNSW search collected its 40 nearest rows over all teams, filtered them by team and was often left with none. An ordinary index on the filter columns finds a team's comparable rows, and the distance is computed exactly for those: about 5 microseconds a row. At most 1,000 rows are compared (`CACHE_MAX_ENTRIES_PER_SCOPE`); the worker keeps the most used ones of each group and drops the rest. With 50,000 entries of one team, `pnpm load bigdata` measured 15 to 28 ms for a lookup, and 200 ms before this limit and before the index covered the guard tokens. For more than that the next step is a partition per team with its own HNSW index, or pgvector's iterative scan.
 
 ### 12.4 Freshness and invalidation
 
@@ -826,7 +828,7 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 | Aggregator down | Usage waits in Kafka; flags stop changing; local accumulators bound overshoot | Catches up from offsets |
 | Trace sink / ClickHouse down | Traces wait in Kafka; no effect on latency | |
 | Postgres down | Warm requests continue (config in memory); semantic cache skipped; admin unavailable; ledger persistence waits | Keys this gateway has never seen can't be resolved |
-| Embedding API slow | 300 ms timeout → semantic layer skipped | Adds at most 300 ms, and only when there is something to compare with |
+| Embedding API slow | 500 ms timeout → semantic layer skipped | Adds at most 500 ms, and only when there is something to compare with |
 | Admin down | No effect on traffic | Gateways never call admin |
 | Gateway instance crash | Load balancer routes around it; in-flight streams on that instance fail; at most ~10 ms of unsent usage events lost | Graceful shutdown loses nothing |
 

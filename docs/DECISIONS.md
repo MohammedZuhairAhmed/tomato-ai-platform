@@ -13,7 +13,7 @@
 | D14 Gateway start | Rebuild configuration from Kafka | Load from Postgres, then follow Kafka | A gateway could not start while Kafka was down |
 | D17 Cache | HNSW index | Exact scan over the rows that match all filters | Measured: with many teams in one table the index collected 40 rows of other teams, filtered them all out and found nothing |
 | D17 Cache | Temperature must be ≤ 0.3 | A request without a temperature is cacheable too | Most callers never send one. An explicit 0.7 is still never cached |
-| D17 Cache | Compare with every entry of the team, prompt and system text | At most 5,000 of them, and an index that also covers the guard tokens | Found by `pnpm load bigdata`: with 50,000 entries a lookup took 200 ms, more than its 100 ms limit, so each of these requests waited 100 ms for nothing. Now 15 to 28 ms |
+| D17 Cache | Compare with every entry of the team, prompt and system text | At most 1,000 of them, and an index that also covers the guard tokens | Found by `pnpm load bigdata`: with 50,000 entries a lookup took 200 ms, more than its 100 ms limit, so each of these requests waited 100 ms for nothing. Now 15 to 28 ms |
 | Overload | Refuse above 1,000 requests at once | Also refuse while the event loop is late | Found by `pnpm load spike`: a gateway was far too busy with 600 streams already, and everyone waited up to 9 s |
 | D18 Aadhaar | Only numbers with a valid checksum | Every 12-digit number | Nine of ten made-up numbers fail the checksum and would have reached the provider |
 | D13 Usage never lost | The worker's position in a topic is in Postgres | The same, and `pnpm topics` forgets the position of a topic that had to be created again | Found by the stress test, which compares answers with charges: after Kafka lost its data, an old position skipped the first new messages |
@@ -47,7 +47,7 @@
 
 ## 4. Provider facts used by the code
 
-Read on the providers' own pages on **23 December 2026**. The gateway has **not** been run against the real APIs yet. The stand-in enforces the rules below as they were read.
+Read on the providers' own pages on **23 December 2026**. The gateway ran against the real APIs on 24 December, see [TEST_REPORT.md](TEST_REPORT.md). The stand-in enforces the rules below as they were read.
 
 Prices in USD per million tokens. The first rate card uses ₹90 per dollar (`FX_USD_INR`), which is a placeholder to set.
 

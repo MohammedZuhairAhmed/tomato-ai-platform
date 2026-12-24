@@ -28,7 +28,7 @@ By making a miss the easy outcome.
 
 1. **Not everything may use it:** no tools, no temperature above 0.3, no personal data, no pictures, no chaos.
 2. **Everything except the question must be equal:** team, prompt version, system text, model or route, earlier turns, every setting.
-3. **The question** must be 0.95 similar, and its numbers, signs and negations must be the same. "After 7 days" and "after 10 days" are almost the same vector. Questions under 40 characters need the same words. Code needs the same text.
+3. **The question** must be 0.95 similar, and its numbers, signs and negations must be the same. "After 7 days" and "after 10 days" are almost the same vector. Two questions that differ in one word, or where words trade places, count as different: real embeddings put "Mumbai to Nagpur" and "Nagpur to Mumbai" at 0.98. Questions under 40 characters need the same words. Code needs the same text.
 4. **Not everything is stored:** no cut-off answers, no repaired ones, none from a fallback model.
 5. **Time:** one hour, counted from when the answer was made. A purge raises a number in the key.
 
@@ -82,4 +82,4 @@ The gateway needs control over every byte and millisecond: its own retries, brea
 - **Rate limit:** a token bucket and a count per minute together. The bucket alone lets a slow caller get a sixth request at rpm 5. The count alone allows a double burst at the edge of a minute.
 - **Key pool:** two keys of one organisation are safety, not speed.
 - **HNSW index:** it was in the first design and came out after a measurement. With many teams in one table it found other teams' rows, filtered them out, and returned nothing.
-- **What is not proven yet:** see the top of `docs/TEST_REPORT.md`. Real providers, real Kafka and the Docker setup had not been run when this was written. Update this line once you have.
+- **What is not proven yet:** see the top of `docs/TEST_REPORT.md`. Real providers, real Kafka, Docker and a one-node cluster have been tested. A deployment with HTTPS, more than one node and 1,000 requests a second have not.

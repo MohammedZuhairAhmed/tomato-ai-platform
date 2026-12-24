@@ -81,6 +81,7 @@ Where things live and how one request travels. Read the files in this order and 
 | `pnpm loadtest` | 50 streams at a time | the running system |
 | `pnpm stress` | More and more load, until the target breaks | the running system |
 | `pnpm load all` | A mix of requests, spikes, outages, millions of rows | the running system, and time |
+| `pnpm cache:pairs` | How close real embeddings put 42 new pairs of questions, per threshold | an OpenAI key, less than one paisa |
 | `pnpm real` | The four models, personal data, fallback, cache threshold, token counts | your own provider keys, a few rupees |
 | `scripts/k8s.sh load`, `roll`, `crash` | Scaling, replacing and losing gateways under load | a local cluster |
 | `pnpm check:kafka` | What only a real broker can show | Docker |

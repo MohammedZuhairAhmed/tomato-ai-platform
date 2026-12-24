@@ -125,10 +125,10 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 
 | | Requirement | Status | Notes |
 |---|---|---|---|
-| M1 | Gateway: streaming, tool calls, two providers, team keys | ✅ | Real provider APIs not called yet, only the stand-in |
+| M1 | Gateway: streaming, tool calls, two providers, team keys | ✅ | Also with the real OpenAI and Anthropic, 24 December |
 | M2 | Routing, retries, fallback, circuit breaker, chaos header | ✅ | |
 | M3 | Budgets in ₹ and tokens, rpm per key, clear 429s | ✅ | A burst can overshoot by what is in flight, carried over as debt |
-| M4 | Semantic cache: threshold, TTL, per team, hit rate | ✅ | Threshold not yet tried with real embeddings |
+| M4 | Semantic cache: threshold, TTL, per team, hit rate | ✅ | With real embeddings and the threshold of 0.95 mostly exact repeats hit. That is on purpose, see the test report |
 | M5 | Redaction, blocked topics, JSON schema with one repair | ✅ | Topics are matched by words |
 | M6 | Prompt versions, eval runs, promotion without a deploy | ✅ | |
 | M7 | A trace per request, dashboard | ✅ | |
@@ -153,7 +153,7 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 | First byte through the gateway | 225 ms | 227 ms | 229 ms |
 | First byte through the gateway, when the cache has something to compare with | 428 ms | 433 ms | 435 ms |
 
-Two of these differences are waiting, not work. The gateway holds the first byte until the provider's first real text, one piece later (20 ms here), because after that a fallback is no longer possible. And when a team already has comparable questions in its cache, the new question needs an embedding first. That is a call to a provider (200 ms here, cut off at 300 ms), so it is not counted as overhead, but the caller does wait for it. A team that prefers speed can switch its cache off.
+Two of these differences are waiting, not work. The gateway holds the first byte until the provider's first real text, one piece later (20 ms here), because after that a fallback is no longer possible. And when a team already has comparable questions in its cache, the new question needs an embedding first. That is a call to a provider (200 ms here, cut off at 500 ms), so it is not counted as overhead, but the caller does wait for it. A team that prefers speed can switch its cache off.
 
 **Method.** Measured on 23 December 2026 on one 4-core Linux machine without Docker. `pnpm loadtest` keeps 50 streams open against one gateway while two gateways, the workers and all stores run on the same machine. The provider is the stand-in, set to 200 ms until the first token and 20 ms between pieces. Every question is new, so nothing is answered from the cache. Half of the requests go through the cache lookup, half cannot use it. Overhead is the total time minus the time spent waiting for a provider, measured inside the gateway for every request and stored on its trace.
 
@@ -180,26 +180,28 @@ Two of these differences are waiting, not work. The gateway holds the first byte
 | 2 gateways, 100 at a time | 515 | 2.6 / 11.5 ms | 0.54 cores |
 | 2 gateways, 200 at a time | 922 | 13.4 / 58.7 ms | 0.72 cores |
 
-So one gateway carries **about 200 streams, or about 250 short requests a second**, within the target. The next limit is its one CPU core: a gateway is one Node process, and writing 50 small pieces a second to every stream is most of the work. Beyond that, nothing fails, it gets slower. The answer is another gateway, which is what the [Kubernetes setup](infra/k8s/README.md) does by itself. Two gateways with 400 streams were just over the target (55 ms). From there on, the two gateways, the stand-in, the test and all stores were competing for the four cores of this machine.
+So on this Linux machine one gateway carries **about 200 streams, or about 250 short requests a second**, within the target. In Docker on a MacBook it was about 100 streams. The next limit is its one CPU core: a gateway is one Node process, and writing 50 small pieces a second to every stream is most of the work. Beyond that, nothing fails, it gets slower. The answer is another gateway, which is what the [Kubernetes setup](infra/k8s/README.md) does by itself. Two gateways with 400 streams were just over the target (55 ms). From there on, the two gateways, the stand-in, the test and all stores were competing for the four cores of this machine.
 
 ### Production scale
 
-`pnpm load` runs nine larger tests, described in [docs/LOAD_TESTS.md](docs/LOAD_TESTS.md). Results of 24 December 2026, on the same 4-core Linux machine, **without Docker and with small stand-ins for Kafka and ClickHouse**:
+`pnpm load` runs nine larger tests, described in [docs/LOAD_TESTS.md](docs/LOAD_TESTS.md). Results of 24 December 2026 **in Docker, with real Kafka and ClickHouse**, on a MacBook (M1 Pro) that also ran the callers. Docker had 6 CPUs and 10 GB, other containers ran beside it, and the models were the stand-in:
 
 | Test | Result |
 |---|---|
-| Mix of streams, short answers and tool calls | **100 requests a second** with two gateways: overhead 26 ms at p95, 48 ms at p99. At 150 a second it was over the target |
-| Ten times the load for 30 s, twice what it can carry | 83% answered, first byte below 0.9 s at p95, the rest told to retry. Normal again at once |
+| Mix of streams, short answers and tool calls | **100 requests a second**, 192 open at once, with two gateways: overhead 26 ms at p95, 49 ms at p99. With 4 CPUs and 8 GB: 60 a second |
+| Ten times the load for a minute, twice what it can carry | None broken. 2,353 requests were told to retry. Normal again after 5 s |
 | 500 requests at once against a limit of 100 a minute | Exactly 100 passed, over two gateways |
-| 300 requests against a budget for 50, 90 at once | 95 were served. The 45 too many are carried over as debt. The next one was refused |
+| 300 requests against a budget for 50, 90 at once | 97 were served. The 47 too many are carried over as debt |
 | One team at 20 times its limit | The other ten teams noticed nothing: same p95, none refused |
-| Kafka, Redis, Postgres, ClickHouse, worker or OpenAI away for 8 to 15 s | No request failed, no charge lost. Only a key that a gateway has never seen cannot be checked while Postgres is away: a 503 |
-| A gateway killed | Its 20 open streams were cut, and 44 new requests failed within 1.3 s |
-| One worker after a pile-up of 20,000 charges | 7,800 a second, balances match the ledger |
-| 10,000 teams, 5 million ledger lines, 150,000 cache entries, 2 million traces | A gateway starts in 0.8 s. The usual mix: overhead 12.5 ms at p95. One team with 50,000 comparable cached questions: a lookup takes 15 to 28 ms, and its overhead is 39 to 54 ms at p95, about at the target |
-| 60 requests a second for 6 minutes | 21,600 answered, none failed, memory flat |
+| Kafka, Redis, Postgres, ClickHouse, worker or OpenAI away for 30 s | No request failed, no charge lost. Only a key that a gateway has never seen cannot be checked while Postgres is away: a 503 |
+| A gateway killed | Its 34 open streams were cut, and 9 new requests failed within 0.4 s |
+| One worker after a pile-up of 50,000 charges | 16,000 a second, balances match the ledger |
+| 10,000 teams, 5 million ledger lines, 150,000 cache entries, 2 million traces | A gateway starts in 5.9 s. The usual mix: overhead 40 ms at p95. The nearest of 5,000 comparable questions in 35 ms; now at most 1,000 are compared, in 3.5 ms |
+| **One hour** at 36 requests a second (4 CPUs) | 129,124 answered, none broken, every charge right, our programs' memory flat |
 
-These tests found three problems, all fixed: a gateway with too much to do made everyone wait up to 9 s, a gateway with 10,000 teams took 7.6 s to start and stopped for a moment every minute, and a lookup among 50,000 cached questions took 200 ms.
+What gives way first is the CPU of the gateways. Above the limit they refuse with a 503 and `Retry-After`, and nothing breaks. In Kubernetes the same load starts more gateways: 2 to 5 and back, with 5,983 requests and none failed. `pnpm load estimate` calculates about 55 gateways of one core for 1,000 requests a second. No test has proven that.
+
+These tests found three problems, all fixed: a gateway with too much to do made everyone wait up to 9 s, a gateway with 10,000 teams took 7.6 s to start and stopped for a moment every minute, and a lookup among 50,000 cached questions took 200 ms. The hour of load found a fourth: the cache lookup became slower as the cache grew, until its limit went from 5,000 to 1,000 entries.
 
 ### Run the stress test
 
