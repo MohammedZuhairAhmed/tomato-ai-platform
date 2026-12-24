@@ -180,6 +180,26 @@ describe('cache keys', () => {
     guardrailsIn(c, services());
     expect(key(c)).toBeNull();
   });
+  it.each([
+    ['two words that trade places', 'What is the train fare from Mumbai to Nagpur city?', 'What is the train fare from Nagpur to Mumbai city?'],
+    ['two words that trade places', 'How do I convert a Word document into a PDF file?', 'How do I convert a PDF document into a Word file?'],
+    ['one word exchanged', 'Does the train to Goa have a sleeper coach available?', 'Does the bus to Goa have a sleeper coach available?'],
+    ['one word exchanged', 'Can I schedule an order for tomorrow evening, please?', 'Can I schedule an order for tomorrow morning, please?'],
+  ])('real embeddings find these nearly equal, the guard does not: %s', (_, a, b) => {
+    const [ka, kb] = [a, b].map((q) => key(context(chat(q))));
+    expect(ka && kb && sameMeaningAllowed(ka, kb)).toBe(false);
+  });
+
+  it('a paraphrase, a part moved to the front and a plural may still share an answer', () => {
+    const ok = (a: string, b: string) => {
+      const [ka, kb] = [a, b].map((q) => key(context(chat(q))));
+      return ka && kb && sameMeaningAllowed(ka, kb);
+    };
+    expect(ok('Which vegetables grow well in winter in Pune?', 'What vegetables are good to grow in Pune during the winter?')).toBe(true);
+    expect(ok('Which spices do I need for a classic chicken biryani?', 'For a classic chicken biryani, which spices do I need?')).toBe(true);
+    expect(ok('Which vegetable grows best in the winter in Pune?', 'Which vegetables grows best in the winter in Pune?')).toBe(true);
+  });
+
   it('numbers and negations must be equal, and short questions must be the same', () => {
     expect(guardTokens('Is it ok after 7 days? I don’t know, ७')).toBe('after 7 dont 7');
     const k = key(context(chat('Can I return an opened jar of sauce after 7 days?')));

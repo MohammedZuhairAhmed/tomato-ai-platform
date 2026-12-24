@@ -107,7 +107,7 @@ async function explain(team: LoadTeam): Promise<Record<string, number>> {
   const scope = 'team_id = $1 and cache_epoch = $2 and system_hash = $3 and prompt_ref = $4 and route = $5 and context_hash = $6 and params_hash = $7 and md5(guard_tokens) = md5($8) and guard_tokens = $8 and expires_at > now()';
   const values = [c.team_id, c.cache_epoch, c.system_hash, c.prompt_ref, c.route, c.context_hash, c.params_hash, c.guard_tokens];
   return {
-    'nearest cached question (limit 100)': await run(`select id from (select * from cache_entries where ${scope} limit ${envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 5000)}) c order by embedding <=> $9::vector limit 1`, [...values, c.embedding]),
+    'nearest cached question (limit 100)': await run(`select id from (select * from cache_entries where ${scope} limit ${envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 1000)}) c order by embedding <=> $9::vector limit 1`, [...values, c.embedding]),
     'anything cached at all': await run(`select 1 from cache_entries where ${scope} limit 1`, values),
     'charges of one trace': await run(`select * from ledger_entries where trace_id = $1 and ts >= now() - interval '1 day'`, ['x']),
     'top spending teams of a day': await run(`select team_id, sum(amount_mc) from ledger_entries where kind = 'usage' and period_key = to_char(now(), 'YYYY-MM-DD') and ts >= now() - interval '2 days' group by team_id order by 2 limit 5`, []),

@@ -85,5 +85,40 @@ export function sameMeaningAllowed(key: CacheKey, stored: { question: string; gu
   if (LAYOUT_MATTERS.test(key.question) || LAYOUT_MATTERS.test(stored.question)) return key.question === stored.question;
   const a = normaliseText(key.question);
   const b = normaliseText(stored.question);
-  return a === b || (a.length >= SHORT_QUESTION && b.length >= SHORT_QUESTION);
+  return a === b || (a.length >= SHORT_QUESTION && b.length >= SHORT_QUESTION && !looksAlikeOnly(a, b) && !tradedRoles(a.split(' '), b.split(' ')));
 }
+
+/**
+ * A general rule and not a longer list of words: a list only knows the pairs that somebody thought of.
+ * Two ways to ask for something else that an embedding hardly notices, measured with text-embedding-3-small:
+ * words that trade places ("from Mumbai to Nagpur" and "from Nagpur to Mumbai", 0.98), and one word
+ * exchanged in the same sentence ("the train to Goa" and "the bus to Goa", 0.94). A real paraphrase differs
+ * more, or only moves a part to the front ("for a biryani, which spices do I need"). When this is wrong, the question goes to a model and nothing is lost.
+ */
+function looksAlikeOnly(a: string, b: string): boolean {
+  // Both texts went through normaliseText, so words are separated by one space.
+  const [x, y] = [a.split(' '), b.split(' ')];
+  if (x.length !== y.length) return false;
+  const different = x.flatMap((w, i) => (w === y[i] ? [] : [[w, y[i] as string] as const]));
+  if (different.length === 0) return false;
+  if (different.length === 1) return !sameWord(...(different[0] as readonly [string, string]));
+  const moved = `${a} ${a}`.includes(` ${b} `) || `${a} ${a}`.endsWith(` ${b}`);
+  return !moved && x.toSorted().join(' ') === y.toSorted().join(' ');
+}
+/**
+ * "Indians travelling to Japan" and "Japanese travelling to India" (0.94), "send from India to a friend" and
+ * "receive in India from a friend" (0.93): both name the same things, but another one of them comes after "from" or "to".
+ */
+function tradedRoles(x: string[], y: string[]): boolean {
+  return ['from', 'to'].some((word) => {
+    const [p, q] = [after(word, x), after(word, y)];
+    const inBoth = (list: string[], other: string[]): boolean => list.some((v) => other.some((w) => sameStem(v, w)));
+    return !inBoth(p, q) && inBoth(p, y) && inBoth(q, x);
+  });
+}
+const ARTICLES = new Set('a an the my your our his her their'.split(' '));
+const after = (word: string, words: string[]): string[] =>
+  words.flatMap((w, i) => (w === word ? words.slice(i + 1).filter((v) => !ARTICLES.has(v)).slice(0, 1) : [])).map((w) => w.replace(/[^\p{L}\p{M}\p{N}]/gu, ''));
+const sameStem = (v: string, w: string): boolean => v === w || (Math.min(v.length, w.length) >= 5 && v.slice(0, 5) === w.slice(0, 5));
+/** "vegetable" and "vegetables". */
+const sameWord = (v: string, w: string): boolean => Math.min(v.length, w.length) >= 4 && Math.abs(v.length - w.length) <= 2 && (v.startsWith(w) || w.startsWith(v));

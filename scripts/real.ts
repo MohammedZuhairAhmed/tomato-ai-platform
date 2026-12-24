@@ -12,7 +12,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createClickHouse, getTrace, type TraceSpan } from '@tomato/analytics';
-import { createDb, createTeam, ledgerOfTrace, SYSTEM } from '@tomato/db';
+import { createDb, createTeam, SYSTEM, sql } from '@tomato/db';
 import { EMBEDDING_MODEL, envBool, envNum, envStr, MODELS, mcToInr, newUlid } from '@tomato/shared';
 
 const GATEWAY = envStr('GATEWAY_URL', 'http://127.0.0.1:8080');
@@ -196,8 +196,10 @@ const late = embeddings.filter((s) => s.status === 'error').length;
 const [lowSame, highOther] = [Math.min(...compared.filter((p) => p.same).map((p) => p.similarity)), Math.max(...compared.filter((p) => !p.same).map((p) => p.similarity))];
 check('no question got the answer to a different one', pairs.every((p) => p.same || !p.hit));
 check('an embedding arrives within its limit (EMBEDDING_TIMEOUT_MS)', late <= embeddings.length * 0.1, `${late} of ${embeddings.length} too late or failed, usually ${percentile(embeddings.map((s) => s.duration_ms), 0.5).toFixed(0)} ms`);
-console.log(`  Of the ${compared.length} pairs that were compared, same meaning: ${lowSame.toFixed(3)} at the lowest. Different: ${highOther.toFixed(3)} at the highest. The threshold is ${team.cache.threshold}.`);
-console.log(highOther < lowSame ? '  A threshold between the two would separate these questions.' : '  No threshold separates them. It has to stay above the highest "different" one, and some repeated questions will miss.');
+if (Number.isFinite(lowSame) && Number.isFinite(highOther)) {
+  console.log(`  Of the ${compared.length} pairs that were compared, same meaning: ${lowSame.toFixed(3)} at the lowest. Different: ${highOther.toFixed(3)} at the highest. The threshold is ${team.cache.threshold}.`);
+  console.log(highOther < lowSame ? '  A threshold between the two would separate these questions.' : '  No threshold separates them. It has to stay above the highest "different" one, and some repeated questions will miss.');
+} else console.log('  Too few pairs were compared to say anything about the threshold. Did the embeddings arrive in time?');
 
 console.log('Speed: 40 streams, 10 at a time');
 const speed: Answer[] = [];
@@ -238,9 +240,11 @@ let missing: string[] = [];
 let charged = 0;
 const paid = all.filter((a) => a.status === 200 && a.cache !== 'hit');
 for (let i = 0; i < 20; i++) {
-  const lines = await Promise.all(paid.map(async (a) => ({ a, lines: (await ledgerOfTrace(db, a.trace, new Date())).filter((l) => l.team_id === team.id) })));
-  missing = lines.filter((x) => !x.lines.some((l) => l.model !== EMBEDDING_MODEL.id)).map((x) => x.a.trace);
-  charged = lines.flatMap((x) => x.lines).reduce((sum, l) => sum - l.amount_mc, 0);
+  const { rows } = await db.execute<{ trace_id: string; model: string; mc: string }>(sql`
+    select trace_id, model, -sum(amount_mc) as mc from ledger_entries where team_id = ${team.id} and kind = 'usage' and ts >= now() - interval '1 day' group by trace_id, model`);
+  const answers = new Set(rows.filter((r) => r.model !== EMBEDDING_MODEL.id).map((r) => r.trace_id));
+  missing = paid.filter((a) => !answers.has(a.trace)).map((a) => a.trace);
+  charged = rows.reduce((sum, r) => sum + Number(r.mc), 0);
   if (missing.length === 0) break;
   await sleep(1000);
 }

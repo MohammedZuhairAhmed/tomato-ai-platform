@@ -16,7 +16,7 @@ export interface CachedAnswer {
 
 const QUERY_TIMEOUT_MS = 100;
 /** Comparing takes about 5 microseconds per entry. The worker keeps the most used ones within this number. */
-const MAX_COMPARED = envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 5000);
+const MAX_COMPARED = envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 1000);
 const HIT_FLUSH_MS = 5000;
 
 /** Questions and answers with their embeddings, in Postgres with pgvector. */

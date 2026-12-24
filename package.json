@@ -22,6 +22,7 @@
     "topics": "tsx scripts/topics.ts",
     "smoke": "bash scripts/smoke.sh",
     "trace": "tsx scripts/trace.ts",
+    "cache:pairs": "tsx scripts/cache-pairs.ts",
     "real": "tsx scripts/real.ts",
     "load": "tsx scripts/load/run.ts",
     "stress": "tsx scripts/stress.ts",

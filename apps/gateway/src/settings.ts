@@ -28,7 +28,8 @@ export const settings = {
     streamIdleMs: envNum('STREAM_IDLE_TIMEOUT_MS', 20_000),
     /** How long a slow reader may stop reading before the stream is closed. */
     clientStallMs: envNum('CLIENT_STALL_TIMEOUT_MS', 30_000),
-    embeddingMs: envNum('EMBEDDING_TIMEOUT_MS', 300),
+    /** OpenAI needed 350 ms at p50 and 440 ms at most, measured from India. Only awaited when the cache has something to compare with. */
+    embeddingMs: envNum('EMBEDDING_TIMEOUT_MS', 500),
     drainMs: envNum('SHUTDOWN_DRAIN_MS', 30_000),
   },
   retry: { maxPerProvider: 2, baseMs: 200, capMs: 2000, budgetRatio: 0.2, budgetFloor: 3, budgetWindowMs: 10_000 },
