@@ -1,0 +1,81 @@
+# Puts main live on AWS, after CI has passed. AWS access uses GitHub's short-lived OIDC token, so no AWS
+# key is stored here. How it works and how to set it up: infra/aws/README.md.
+# Without the repository variable AWS_ROLE_ARN nothing happens.
+name: Deploy
+on:
+  workflow_run: { workflows: [CI], types: [completed], branches: [main] }
+  # By hand: deploys the newest commit of main, without waiting for CI.
+  workflow_dispatch:
+permissions: { contents: read }
+# One deploy at a time. A running one is never stopped half way.
+concurrency: { group: deploy, cancel-in-progress: false }
+
+env:
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  images:
+    # Only for a push to main here. A pull request from a fork whose branch is also called main does not count.
+    if: >-
+      vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    # Built on the same kind of processor as the machine: Intel here, ubuntu-24.04-arm for a t4g machine.
+    runs-on: ${{ vars.IMAGE_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    environment: production
+    permissions: { contents: read, id-token: write }
+    strategy:
+      matrix:
+        include:
+          - { app: gateway, target: app }
+          - { app: worker, target: app }
+          - { app: eval-runner, target: app }
+          - { app: refund-agent, target: app }
+          - { app: mcp-server, target: app }
+          - { app: provider-standin, target: app }
+          - { app: admin, target: admin }
+          - { app: tools, target: tools }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ env.COMMIT }}' }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: '${{ vars.AWS_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - env: { APP: '${{ matrix.app }}', TARGET: '${{ matrix.target }}', REGISTRY: '${{ steps.ecr.outputs.registry }}' }
+        run: |
+          IMAGE="$REGISTRY/tomato/$APP:$COMMIT"
+          # A second run for the same commit finds the image already there.
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then echo "Already built"; exit 0; fi
+          docker build -f infra/Dockerfile --target "$TARGET" --build-arg APP="$APP" -t "$IMAGE" .
+          docker push -q "$IMAGE"
+
+  release:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: { name: production, url: '${{ vars.SITE_URL }}' }
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ env.COMMIT }}' }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: '${{ vars.AWS_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
+      - name: Update the machine
+        env: { INSTANCE: '${{ vars.AWS_INSTANCE_ID }}', DOCUMENT: '${{ vars.AWS_DEPLOY_DOCUMENT }}' }
+        run: |
+          id=$(aws ssm send-command --instance-ids "$INSTANCE" --document-name "$DOCUMENT" --parameters "Commit=$COMMIT" --timeout-seconds 600 --query Command.CommandId --output text)
+          status=Pending
+          for _ in $(seq 240); do
+            sleep 10
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" --query Status --output text 2> /dev/null || echo Pending)
+            case "$status" in Pending | InProgress | Delayed) ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" --query '[StandardOutputContent, StandardErrorContent]' --output text
+          echo "Result: $status"
+          [ "$status" = Success ]
+      # About 20 short calls to the real models, less than one rupee.
+      - name: Smoke test over the internet
+        env: { BASE_URL: '${{ vars.SITE_URL }}' }
+        run: scripts/smoke.sh

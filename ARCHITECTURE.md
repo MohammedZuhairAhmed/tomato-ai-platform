@@ -861,16 +861,17 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 
 ### 21.1 Demo (live link until 31 Jan 2027)
 
-This is the plan. The files for it are in the repository (`infra/`, `.github/workflows/`); nothing has been deployed yet.
+The files are in `infra/aws`, with a [README](infra/aws/README.md), and in `.github/workflows/deploy.yml`. They have not run on AWS yet.
 
-- **One EC2 instance** (~2 vCPU / 8 GB, ARM, `ap-south-1`) running the same `docker compose` file as local development: gateway ×2, admin, worker, eval-runner, refund-agent, mcp-server, Postgres, Redis, Kafka, ClickHouse, Caddy.
+- **One EC2 instance** (`m7i-flex.large`, 2 vCPU / 8 GB, `ap-south-1`) running the same `docker compose` file as local development: gateway ×2, admin, worker, eval-runner, refund-agent, mcp-server, Postgres, Redis, Kafka, ClickHouse, Caddy.
 - **Caddy** terminates HTTPS (automatic certificates) and routes paths to services.
 - Images built by **GitHub Actions** and pushed to **ECR**, authenticating to AWS with **OIDC** (no long-lived keys).
 - Access via **SSM Session Manager** (no SSH); security group allows only 80/443.
 - Secrets in **SSM Parameter Store**, injected at deploy time.
-- **CloudWatch** logs and an uptime check on `/healthz`; **AWS Budgets** alarm.
+- **Every push to `main` that passes CI goes live by itself:** GitHub starts one SSM document that accepts only a commit id. The machine replaces one gateway at a time, checks itself over HTTPS and goes back to the release before if that fails.
+- **CloudWatch** logs; an uptime check on `/healthz` every 15 minutes from GitHub Actions; **AWS Budgets** alarm.
 - Provider-side hard spend caps and the global daily ₹ cap.
-- Nightly `pg_dump` to S3.
+- `pg_dump` to S3 every night and before every deploy.
 
 ### 21.2 Production topology (documented)
 

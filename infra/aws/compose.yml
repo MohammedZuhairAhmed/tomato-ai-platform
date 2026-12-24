@@ -1,0 +1,22 @@
+# What is different on AWS: logs go to CloudWatch. Used together with ../docker-compose.yml.
+# `docker compose logs` still works on the machine, because Docker keeps a small local copy.
+x-logs: &logs
+  driver: awslogs
+  options: { awslogs-region: '${AWS_REGION}', awslogs-group: '${LOG_GROUP}', tag: '{{.Name}}/{{.ID}}', mode: non-blocking, max-buffer-size: 4m }
+
+services:
+  postgres: { logging: *logs }
+  redis: { logging: *logs }
+  redis-cache: { logging: *logs }
+  kafka: { logging: *logs }
+  clickhouse: { logging: *logs }
+  migrate: { logging: *logs }
+  gateway-1: { logging: *logs }
+  gateway-2: { logging: *logs }
+  worker: { logging: *logs }
+  eval-runner: { logging: *logs }
+  refund-agent: { logging: *logs }
+  mcp-server: { logging: *logs }
+  admin: { logging: *logs }
+  provider-standin: { logging: *logs }
+  caddy: { logging: *logs }

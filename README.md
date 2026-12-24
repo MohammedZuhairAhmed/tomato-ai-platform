@@ -139,7 +139,7 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 | Bonus | MCP server | ✅ | |
 | Bonus | Hindi personal data | ✅ | Devanagari digits and dictated digit words |
 | Bonus | A/B routing | ❌ | Not built |
-| | Live link | ❌ | Not deployed yet. The files are ready, see below |
+| | Live link | ❌ | Not deployed yet. The files are ready, see [infra/aws](infra/aws/README.md) |
 
 ✅ means built and covered by passing tests, on the setup described in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
@@ -243,14 +243,6 @@ pnpm dev                                     # everything in watch mode, gateway
 
 ## Deploy
 
-Planned for one ARM machine on AWS with the same compose file; see [ARCHITECTURE.md](ARCHITECTURE.md#21-deployment). `.github/workflows/images.yml` builds ARM images and pushes them to ECR. On the machine, set in `.env`:
+One machine on AWS runs the same Compose file. After the first setup, every push to `main` that passes CI goes live by itself, and goes back by itself if the new version is not healthy. No AWS key is stored in GitHub. The setup, the costs and how to take it down: [infra/aws/README.md](infra/aws/README.md). None of it has run on AWS yet.
 
-| | |
-|---|---|
-| `SITE_ADDRESS=your.domain`, `PUBLIC_URL=https://your.domain` | Caddy then gets a certificate by itself |
-| `HTTP_PORT=80`, `HTTPS_PORT=443` | |
-| `SEED_NODE_ENV=production` and `SEED_*_PASSWORD` | Without a password a login is not created. Decide which logins you want to publish: an admin login lets anyone change prompts and budgets |
-| New values for the four `*_API_KEY` of the demo teams and `MCP_TOKEN` | The ones in `.env.example` are public |
-| `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` | Before the first start |
-
-Nothing of this has been tried yet.
+Decide which admin logins you want to publish: an admin login lets anyone change prompts and budgets. The setup makes one for `admin` and one for `viewer`.

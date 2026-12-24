@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Writes the secrets of the live demo to the SSM Parameter Store, encrypted. Run it yourself in a terminal:
+#   AWS_PROFILE=... AWS_REGION=ap-south-1 infra/aws/secrets.sh
+# It asks for the provider keys (you do not see them while you type) and makes every other password
+# itself. Nothing is printed or written to a file. A second run keeps what is there, and an empty answer
+# keeps the old key. To change one value: infra/aws/secrets.sh OPENAI_API_KEYS
+set -euo pipefail
+: "${AWS_REGION:?Set AWS_REGION}"
+ONLY="${1:-}"
+
+exists() { [ -n "$(aws ssm describe-parameters --region "$AWS_REGION" --parameter-filters "Key=Name,Values=/tomato/$1" --query 'Parameters[].Name' --output text)" ]; }
+# The value goes through standard input, so it is not in the list of processes or in the shell history.
+put() {
+  printf '%s' "$2" | python3 -c '
+import json, sys
+value = sys.stdin.read().strip()
+if not value or "\n" in value or chr(39) in value: sys.exit("The value is empty, or has a quote or a line break in it")
+print(json.dumps({"Name": "/tomato/" + sys.argv[1], "Value": value, "Type": "SecureString", "Overwrite": True}))' "$1" |
+    aws ssm put-parameter --region "$AWS_REGION" --cli-input-json file:///dev/stdin > /dev/null
+  echo "  saved   $1"
+}
+ask() {
+  local value
+  if [ -n "$ONLY" ] && [ "$ONLY" != "$1" ]; then return 0; fi
+  read -rsp "$1 ($2): " value; echo
+  if [ -n "$value" ]; then put "$1" "$value"; elif exists "$1"; then echo "  kept    $1"; else echo "  EMPTY   $1 is needed before the first deploy"; fi
+}
+make() {
+  if [ -n "$ONLY" ] && [ "$ONLY" != "$1" ]; then return 0; fi
+  if [ -z "$ONLY" ] && exists "$1"; then echo "  kept    $1"; else put "$1" "$2$(openssl rand -hex 24)"; fi
+}
+
+ask OPENAI_API_KEYS 'one key, or several with commas'
+ask ANTHROPIC_API_KEYS 'one key, or several with commas'
+make REFUND_AGENT_API_KEY tmt_live_
+make EVAL_RUNNER_API_KEY tmt_live_
+make SEARCH_API_KEY tmt_live_
+make MARKETING_API_KEY tmt_live_
+make MCP_TOKEN ''
+make SEED_ADMIN_PASSWORD ''
+make SEED_VIEWER_PASSWORD ''
+# The stores keep the password of their first start, so these two are never changed afterwards.
+if [ -z "$ONLY" ]; then make POSTGRES_PASSWORD ''; make CLICKHOUSE_PASSWORD ''; fi
+echo
+echo "Read a password when you need it:"
+echo "  aws ssm get-parameter --region $AWS_REGION --name /tomato/SEED_ADMIN_PASSWORD --with-decryption --query Parameter.Value --output text"

@@ -1,0 +1,17 @@
+# Looks at the live demo every 15 minutes. When it does not answer, this run fails and GitHub sends an
+# e-mail. GitHub may start it a few minutes late. Without the variable SITE_URL nothing happens.
+name: Uptime
+on:
+  schedule: [{ cron: '7,22,37,52 * * * *' }]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    if: vars.SITE_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env: { SITE_URL: '${{ vars.SITE_URL }}' }
+        run: |
+          curl -fsS -m 20 --retry 4 --retry-delay 20 --retry-all-errors "$SITE_URL/healthz"
+          curl -fsS -m 20 --retry 2 --retry-delay 10 --retry-all-errors "$SITE_URL/api/eval/providers"

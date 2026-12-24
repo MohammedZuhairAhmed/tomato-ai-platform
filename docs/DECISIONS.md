@@ -87,6 +87,17 @@ Sources: the pricing and model pages on `developers.openai.com`; pricing, models
 | A provider stand-in as a real server | Tests go through real HTTP and SSE, and see exactly what would have left the building |
 | Biome without its formatter | Linting only; the line width follows the content |
 
-## 6. Not built
+## 6. Deployment
 
-Shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage · the AWS deployment itself.
+| Choice | Reason |
+|---|---|
+| CloudFormation, one file | Comes with AWS, keeps its own state, and one command removes everything |
+| GitHub may start one SSM document that takes a commit id | With the general "run a shell script" document, anyone who gets into the workflow would be root on the machine |
+| Both forms of the GitHub subject in the role | Repositories made after 15 July 2026 carry ids in their OIDC subject. A role with only the old form refuses them |
+| The machine goes back by itself, the smoke test does not | The first uses free checks of our own services. The second calls the real models, and a bad minute at a provider is no reason to go back |
+| Intel (`m7i-flex.large`) and not ARM as planned | The AWS free plan allows it. `t4g.large` costs less than half but needs the paid plan. One variable and two parameters switch over |
+| Ubuntu and not Amazon Linux | Docker Compose comes from the distribution's own packages |
+
+## 7. Not built
+
+Shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage · the first deployment on AWS (the files are written).

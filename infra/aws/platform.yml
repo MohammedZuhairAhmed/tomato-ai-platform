@@ -1,0 +1,301 @@
+# Everything the live demo needs on AWS, in one stack: one machine, its network, its rights, the image
+# store, backups, logs and a cost alarm. How to use it: infra/aws/README.md.
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Tomato AI Platform - one machine with Docker Compose, deployed from GitHub Actions
+
+Parameters:
+  GitHubOwner: { Type: String, Description: GitHub account that owns the repository }
+  GitHubOwnerId: { Type: String, AllowedPattern: '[0-9]+', Description: 'gh api repos/OWNER/REPO --jq .owner.id' }
+  GitHubRepo: { Type: String, Default: tomato-ai-platform }
+  GitHubRepoId: { Type: String, AllowedPattern: '[0-9]+', Description: 'gh api repos/OWNER/REPO --jq .id' }
+  CreateGitHubProvider:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+    Description: false when this AWS account already has the GitHub OIDC provider (there can be only one)
+  # The exact image, not "the latest": with "the latest", a later stack update could replace the machine and its data.
+  ImageId: { Type: 'AWS::EC2::Image::Id', Description: Ubuntu 24.04 for the processor of InstanceType }
+  InstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues: [m7i-flex.large, t4g.large, t4g.xlarge]
+    Description: 8 GB of memory is the minimum. m7i-flex is Intel and allowed on the AWS free plan. t4g is ARM and cheaper, but needs the paid plan
+  Zone: { Type: 'AWS::EC2::AvailabilityZone::Name', Description: A zone that has the InstanceType }
+  DiskGb: { Type: Number, Default: 40, MinValue: 30 }
+  Domain: { Type: String, Default: '', Description: Your own domain. Empty uses a free name made from the IP address }
+  AlarmEmail: { Type: String, AllowedPattern: '.+@.+', Description: Gets the cost and machine alarms }
+  MonthlyBudgetUsd: { Type: Number, Default: 90 }
+  KeepImages:
+    Type: String
+    Description: Rule of the image stores. Old images are deleted by themselves
+    Default: '{"rules":[{"rulePriority":1,"selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":8},"action":{"type":"expire"}}]}'
+
+Conditions:
+  NewProvider: !Equals [!Ref CreateGitHubProvider, 'true']
+  HasDomain: !Not [!Equals [!Ref Domain, '']]
+  Burstable: !Not [!Equals [!Ref InstanceType, m7i-flex.large]]
+
+Resources:
+  # ---------- network: only 80 and 443 are open, and there is no SSH ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties: { CidrBlock: 10.20.0.0/16, EnableDnsSupport: true, EnableDnsHostnames: true, Tags: [{ Key: Name, Value: tomato }] }
+  Internet: { Type: 'AWS::EC2::InternetGateway' }
+  Attach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Internet }
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.20.1.0/24, AvailabilityZone: !Ref Zone }
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: Attach
+    Properties: { RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Internet }
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref Subnet, RouteTableId: !Ref Routes }
+  Web:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTP and HTTPS from anywhere
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Certificates and redirect to HTTPS }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+
+  # ---------- the machine ----------
+  Address:
+    Type: AWS::EC2::EIP
+    DependsOn: Attach
+    Properties: { Domain: vpc, Tags: [{ Key: Name, Value: tomato }] }
+  AddressOnMachine:
+    Type: AWS::EC2::EIPAssociation
+    Properties: { AllocationId: !GetAtt Address.AllocationId, InstanceId: !Ref Machine }
+  Machine:
+    Type: AWS::EC2::Instance
+    DependsOn: [DefaultRoute, SubnetRoutes]
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref MachineProfile
+      DisableApiTermination: true
+      # Containers are one hop further away, so they cannot get the rights of the machine.
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      CreditSpecification: !If [Burstable, { CPUCredits: unlimited }, !Ref 'AWS::NoValue']
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeSize: !Ref DiskGb, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      NetworkInterfaces:
+        # The first start needs a way out before the fixed address is attached.
+        - { DeviceIndex: '0', SubnetId: !Ref Subnet, GroupSet: [!Ref Web], AssociatePublicIpAddress: true }
+      Tags: [{ Key: Name, Value: tomato }]
+      # Everything here comes from Ubuntu's own repositories. The SSM agent is already in the image.
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -eux
+          fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+          echo '/swapfile none swap sw 0 0' >> /etc/fstab
+          echo 'vm.swappiness=10' > /etc/sysctl.d/90-tomato.conf && sysctl --system
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y docker.io docker-compose-v2 git curl jq unattended-upgrades
+          snap install aws-cli --classic
+          systemctl enable --now docker
+          mkdir -p /opt/tomato && chmod 700 /opt/tomato
+          touch /opt/tomato/ready
+
+  MachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      ManagedPolicyArns: [!Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore']
+      Policies:
+        - PolicyName: tomato-machine
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Sid: Secrets, Effect: Allow, Action: 'ssm:GetParametersByPath', Resource: [!Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tomato', !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/tomato/*'] }
+              - { Sid: Login, Effect: Allow, Action: 'ecr:GetAuthorizationToken', Resource: '*' }
+              - Sid: Pull
+                Effect: Allow
+                Action: ['ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchCheckLayerAvailability']
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/tomato/*'
+              - { Sid: Backup, Effect: Allow, Action: 's3:PutObject', Resource: !Sub '${Backups.Arn}/*' }
+              - { Sid: Logs, Effect: Allow, Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !Sub '${Logs.Arn}' }
+  MachineProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref MachineRole] }
+
+  # ---------- GitHub Actions: short-lived rights, only for this repository's "production" environment ----------
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NewProvider
+    Properties: { Url: 'https://token.actions.githubusercontent.com', ClientIdList: [sts.amazonaws.com] }
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [NewProvider, !Ref GitHubProvider, !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com']
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # Repositories made after 15 July 2026 have the ids in their name, older ones do not.
+                token.actions.githubusercontent.com:sub:
+                  - !Sub 'repo:${GitHubOwner}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:environment:production'
+                  - !Sub 'repo:${GitHubOwner}/${GitHubRepo}:environment:production'
+      Policies:
+        - PolicyName: tomato-deploy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Sid: Login, Effect: Allow, Action: 'ecr:GetAuthorizationToken', Resource: '*' }
+              - Sid: Push
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:CompleteLayerUpload
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/tomato/*'
+              # Only the one document below, not free commands as root.
+              - Sid: Deploy
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${DeployDocument}'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Machine}'
+              - { Sid: Watch, Effect: Allow, Action: 'ssm:GetCommandInvocation', Resource: '*' }
+  DeployDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      TargetType: /AWS::EC2::Instance
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Puts one commit of main live
+        parameters:
+          Commit: { type: String, description: Full commit id, allowedPattern: '^[0-9a-f]{40}$' }
+        mainSteps:
+          - action: aws:runShellScript
+            name: deploy
+            inputs:
+              timeoutSeconds: '1800'
+              runCommand:
+                - set -eu
+                - export HOME=/root PATH="$PATH:/snap/bin"
+                - 'for i in $(seq 60); do [ -f /opt/tomato/ready ] && break; sleep 10; done'
+                - '[ -f /opt/tomato/ready ] || { echo "The first setup of the machine did not finish. See /var/log/cloud-init-output.log"; exit 1; }'
+                - !Sub '[ -d /opt/tomato/repo/.git ] || git clone -q "https://github.com/${GitHubOwner}/${GitHubRepo}.git" /opt/tomato/repo'
+                - git -C /opt/tomato/repo fetch -q origin main
+                - 'git -C /opt/tomato/repo merge-base --is-ancestor {{ Commit }} origin/main || { echo "This commit is not on main"; exit 1; }'
+                - git -C /opt/tomato/repo show {{ Commit }}:infra/aws/deploy.sh > /opt/tomato/deploy.sh
+                - !Sub 'export AWS_REGION=${AWS::Region} REGISTRY=${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix} BACKUP_BUCKET=${Backups} LOG_GROUP=${Logs}'
+                - bash /opt/tomato/deploy.sh {{ Commit }}
+
+  # ---------- images, backups, logs ----------
+  ImageGateway:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/gateway, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageWorker:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/worker, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageEvalRunner:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/eval-runner, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageRefundAgent:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/refund-agent, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageMcpServer:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/mcp-server, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageProviderStandin:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/provider-standin, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageAdmin:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/admin, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+  ImageTools:
+    Type: AWS::ECR::Repository
+    Properties: { RepositoryName: tomato/tools, EmptyOnDelete: true, ImageTagMutability: IMMUTABLE, LifecyclePolicy: { LifecyclePolicyText: !Ref KeepImages } }
+
+  Backups:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration: { Rules: [{ Id: two-weeks, Status: Enabled, ExpirationInDays: 14 }] }
+  Logs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: { LogGroupName: /tomato/services, RetentionInDays: 14 }
+
+  # ---------- alarms ----------
+  Alarms:
+    Type: AWS::SNS::Topic
+    Properties: { Subscription: [{ Protocol: email, Endpoint: !Ref AlarmEmail }] }
+  MachineDown:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The hardware under the machine has failed. AWS moves the machine to other hardware by itself.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions: [{ Name: InstanceId, Value: !Ref Machine }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Sub 'arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover', !Ref Alarms]
+  Cost:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+        # Counts what is used even while credits still pay for it.
+        CostTypes: { IncludeCredit: false, IncludeRefund: false }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50 }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlarmEmail }]
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 90 }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlarmEmail }]
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100 }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlarmEmail }]
+
+  # ---------- settings that are not secret; the secrets are written by infra/aws/secrets.sh ----------
+  SiteAddress:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /tomato/SITE_ADDRESS
+      Type: String
+      Value: !If [HasDomain, !Ref Domain, !Sub ['${Dashes}.sslip.io', { Dashes: !Join ['-', !Split ['.', !Ref Address]] }]]
+
+Outputs:
+  Url: { Value: !Sub 'https://${SiteAddress.Value}' }
+  Ip: { Description: Point your own domain here with an A record, Value: !Ref Address }
+  InstanceId: { Value: !Ref Machine }
+  DeployRoleArn: { Value: !GetAtt DeployRole.Arn }
+  DeployDocumentName: { Value: !Ref DeployDocument }
+  Registry: { Value: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}' }
+  BackupBucket: { Value: !Ref Backups }
