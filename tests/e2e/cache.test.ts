@@ -38,7 +38,7 @@ it('other words with the same meaning hit the semantic layer', async () => {
   expect(text(again)).toBe(text(first));
   const t = await traceOf(again);
   expect(t.requests[0]?.cache_layer).toBe('semantic');
-  expect(t.spans.find((s) => s.name === 'cache.lookup')?.attributes['tomato.cache_similarity']).toBeGreaterThanOrEqual(0.95);
+  expect(t.spans.find((s) => s.name === 'cache.lookup')?.attributes['tomato.cache_similarity']).toBeGreaterThanOrEqual(0.9);
 });
 
 describe('never a wrong answer', () => {

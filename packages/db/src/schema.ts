@@ -20,7 +20,7 @@ export const teams = pgTable('teams', {
   pii: jsonb('pii').$type<PiiConfig>().notNull(),
   cacheEnabled: boolean('cache_enabled').notNull().default(true),
   cacheTtlS: integer('cache_ttl_s').notNull().default(3600),
-  cacheThreshold: real('cache_threshold').notNull().default(0.95),
+  cacheThreshold: real('cache_threshold').notNull().default(0.9),
   cacheEpoch: integer('cache_epoch').notNull().default(1),
   blockedTopics: jsonb('blocked_topics').$type<string[]>().notNull().default([]),
   registryOnly: boolean('registry_only').notNull().default(false),

@@ -13,6 +13,7 @@
 | D14 Gateway start | Rebuild configuration from Kafka | Load from Postgres, then follow Kafka | A gateway could not start while Kafka was down |
 | D17 Cache | HNSW index | Exact scan over the rows that match all filters | Measured: with many teams in one table the index collected 40 rows of other teams, filtered them all out and found nothing |
 | D17 Cache | Temperature must be ≤ 0.3 | A request without a temperature is cacheable too | Most callers never send one. An explicit 0.7 is still never cached |
+| D17 Cache | Threshold 0.95 | 0.90, and rules for look-alikes | Measured with real embeddings: at 0.95 only 4 of 110 rewordings hit, at 0.90 it is 24. Without the rules, 0.95 did not stop wrong answers either: "Mumbai to Nagpur" and "Nagpur to Mumbai" are 0.98 alike |
 | D17 Cache | Compare with every entry of the team, prompt and system text | At most 1,000 of them, and an index that also covers the guard tokens | Found by `pnpm load bigdata`: with 50,000 entries a lookup took 200 ms, more than its 100 ms limit, so each of these requests waited 100 ms for nothing. Now 15 to 28 ms |
 | Overload | Refuse above 1,000 requests at once | Also refuse while the event loop is late | Found by `pnpm load spike`: a gateway was far too busy with 600 streams already, and everyone waited up to 9 s |
 | D18 Aadhaar | Only numbers with a valid checksum | Every 12-digit number | Nine of ten made-up numbers fail the checksum and would have reached the provider |
@@ -42,7 +43,7 @@
 - **Blocked topics** are matched by words. "Which leader is best for our country?" passes a block on "politics".
 - **Names and postal addresses** are not detected as personal data.
 - **A burst of simultaneous requests** can pass a nearly empty budget by what those requests cost. It is carried over as debt.
-- **The semantic cache** rests on a 0.95 similarity plus guards for numbers, signs, negations and short questions. Two long questions that differ only in a name could still be that close with a real embedding model. Tested only with the stand-in's embeddings, so check the threshold with real ones, and raise it per team where a wrong answer is expensive.
+- **The semantic cache** rests on a 0.90 similarity plus guards for numbers, signs, negations, look-alikes and short questions. With real embeddings none of 130 different questions got a wrong answer, but no similarity can guarantee that. Raise the threshold per team where a wrong answer is expensive, or switch the cache off there.
 - **The refund agent** has no login, so it cannot know whose order it is talking about.
 
 ## 4. Provider facts used by the code

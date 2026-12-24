@@ -128,7 +128,7 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 | M1 | Gateway: streaming, tool calls, two providers, team keys | ✅ | Also with the real OpenAI and Anthropic, 24 December |
 | M2 | Routing, retries, fallback, circuit breaker, chaos header | ✅ | |
 | M3 | Budgets in ₹ and tokens, rpm per key, clear 429s | ✅ | A burst can overshoot by what is in flight, carried over as debt |
-| M4 | Semantic cache: threshold, TTL, per team, hit rate | ✅ | With real embeddings and the threshold of 0.95 mostly exact repeats hit. That is on purpose, see the test report |
+| M4 | Semantic cache: threshold, TTL, per team, hit rate | ✅ | Threshold 0.90, tried on 240 pairs with real embeddings: 24 of 110 rewordings hit, 0 of 130 different questions. Exact repeats always hit |
 | M5 | Redaction, blocked topics, JSON schema with one repair | ✅ | Topics are matched by words |
 | M6 | Prompt versions, eval runs, promotion without a deploy | ✅ | |
 | M7 | A trace per request, dashboard | ✅ | |

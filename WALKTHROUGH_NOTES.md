@@ -28,7 +28,7 @@ By making a miss the easy outcome.
 
 1. **Not everything may use it:** no tools, no temperature above 0.3, no personal data, no pictures, no chaos.
 2. **Everything except the question must be equal:** team, prompt version, system text, model or route, earlier turns, every setting.
-3. **The question** must be 0.95 similar, and its numbers, signs and negations must be the same. "After 7 days" and "after 10 days" are almost the same vector. Two questions that differ in one word, or where words trade places, count as different: real embeddings put "Mumbai to Nagpur" and "Nagpur to Mumbai" at 0.98. Questions under 40 characters need the same words. Code needs the same text.
+3. **The question** must be 0.90 similar, and its numbers, signs and negations must be the same. "After 7 days" and "after 10 days" are almost the same vector. Two questions that differ in one word, or where words trade places, count as different: real embeddings put "Mumbai to Nagpur" and "Nagpur to Mumbai" at 0.98. Questions under 40 characters need the same words. Code needs the same text.
 4. **Not everything is stored:** no cut-off answers, no repaired ones, none from a fallback model.
 5. **Time:** one hour, counted from when the answer was made. A purge raises a number in the key.
 

@@ -15,6 +15,13 @@
       "when": 1798087505324,
       "tag": "0001_cache_lookup",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798133785109,
+      "tag": "0002_cache_threshold",
+      "breakpoints": true
     }
   ]
 }

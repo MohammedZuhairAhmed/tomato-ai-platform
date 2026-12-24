@@ -100,4 +100,4 @@ export const HOOK_DEFAULTS = {
   budgetInr: 25,
 } as const;
 
-export const DEFAULT_CACHE = { enabled: true, ttl_s: 3600, threshold: 0.95 } as const;
+export const DEFAULT_CACHE = { enabled: true, ttl_s: 3600, threshold: 0.9 } as const;

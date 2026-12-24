@@ -22,15 +22,16 @@ The changes of the two sections below, checked against their logs, plus:
 |---|---|---|
 | 0.86 | 52 of 110 | 0 of 130 |
 | 0.88 | 38 of 110 | 0 of 130 |
-| 0.90 | 24 of 110 | 0 of 130 |
-| **0.95, still the default** | 4 of 110 | 0 of 130 |
+| **0.90, the default now** | 24 of 110 | 0 of 130 |
+| 0.95, the default before | 4 of 110 | 0 of 130 |
 
+- **The threshold is 0.90 now,** chosen by the author for the hit rate. The closest different pair that passes the rules is at 0.853. Migration `0002` moves teams from the old default to the new one and leaves teams with another value alone.
 - These 240 similarities are a unit test now (`apps/gateway/test/cache-pairs.test.ts`). **They cannot prove the new rule,** because it was written after they were seen. `pnpm cache:pairs` measures 42 new pairs with a real key, 17 of them under 40 characters. It has not been run yet.
 - In the crash test in Kubernetes, 7 of the 30 lost requests were a 503 from the edge and 23 were cut streams.
 
 **Every suite on this code, without Docker:** unit 425 of 425, integration 79 of 79, end to end 136 of 136, failures 8 of 8.
 
-**Not tested:** this rule in Docker and with real embeddings.
+**Not tested:** the new rule and the new threshold in Docker, and on real embeddings of questions that nobody has seen before.
 
 ## Tuning, 24 December 2026, evening
 
@@ -41,7 +42,7 @@ The changes of the two sections below, checked against their logs, plus:
 | 0.87 | 45 of 110 | 2 of 130 |
 | 0.90 | 24 of 110 | 2 of 130 |
 | 0.92 | 16 of 110 | 2 of 130 |
-| **0.95, kept** | 4 of 110 | **0 of 130** |
+| **0.95, kept that evening** | 4 of 110 | **0 of 130** |
 
 Without the new rule 4 of the 130 were wrong hits **at 0.95 too** (16 at 0.87): "from Mumbai to Nagpur" and "from Nagpur to Mumbai" are 0.981 alike. Now refused: words that trade places, and one word exchanged in the same sentence. A part that only moves to the front is still allowed. A longer list of opposites (times of day, weekdays) was tried as well and taken out again: it caught nothing that this rule does not catch, and refused three paraphrases. The rule is no guarantee: "visa fee for Indians travelling to Japan" and "for Japanese travelling to India" passed it, at 0.944 (refused since, see above). An end to end test caught a first version of this rule that refused too much.
 

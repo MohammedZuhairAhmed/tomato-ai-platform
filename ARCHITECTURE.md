@@ -519,7 +519,7 @@ L2 semantic:        embed the question text (500 ms timeout)
                     WHERE team_id, every part of the scope and guard_tokens match
                       AND expires_at > now()
                     ORDER BY cosine distance LIMIT 1
-                    hit if similarity ≥ threshold (default 0.95, per team)
+                    hit if similarity ≥ threshold (default 0.90, per team)
                     questions < 40 chars also need the same words
                     indented text and code need the exact same text
 miss → provider → exact entry before the last byte, vector row in the background
@@ -527,7 +527,7 @@ miss → provider → exact entry before the last byte, vector row in the backgr
 
 **Guard tokens** are the parts of a question that change its answer while hardly moving its embedding: numbers, signs (`+ - * / < >`, currency), negations and opposites ("before"/"after", "nahi"). They must be equal. "Can I return it after 7 days?" and "… after 10 days?" are nearly the same vector and never share an answer.
 
-**Look-alikes** are refused as well, because real embeddings put them above 0.95: words that trade places ("from Mumbai to Nagpur", "from Nagpur to Mumbai") one word exchanged in the same sentence ("the train to Goa", "the bus to Goa"), and the same names in other roles ("Indians travelling to Japan", "Japanese travelling to India"). The threshold of 0.95 was tried on 240 pairs of questions with `text-embedding-3-small`: 4 of 110 paraphrases hit and none of 130 different ones. At 0.90 it would be 24 and none, at 0.88 it would be 38 and none. The last rule was written after these pairs were seen, so `pnpm cache:pairs` tries it on new ones.
+**Look-alikes** are refused as well, because real embeddings put them above 0.90: words that trade places ("from Mumbai to Nagpur", "from Nagpur to Mumbai"), one word exchanged in the same sentence ("the train to Goa", "the bus to Goa"), and the same names in other roles ("Indians travelling to Japan", "Japanese travelling to India"). The threshold of 0.90 was tried on 240 pairs of questions with `text-embedding-3-small`: 24 of 110 paraphrases hit and none of 130 different ones. At 0.95, the first default, it was 4 and none. The closest different pair that passes the rules is at 0.853. The last rule was written after these pairs were seen, so `pnpm cache:pairs` tries it on new ones.
 
 Streaming hits are replayed as SSE chunks. `system_hash` covers the final system text (rendered registry prompt plus any client system message).
 
@@ -958,7 +958,7 @@ scripts/smoke.sh
 
 1. **Where does the hot path start and end, and what is off it?** From request parsing to the last SSE byte: auth, prompt resolution, redaction, admit (one Redis call), cache, route, execute, output checks, and one last Redis write for the spend counter and the exact cache entry. Ledger, traces, vector writes, rollups, evals and config propagation are all asynchronous.
 2. **How does the circuit breaker work?** Per provider in Redis: opens on ≥ 5 failures in 30 s at ≥ 50% error rate (≥ 8 calls), half-opens after 20 s with 2 probes, closes on success. Shared across replicas, cached locally for 1 s, never fed by chaos tests, caller errors or a bad key while another key works.
-3. **How does the cache avoid wrong answers?** Strict eligibility, exact filters on team, epoch, system text, prompt version, route, earlier turns and settings, equal numbers, signs and negations, a 0.95 similarity threshold with a same-words guard for short questions, no storing of fallback answers, absolute TTLs, and invalidation by versioned keys.
+3. **How does the cache avoid wrong answers?** Strict eligibility, exact filters on team, epoch, system text, prompt version, route, earlier turns and settings, equal numbers, signs and negations, a 0.90 similarity threshold with a same-words guard for short questions, no storing of fallback answers, absolute TTLs, and invalidation by versioned keys.
 4. **How do budgets stay accurate with streaming and concurrency?** The gateway meters actual usage per attempt; the cost is in a shared counter before the last byte, so the next request sees it; one aggregator per team partition writes the ledger exactly once; overshoot is limited to what was in flight and recovered as carried debt.
 5. **How is PII kept out of providers and logs?** Redaction runs before the provider call and again in the log serializer; traces and payloads only ever see redacted text; every 12-digit number is treated as Aadhaar; teams add detectors (RE2) and allow-list false positives.
 6. **How does prompt promotion work without a deploy?** Atomic pointer swap + outbox → compacted Kafka topic → in-memory map on every gateway; live in ~1 s, 60 s worst case; pinned clients keep their version unless it's revoked.
