@@ -28,7 +28,7 @@ export const defaultConfig = (): WorkerConfig => ({
   now: Date.now,
   retryDelayMs: 10_000,
   cacheMaxEntriesPerTeam: envNum('CACHE_MAX_ENTRIES_PER_TEAM', 50_000),
-  cacheMaxEntriesPerScope: envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 5000),
+  cacheMaxEntriesPerScope: envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 1000),
 });
 
 export interface Deps {

@@ -47,6 +47,8 @@ services:
     volumes: ['postgres:/var/lib/postgresql/data']
     ports: ['127.0.0.1:5432:5432']
     mem_limit: 1g
+    # Docker gives 64 MB. With millions of rows, parallel queries and vacuum need more and stop without it.
+    shm_size: 256m
     healthcheck: { test: [CMD-SHELL, 'pg_isready -U tomato -d tomato'], interval: 3s, timeout: 3s, retries: 30 }
 
   # Limits, breakers and jobs. It must never throw a key away, so it refuses writes when it is full.
@@ -209,7 +211,7 @@ services:
     environment: { SITE_ADDRESS: '${SITE_ADDRESS:-:8000}' }
     volumes: ['./caddy/Caddyfile:/etc/caddy/Caddyfile:ro', 'caddy:/data']
     ports: ['127.0.0.1:8000:8000', '${HTTP_PORT:-127.0.0.1:8880}:80', '${HTTPS_PORT:-127.0.0.1:8443}:443']
-    mem_limit: 128m
+    mem_limit: 256m
     depends_on: { gateway-1: { condition: service_healthy }, gateway-2: { condition: service_healthy } }
 
 volumes: { postgres: {}, redis: {}, kafka: {}, clickhouse: {}, spool-1: {}, spool-2: {}, caddy: {} }

@@ -3,7 +3,8 @@ dist/
 .next/
 .turbo/
 .env
-.env.local
+.env.*
+!.env.example
 *.log
 *.tsbuildinfo
 next-env.d.ts

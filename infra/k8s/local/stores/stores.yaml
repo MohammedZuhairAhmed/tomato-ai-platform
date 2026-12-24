@@ -22,9 +22,11 @@ spec:
             # A folder inside the disk, because some disks have a lost+found at the top.
             - { name: PGDATA, value: /var/lib/postgresql/data/pg }
           ports: [{ containerPort: 5432 }]
-          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          # Shared memory is 64 MB by default. With millions of rows, parallel queries and vacuum need more.
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }, { name: shm, mountPath: /dev/shm }]
           readinessProbe: { exec: { command: [pg_isready, -U, tomato, -d, tomato] }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 6 }
           resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+      volumes: [{ name: shm, emptyDir: { medium: Memory, sizeLimit: 256Mi } }]
   volumeClaimTemplates:
     - metadata: { name: data }
       spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }

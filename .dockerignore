@@ -5,6 +5,8 @@ node_modules
 **/.turbo
 .git
 .env
+.env.*
+!.env.example
 .data
 reports
 # Not used by any image. Without these lines, a new log or a changed test would rebuild all of them.
