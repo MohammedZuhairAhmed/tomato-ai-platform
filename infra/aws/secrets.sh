@@ -10,13 +10,14 @@ ONLY="${1:-}"
 
 exists() { [ -n "$(aws ssm describe-parameters --region "$AWS_REGION" --parameter-filters "Key=Name,Values=/tomato/$1" --query 'Parameters[].Name' --output text)" ]; }
 # The value goes through standard input, so it is not in the list of processes or in the shell history.
+# Not as --cli-input-json: the AWS CLI reads that file twice, and a pipe is empty the second time.
 put() {
   printf '%s' "$2" | python3 -c '
-import json, sys
+import sys
 value = sys.stdin.read().strip()
 if not value or "\n" in value or chr(39) in value: sys.exit("The value is empty, or has a quote or a line break in it")
-print(json.dumps({"Name": "/tomato/" + sys.argv[1], "Value": value, "Type": "SecureString", "Overwrite": True}))' "$1" |
-    aws ssm put-parameter --region "$AWS_REGION" --cli-input-json file:///dev/stdin > /dev/null
+sys.stdout.write(value)' |
+    aws ssm put-parameter --region "$AWS_REGION" --name "/tomato/$1" --type SecureString --overwrite --value file:///dev/stdin > /dev/null
   echo "  saved   $1"
 }
 ask() {
