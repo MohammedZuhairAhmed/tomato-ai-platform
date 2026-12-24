@@ -100,4 +100,4 @@ Sources: the pricing and model pages on `developers.openai.com`; pricing, models
 
 ## 7. Not built
 
-Shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage · the first deployment on AWS (the files are written).
+Shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage.

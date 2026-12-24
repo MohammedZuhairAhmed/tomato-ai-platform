@@ -4,6 +4,8 @@ One OpenAI-compatible gateway for all of Tomato's product teams: routing with fa
 A refund agent runs entirely through it, as proof.
 Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind it.
 
+**Live until 31 January 2027:** [refund agent](https://13-206-0-240.sslip.io/agent/) · [admin app](https://13-206-0-240.sslip.io/) · API at `https://13-206-0-240.sslip.io/v1`. The provider stand-in answers there for now, not a real model.
+
 > **All data here is synthetic:** orders, customers, phone numbers, eval cases, prompts. With `USE_STANDIN=true` (the default) the model answers are invented too, by a local server that speaks the OpenAI and Anthropic wire formats. No account, no key, no cost.
 
 | Read | For |
@@ -139,7 +141,7 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 | Bonus | MCP server | ✅ | |
 | Bonus | Hindi personal data | ✅ | Devanagari digits and dictated digit words |
 | Bonus | A/B routing | ❌ | Not built |
-| | Live link | ❌ | Not deployed yet. The files are ready, see [infra/aws](infra/aws/README.md) |
+| | Live link | ✅ | https://13-206-0-240.sslip.io, with the provider stand-in. Setup: [infra/aws](infra/aws/README.md) |
 
 ✅ means built and covered by passing tests, on the setup described in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
@@ -243,6 +245,6 @@ pnpm dev                                     # everything in watch mode, gateway
 
 ## Deploy
 
-One machine on AWS runs the same Compose file. After the first setup, every push to `main` that passes CI goes live by itself, and goes back by itself if the new version is not healthy. No AWS key is stored in GitHub. The setup, the costs and how to take it down: [infra/aws/README.md](infra/aws/README.md). None of it has run on AWS yet.
+One machine on AWS runs the same Compose file. After the first setup, every push to `main` that passes CI goes live by itself, and goes back by itself if the new version is not healthy. No AWS key is stored in GitHub. The setup, the costs and how to take it down: [infra/aws/README.md](infra/aws/README.md). First deployed on 25 December 2026; what was checked is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
 Decide which admin logins you want to publish: an admin login lets anyone change prompts and budgets. The setup makes one for `admin` and one for `viewer`.

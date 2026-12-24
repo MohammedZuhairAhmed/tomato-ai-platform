@@ -96,4 +96,4 @@ The backup bucket stays until you delete it. The parameters under `/tomato/` tha
 
 ## What is tested
 
-The template passes `cfn-lint`. `deploy.sh` and `secrets.sh` ran against stand-ins for Docker and AWS: a first deploy, an update, going back after an unhealthy service, and a missing secret. **Nothing of this has run on AWS yet.**
+The template passes `cfn-lint`. `deploy.sh` and `secrets.sh` ran against stand-ins for Docker and AWS: a first deploy, an update, going back after an unhealthy service, and a missing secret. The first deploy on AWS was on 25 December 2026, with the provider stand-in: see [docs/TEST_REPORT.md](../../docs/TEST_REPORT.md). Going back to the release before has not been tried on AWS.

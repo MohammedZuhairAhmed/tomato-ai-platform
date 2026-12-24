@@ -861,7 +861,7 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 
 ### 21.1 Demo (live link until 31 Jan 2027)
 
-The files are in `infra/aws`, with a [README](infra/aws/README.md), and in `.github/workflows/deploy.yml`. They have not run on AWS yet.
+The files are in `infra/aws`, with a [README](infra/aws/README.md), and in `.github/workflows/deploy.yml`. First deployed on 25 December 2026.
 
 - **One EC2 instance** (`m7i-flex.large`, 2 vCPU / 8 GB, `ap-south-1`) running the same `docker compose` file as local development: gateway ×2, admin, worker, eval-runner, refund-agent, mcp-server, Postgres, Redis, Kafka, ClickHouse, Caddy.
 - **Caddy** terminates HTTPS (automatic certificates) and routes paths to services.

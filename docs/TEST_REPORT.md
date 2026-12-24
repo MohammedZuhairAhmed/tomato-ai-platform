@@ -1,8 +1,9 @@
 # Test report
 
-Nine rounds of testing:
+Ten rounds of testing:
 
-- **24 December 2026, night, on Linux without Docker.** The changes from the Mac merged, one more cache rule, and every suite again. The next section.
+- **25 December 2026, on AWS.** The first deployment, checked from the internet. Section "Live on AWS".
+- **24 December 2026, night, on Linux without Docker.** The changes from the Mac merged, one more cache rule, and every suite again. Section "Merged code".
 - **24 December 2026, evening, on a Mac with Docker.** The cache threshold, combinations of settings, and every suite on the result. Section "Tuning".
 - **24 December 2026, afternoon, on a Mac with Docker and Kubernetes.** All suites and the load tests on the current code. Section "Load tests on a Mac".
 - **24 December 2026, afternoon, on a Mac with Docker.** The real OpenAI and Anthropic. Section "Real providers".
@@ -11,6 +12,24 @@ Nine rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Live on AWS, 25 December 2026
+
+Commit `c44c456` on one `m7i-flex.large` in Mumbai, at https://13-206-0-240.sslip.io. **The provider stand-in answered, not OpenAI or Anthropic.** The real models have not been called from there.
+
+| Checked | Result |
+|---|---|
+| First deploy from GitHub Actions, with a short-lived OIDC role | Passed the first time, in 4 minutes 26 seconds: 8 images, all services, the checks on the machine, the smoke test |
+| `scripts/smoke.sh` over the internet | 22 of 22, from GitHub and again from a Mac |
+| HTTPS | Certificate from Let's Encrypt. HTTP is redirected |
+| Ports from outside | 80 and 443 answer. 22, 5432, 6379, 8080, 8123, 9092 and 9100 do not |
+| `/metrics` | 404 |
+| Browser, not signed in | Login page, `/agent/`, one refund with two tool calls, and its trace |
+| Machine a few minutes after the start, almost no traffic | 1.8 of 7.6 GB of memory used, 12 of 38 GB of disk, no container restarted |
+
+Found on the way: `secrets.sh` could not save anything with AWS CLI 2.44, because the CLI finds no JSON in a pipe given as `--cli-input-json`. Fixed in `c44c456`.
+
+Not tried on AWS: going back after a bad release, restoring a backup, load, and the admin pages after signing in.
 
 ## Merged code, 24 December 2026, night
 
@@ -311,7 +330,7 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 | **The admin pages in a browser** | Pages were fetched and their content checked. Nobody has looked at them | Click through once |
 | **More than an hour of load, and load on more than one computer** | The longest run was an hour at 36 requests a second. Everything shared one computer | `MINUTES=600 pnpm load soak`, and a cluster with several nodes |
 | **Kubernetes on more than one node, `infra/k8s/production`** | One node cannot show how pods spread, or a node that fails | A test cluster |
-| **Deployment, HTTPS, GitHub workflows** | Written, never run | |
+| **Going back after a bad release, and restoring a backup, on AWS** | Going back ran only against stand-ins, the restore not at all | Deploy a commit that fails its checks; restore into a second database |
 
 **Words used below.** *Passed*: built, and the named test ran and passed. *Partly built*: a part is missing, and the row says which. *Not built*: there is no code for it. *Not tested*: the code exists and nothing has run it.
 
