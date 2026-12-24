@@ -2,13 +2,14 @@
 
 The platform with autoscaling: more gateways when there is work, fewer when it is quiet, and no stream cut off by either.
 
-> **State on 24 December 2026.** Every file passes the Kubernetes API schemas (1.30 and 1.37), and all names and ports fit together. What the edge does when gateways come and go was tried with real processes. The whole thing has not run in a cluster yet, because none was available where it was written. [docs/TEST_REPORT.md](../../docs/TEST_REPORT.md) says what is proven.
+> **State on 24 December 2026.** Ran on a Mac, in Colima with one node: start, scaling from 2 to 5 gateways and back, replacing every gateway under load, and a crash. The files in `production/` have only been checked against the API schemas (1.30 and 1.37). Results: [docs/TEST_REPORT.md](../../docs/TEST_REPORT.md).
 
 ## Try it on your computer
 
 ```bash
 docker compose --env-file .env -f infra/docker-compose.yml down     # there is no room for both
-colima start --cpu 4 --memory 8 --kubernetes                        # or another local cluster with metrics-server
+# Restarting Colima stops all other containers, and there is no room for them during the test: stop them first.
+colima stop && colima start --cpu 4 --memory 8 --kubernetes         # or another local cluster with metrics-server
 scripts/k8s.sh up        # builds the images, starts everything
 scripts/k8s.sh load      # up from 2 gateways under load, and down again. About ten minutes
 scripts/k8s.sh roll      # replaces every gateway while 60 streams are open: none may fail

@@ -110,6 +110,17 @@ In `.env`: set `USE_STANDIN=false`, put your keys into `OPENAI_API_KEYS` and `AN
 
 Several keys per provider are allowed: `OPENAI_API_KEYS="key-1|org-a,key-2|org-b"`. The first usable one is taken. This is protection against a revoked key or an empty account. It does **not** raise rate limits, because providers count those per organisation.
 
+Then run the small test for real providers:
+
+```bash
+MAX_INR=20 pnpm real     # about 90 short calls. MAX_INR is the budget our own gateway enforces
+scripts/smoke.sh         # and the usual checks from outside
+```
+
+It checks each of the four models (plain, stream, tool call, JSON schema), whether placeholders for personal data survive a real model, fallback in both directions, and the waiting time of 40 streams. It prints how similar real embeddings find questions that mean the same and questions that do not, which is what the cache threshold should be set by. "Not compared" means that the guards for numbers and negations kept the two apart. At the end it lists tokens and rupees per model, to compare with the usage pages of both providers. Results go to `reports/real.json`.
+
+The load tests (`pnpm load`) never use real providers. Thousands of calls would cost money and stop at the providers' rate limits, long before ours.
+
 ## Status
 
 | | Requirement | Status | Notes |
@@ -171,7 +182,28 @@ Two of these differences are waiting, not work. The gateway holds the first byte
 
 So one gateway carries **about 200 streams, or about 250 short requests a second**, within the target. The next limit is its one CPU core: a gateway is one Node process, and writing 50 small pieces a second to every stream is most of the work. Beyond that, nothing fails, it gets slower. The answer is another gateway, which is what the [Kubernetes setup](infra/k8s/README.md) does by itself. Two gateways with 400 streams were just over the target (55 ms). From there on, the two gateways, the stand-in, the test and all stores were competing for the four cores of this machine.
 
-To run it, set `DAILY_CAP_INR_EVAL=100000` in `.env`, because the test spends more play money than test teams may in a day. Then:
+### Production scale
+
+`pnpm load` runs nine larger tests, described in [docs/LOAD_TESTS.md](docs/LOAD_TESTS.md). Results of 24 December 2026, on the same 4-core Linux machine, **without Docker and with small stand-ins for Kafka and ClickHouse**:
+
+| Test | Result |
+|---|---|
+| Mix of streams, short answers and tool calls | **100 requests a second** with two gateways: overhead 26 ms at p95, 48 ms at p99. At 150 a second it was over the target |
+| Ten times the load for 30 s, twice what it can carry | 83% answered, first byte below 0.9 s at p95, the rest told to retry. Normal again at once |
+| 500 requests at once against a limit of 100 a minute | Exactly 100 passed, over two gateways |
+| 300 requests against a budget for 50, 90 at once | 95 were served. The 45 too many are carried over as debt. The next one was refused |
+| One team at 20 times its limit | The other ten teams noticed nothing: same p95, none refused |
+| Kafka, Redis, Postgres, ClickHouse, worker or OpenAI away for 8 to 15 s | No request failed, no charge lost. Only a key that a gateway has never seen cannot be checked while Postgres is away: a 503 |
+| A gateway killed | Its 20 open streams were cut, and 44 new requests failed within 1.3 s |
+| One worker after a pile-up of 20,000 charges | 7,800 a second, balances match the ledger |
+| 10,000 teams, 5 million ledger lines, 150,000 cache entries, 2 million traces | A gateway starts in 0.8 s. The usual mix: overhead 12.5 ms at p95. One team with 50,000 comparable cached questions: a lookup takes 15 to 28 ms, and its overhead is 39 to 54 ms at p95, about at the target |
+| 60 requests a second for 6 minutes | 21,600 answered, none failed, memory flat |
+
+These tests found three problems, all fixed: a gateway with too much to do made everyone wait up to 9 s, a gateway with 10,000 teams took 7.6 s to start and stopped for a moment every minute, and a lookup among 50,000 cached questions took 200 ms.
+
+### Run the stress test
+
+Set `DAILY_CAP_INR_EVAL=100000` in `.env`, because the test spends more play money than test teams may in a day. Then:
 
 ```bash
 STANDIN_TTFB_MS=200 STANDIN_CHUNK_MS=20 docker compose --env-file .env -f infra/docker-compose.yml up -d provider-standin gateway-1 gateway-2

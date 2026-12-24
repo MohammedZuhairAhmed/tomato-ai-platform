@@ -13,6 +13,8 @@
 | D14 Gateway start | Rebuild configuration from Kafka | Load from Postgres, then follow Kafka | A gateway could not start while Kafka was down |
 | D17 Cache | HNSW index | Exact scan over the rows that match all filters | Measured: with many teams in one table the index collected 40 rows of other teams, filtered them all out and found nothing |
 | D17 Cache | Temperature must be ≤ 0.3 | A request without a temperature is cacheable too | Most callers never send one. An explicit 0.7 is still never cached |
+| D17 Cache | Compare with every entry of the team, prompt and system text | At most 5,000 of them, and an index that also covers the guard tokens | Found by `pnpm load bigdata`: with 50,000 entries a lookup took 200 ms, more than its 100 ms limit, so each of these requests waited 100 ms for nothing. Now 15 to 28 ms |
+| Overload | Refuse above 1,000 requests at once | Also refuse while the event loop is late | Found by `pnpm load spike`: a gateway was far too busy with 600 streams already, and everyone waited up to 9 s |
 | D18 Aadhaar | Only numbers with a valid checksum | Every 12-digit number | Nine of ten made-up numbers fail the checksum and would have reached the provider |
 | D13 Usage never lost | The worker's position in a topic is in Postgres | The same, and `pnpm topics` forgets the position of a topic that had to be created again | Found by the stress test, which compares answers with charges: after Kafka lost its data, an old position skipped the first new messages |
 | D24 Provider keys | One key per provider | A small ordered pool | A revoked key or an empty account should not take a provider away |
@@ -31,6 +33,7 @@
 - **Promotion looks at the newest eval result of every model.** A failure on one model cannot be hidden by a later run on another.
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
 
+- **A gateway can answer `overloaded` with few requests open.** Then its one core is busy, for example with very long prompts. `gateway_loop_lag_ms` in `/metrics` shows it, `MAX_LOOP_LAG_MS` sets the limit and `0` switches it off.
 - **An id is never cleaned.** A trace id with ten digits in a row looks like a phone number. The gateway's log changed about one id in fifty until 24 December, and that line could no longer be found.
 - **The edge in Kubernetes asks gateways in turn,** not the least busy one. A pod that crashed has nothing open and would look like the best choice until DNS forgets it.
 

@@ -1,11 +1,79 @@
 # Test report
 
-Three rounds of testing:
+Five rounds of testing:
 
-- **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. **This code has not run in Docker yet.** Section "Tracing, logs, stress and Kubernetes".
+- **24 December 2026, midday, on Linux without Docker.** The load tests for production scale, what they found, and every suite again. **The code changed after the last run on the Mac:** see the next section.
+- **24 December 2026, morning, on a Mac with Docker and Kubernetes.** The code before the changes of the load tests. Section "Second run on a Mac".
+- **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 
-- **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server. The section below is about this round.
+- **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Load tests for production scale, 24 December 2026, midday
+
+Nine tests, described in [LOAD_TESTS.md](LOAD_TESTS.md). The results are in the [README](../README.md#production-scale). They ran on a 4-core Linux machine without Docker, with a stand-in for Kafka and an embedded ClickHouse engine, so they show how the gateways, workers, Redis and Postgres behave, and not how the real Kafka and ClickHouse do under load.
+
+**What they found, all fixed**
+
+| | Problem | Before | After | Fix |
+|---|---|---|---|---|
+| 1 | With three times the load it can carry, a gateway accepted everything and everyone waited | First byte up to 9.0 s at p95, nothing refused | About 1 s at p95; a third of the requests told to retry | New requests get a 503 with `Retry-After` while the event loop is more than 30 ms late (`resilience/loop-lag.ts`, 3 unit tests) |
+| 2 | With 10,000 teams, a gateway compared every team with every balance, at the start and once a minute | 7.6 s to start; 132 ms overhead at p99 | 0.8 s; 18 to 21 ms at p99 | One pass over the balances (`packages/db/src/snapshot.ts`) |
+| 3 | One team with 50,000 cached questions: the lookup took longer than its limit of 100 ms, so it was given up each time | 200 ms, 109 ms overhead at p95 | 15 to 28 ms, 39 to 54 ms overhead at p95 | At most 5,000 entries are compared, the index also covers the guard tokens (migration `0001`), and the worker keeps the most used entries (integration test) |
+
+**Every suite on this code, without Docker:** unit 417 of 417, integration 77 of 77, end to end 136 of 136, failures 8 of 8.
+
+**Not tested**
+
+- The load tests, the new migration and the changes above **in Docker**, with real Kafka and ClickHouse, and in the cluster.
+- An hour of load. The longest run was 6 minutes.
+- More than two gateways under this load, and anything near 1,000 requests a second. `pnpm load estimate` calculates that, it does not prove it.
+
+## Second run on a Mac: Docker and Kubernetes, 24 December 2026, morning
+
+The code with tracing, new logs, the stress test and the Kubernetes files. The same Mac as below (Apple silicon, Colima with 4 CPUs and 8 GB, Node 22.16), `USE_STANDIN=true`, `REDIS_PORT=6390`.
+
+**Docker**
+
+| Step | Result |
+|---|---|
+| `docker compose --env-file .env -f infra/docker-compose.yml up -d --build --wait` | Passed. The images were built one at a time before it, see "Memory". It started on the data of the first round, so tables and topics were already there. A start from nothing was only seen in Kubernetes |
+| `scripts/smoke.sh` | 22 passed, 0 failed |
+| `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck` | clean |
+| `pnpm test` | 414 of 414 passed |
+| `pnpm check:kafka` | All checks passed (6 of 6) |
+| `pnpm test:integration` | 77 of 77 passed |
+| `pnpm test:e2e` | 136 of 136 passed, and again after the change to a test below |
+| `INFRA=compose pnpm test:failures` | 8 of 8 passed |
+| `pnpm trace <id>` | One request: 8 spans, its log line and both charges in one list |
+| No personal data in the logs | Checked on the 823 requests of a full e2e run |
+
+**The positions of a topic that is made again**, on the real broker:
+
+| | Charged |
+|---|---|
+| Worker stopped, `gateway.usage` deleted, `pnpm topics` ("Forgot 12 old read positions"), worker started, 5 requests sent | 5 of 5 |
+| Harder: 8 requests sent while the worker was still stopped, topic made again **without** forgetting the positions | 1 of 8 |
+| The same **with** `pnpm topics` | 8 of 8 |
+
+The second row shows that the fix is needed. The first row alone would not: when an old position lies behind the end of the new topic, Kafka can start from the beginning by itself.
+
+**Kubernetes** (k3s 1.31 in Colima, nothing else running in it). The gateways ask for a quarter of a core here, so they scale early.
+
+| Step | Result |
+|---|---|
+| `scripts/k8s.sh up` | Passed from nothing, about two minutes with the images already built. `scripts/smoke.sh` against it: 22 passed, 0 failed |
+| `scripts/k8s.sh load` | From 2 to 5 gateways within a minute of the load, and back to 2 about two minutes after it. 5,893 requests, none failed. At 150 streams the gateway added 27 and 20 ms at p95 (target: under 50). 5,919 of 5,919 answers charged, warm-up included |
+| `scripts/k8s.sh roll` | Every gateway replaced under 60 open streams: 2,638 requests, none failed. 2,664 of 2,664 answers charged |
+| `scripts/k8s.sh crash` | 30 of the 60 open streams were cut, those of the killed gateway. After that nothing failed, no 502. A new gateway was ready within about ten seconds. 1,062 of 1,062 complete answers charged; whether the cut streams were charged was not checked |
+| `scripts/k8s.sh status`, `trace`, `down` | Work |
+
+What was fixed:
+
+| | Problem | Fix |
+|---|---|---|
+| 1 | `pnpm stress` named the last good step as the most a gateway carries, not the highest: "20 at a time" after 150 had passed | It keeps the highest. Checked with `LEVELS=10,20,10`: it says 20 |
+| 2 | The test that personal data never reaches a trace read the trace before its texts were stored. It failed once after a cold start, and then passed four times without a change | It waits for the texts. The checks are the same |
 
 ## Run on a Mac with Docker, 24 December 2026
 
@@ -59,27 +127,26 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 
 **The stress test**: numbers in the [README](../README.md#how-much-one-gateway-carries). About 34,000 requests in six runs, and none failed. Every one was charged, the last ones half a second after the load ended, except for 3 in the very first run (next paragraph). Three minutes at 100 streams: memory stayed at 176 and 254 MB, and the added time did not grow.
 
-**What the stress test found.** In its first run, 3 of 1,076 answers had no charge. The Kafka stand-in had been restarted and was empty, but Postgres still held the old reading positions, so the first messages were skipped. With a real broker the same happens after its data is lost or a topic is made again. `pnpm topics`, which runs on every deploy, now forgets the position of every topic it creates. The Kafka stand-in cannot create topics, so this fix itself is **not tested**.
+**What the stress test found.** In its first run, 3 of 1,076 answers had no charge. The Kafka stand-in had been restarted and was empty, but Postgres still held the old reading positions, so the first messages were skipped. With a real broker the same happens after its data is lost or a topic is made again. `pnpm topics`, which runs on every deploy, now forgets the position of every topic it creates. The Kafka stand-in cannot create topics, so this fix was tested later, on a real broker: see the second run on a Mac.
 
-**Kubernetes**: no cluster was available, so this is what is proven and what is not.
+**Kubernetes**: no cluster was available in this round, so this is what it proved. The run in a cluster came later, see the second run on a Mac.
 
 | | |
 |---|---|
 | Proven | Every file passes the API schemas of Kubernetes 1.30 and 1.37, in strict mode. Selectors, ports, names and patches fit together, checked by a small program that does what `kubectl kustomize` does |
 | Proven, with real processes instead of pods | The edge's Caddyfile (Caddy 2.6), with DNS changed by hand under 60 open streams: a third gateway got its share within seconds (20, 20 and 20 streams), one was taken out and stopped as Kubernetes does it, and **none of 540 requests failed** |
-| Seen, and not solved | A gateway killed without warning, while DNS still lists it: its own 30 streams are lost, and after that many requests got a 502, because this old Caddy cannot send a request a second time. The image `caddy:2` is newer. `scripts/k8s.sh crash` will show |
-| Not tested | The files in a cluster, `scripts/k8s.sh`, the autoscaler itself, the production files |
+| Seen here, not in the cluster | A gateway killed without warning, while DNS still lists it: its own 30 streams are lost, and after that many requests got a 502, because this old Caddy cannot send a request a second time. The image `caddy:2` is newer, and in the cluster there was no 502 |
+| Not tested | The production files |
 
 ## Still not tested
 
 | What | Why it matters | How to close it |
 |---|---|---|
-| **Real OpenAI and Anthropic APIs** | Only our stand-in was called. It follows the providers' documentation as read on 23 December. Real token counts, prices, error texts and stream timing are unproven | Set keys, `USE_STANDIN=false`, run `scripts/smoke.sh` |
-| **The cache threshold with real embeddings** | The stand-in's embeddings are word counts. 0.95 may be too strict or too loose | Try some real question pairs |
+| **Real OpenAI and Anthropic APIs** | Only our stand-in was called. It follows the providers' documentation as read on 23 December. Real token counts, prices, error texts and stream timing are unproven | Set keys and `USE_STANDIN=false`, then `pnpm real` and `scripts/smoke.sh`. See README, "With real providers" |
+| **The cache threshold with real embeddings** | The stand-in's embeddings are word counts. 0.95 may be too strict or too loose | `pnpm real` prints the similarity of twelve pairs |
 | **The admin pages in a browser** | Pages were fetched and their content checked. Nobody has looked at them | Click through once |
-| **The load and stress tests in Docker** | All numbers are from Linux without Docker | `pnpm loadtest` and `pnpm stress`, see README |
-| **Kubernetes in a cluster** | See above | `scripts/k8s.sh up`, `load`, `roll`, `crash` |
-| **Tracing and logs in Docker** | The code is newer than the last Docker run | All suites again, as in "Run on a Mac" |
+| **The load and stress tests in Docker Compose** | The numbers in the README are from Linux without Docker. In Kubernetes only the steps above ran | `pnpm load all`, see [LOAD_TESTS.md](LOAD_TESTS.md) |
+| **Kubernetes on more than one node, `infra/k8s/production`** | One node cannot show how pods spread, or a node that fails | A test cluster |
 | **Deployment, HTTPS, GitHub workflows** | Written, never run | |
 
 **Words used below.** *Passed*: built, and the named test ran and passed. *Partly built*: a part is missing, and the row says which. *Not built*: there is no code for it. *Not tested*: the code exists and nothing has run it.
@@ -161,7 +228,7 @@ Two of these differences are waiting, not work. The gateway holds the first byte
 | D22 | Logins with three roles, audit | Passed | `admin.int`, `e2e/prompts` |
 | D23 | AWS with Docker Compose | Partly built | The compose file runs on a Mac. Nothing is deployed, the workflows never ran |
 | D24 | Provider key pool | Passed | `e2e/key-pool`, 5 tests; no key in Redis, alerts or traces |
-| D25 | Kubernetes with autoscaling | Partly tested | See "Kubernetes" above. Never run in a cluster |
+| D25 | Kubernetes with autoscaling | Passed on one node | Second run on a Mac: up, load, roll and crash. The production files are not tested |
 
 ### Other parts of the architecture
 

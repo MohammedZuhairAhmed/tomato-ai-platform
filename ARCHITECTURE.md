@@ -221,6 +221,7 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 **Backpressure and lifecycle:**
 
 - **In-flight caps:** 1,000 per instance and 100 per team → 503 `overloaded` + `Retry-After: 1`.
+- **Loop lag:** a gateway whose event loop is usually more than 30 ms late refuses new requests in the same way, and finishes those it has. Without it, three times the load it can carry made every caller wait up to 9 s; with it, two thirds were answered within about 1 s and the rest were told at once to try again (measured with `pnpm load spike`).
 - **Per-provider bulkheads:** a slow provider can only exhaust its own concurrency slots.
 - **Retry budget:** retries capped at 20% of calls per provider per instance, but at least 3 per 10 s so that they also work at low traffic.
 - **Deadlines:** 45 s until the first byte (or the whole answer without streaming). A started stream may run as long as it keeps moving: 20 s without a new piece ends it. A client disconnect aborts the upstream call.
@@ -534,7 +535,7 @@ Streaming hits are replayed as SSE chunks. `system_hash` covers the final system
 2. Every vector query filters `team_id = $1`.
 3. Before serving, code asserts `row.team_id === ctx.team.id`; a mismatch is refused and logged as a security event.
 
-**No approximate index.** The first design had an HNSW index. Measured with many teams in one table, a filtered HNSW search collected its 40 nearest rows over all teams, filtered them by team and was often left with none. An ordinary index on the filter columns finds a team's comparable rows, and the distance is computed exactly for those: about 2 to 4 ms for 2,000 rows. For one very large team the next step is a partition per team with its own HNSW index, or pgvector's iterative scan.
+**No approximate index.** The first design had an HNSW index. Measured with many teams in one table, a filtered HNSW search collected its 40 nearest rows over all teams, filtered them by team and was often left with none. An ordinary index on the filter columns finds a team's comparable rows, and the distance is computed exactly for those: about 5 microseconds a row. At most 5,000 rows are compared; the worker keeps the most used ones of each group and drops the rest. With 50,000 entries of one team, `pnpm load bigdata` measured 15 to 28 ms for a lookup, and 200 ms before this limit and before the index covered the guard tokens. For more than that the next step is a partition per team with its own HNSW index, or pgvector's iterative scan.
 
 ### 12.4 Freshness and invalidation
 
@@ -841,14 +842,16 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 |---|---|---|---|
 | Provider quotas | Tokens/min per org key | Higher tiers, more organisations (more keys of the same one do not help), per-team caps, queueing for batch callers | **First (outside our control)** |
 | Semantic cache reads | Up to one vector query per cacheable miss | Exact layer first, per-team opt-in, read replicas, dedicated vector store | **First of ours** |
-| Gateway | ~650 instances of one core, at 150 open streams each (measured, see below) | Replicas, up to hundreds; then several tokens per write | Linear, but the largest bill |
-| Redis | Tens of k GCRA ops/s | Redis Cluster; team keys share a hash tag; split counters for a very hot team | Third |
+| Gateway | 650 to 1,000 instances of one core, at 100 to 150 open streams each (measured, see below) | Replicas, up to hundreds; then several tokens per write | Linear, but the largest bill |
+| Redis | ~13 nodes of one core, at 60% use: 0.4 ms of its core per request (measured) | Redis Cluster; team keys share a hash tag; split counters for a very hot team. Keys that all teams share (daily cap, breakers) stay on one node each, so gateways would have to add them up for 100 ms before writing | Third |
 | Kafka | ~40 MB/s of events | Partitions and brokers | Comfortable |
 | ClickHouse | ~1.7B spans/day | Shards, TTL + cold storage | Comfortable |
-| Workers | Event volume | Consumers up to the partition count | Easy |
+| Workers | ~10: one writes 7,800 charges a second (measured) | Consumers up to the partition count | Easy |
 | Postgres | Control plane + ledger batches | PgBouncer, separate read/write pools, then separate databases | Connections if pooling is forgotten |
 
 **Measured on 24 December 2026** (`pnpm stress`, README): one gateway, one core, streams of 50 pieces a second. 200 open streams add 28.7 ms at p95 with 0.78 cores; 300 add 107 ms. Short answers: about 250 a second within the target, 430 at the limit. No request failed and no charge was lost in any step. The first sketch of this section guessed 30 to 50 gateways; the measurement says hundreds, because each token is a write to the network. Sending two or three tokens per write would halve that, for a slightly less smooth stream.
+
+**With a realistic mix** (`pnpm load`, [docs/LOAD_TESTS.md](docs/LOAD_TESTS.md)): two gateways on the same machine carry 100 requests a second with 180 open, at 26 ms p95 and 48 ms p99, together with the stores, the stand-in and the test itself. `pnpm load estimate` turns the measurements of any machine into this table, and says for each line whether it is measured, calculated or a guess.
 
 ---
 
@@ -882,7 +885,7 @@ The application code is unchanged; only endpoints and credentials differ.
 
 ### 21.3 Kubernetes, with autoscaling
 
-`infra/k8s` runs the same images in any cluster; its [README](infra/k8s/README.md) has the commands. Not yet run in a cluster.
+`infra/k8s` runs the same images in any cluster; its [README](infra/k8s/README.md) has the commands. It ran on one node on 24 December 2026: from 2 to 5 gateways and back under load, every gateway replaced under 60 open streams, and a crash. The files in `production/` have not been run.
 
 - **Gateway:** 2 to 12 pods, at 60% of one core each. That number comes from the stress test: one gateway carries about 200 streams with 0.8 of a core and stays under 50 ms at p95.
 - **Up** at once and by at most double every 30 seconds, **down** by one pod a minute after five quiet minutes. A leaving pod gets no new requests, finishes its streams for up to 100 seconds and sends its last usage events.

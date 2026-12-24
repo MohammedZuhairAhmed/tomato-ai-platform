@@ -78,6 +78,7 @@ Lines that do not start with `{` are Next.js starting, or a program that crashed
 |---|---|---|
 | "I got an error" | `pnpm trace <error.trace_id>`: the `request failed` line has `code` and `reason` | The reason is in plain words |
 | "I got a 429" | `code`: `rate_limit_exceeded` is requests per minute, `budget_exceeded` is money | Admin, Teams: raise the limit or top up |
+| "I got a 503 overloaded" | `reason` on the `request failed` line, `gateway_loop_lag_ms` and `gateway_in_flight` in `/metrics` | Too few gateways for the moment, or one team with 100 requests open |
 | "It is slow" | `latency_ms`, `ttfb_ms` and `overhead_ms` on the `request` line. Overhead is our part | High overhead: too few gateways, see `gateway_overhead_ms` in `/metrics`. Low overhead: the provider, look at its `provider.attempt` spans |
 | "The answer came from another model" | `fallback: true`, and the `provider call failed` or `provider skipped` line before it | `kind` says why: `rate_limited`, `timeout`, `bad_key`, `no_credit`, `unavailable` |
 | "It answers with old text" | `cache: hit` on the `request` line | Admin, Teams: purge the cache |

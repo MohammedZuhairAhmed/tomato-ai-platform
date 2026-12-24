@@ -52,6 +52,8 @@ Where things live and how one request travels. Read the files in this order and 
 | The line for each request | `apps/gateway/src/steps/finalize.ts` `logRequest`; for each failed provider call `steps/execute.ts` |
 | Everything about one id | `scripts/trace.ts`, `packages/analytics/src/queries.ts` `findTraceId` |
 | Load up to the limit | `scripts/stress.ts` |
+| Tests for production scale | `scripts/load/`: `run.ts` has the tests, `generator.ts` sends, `lib.ts` measures. See [LOAD_TESTS.md](LOAD_TESTS.md) |
+| Refusing work when the core is busy | `apps/gateway/src/resilience/loop-lag.ts` |
 | Kubernetes | `infra/k8s/`, `scripts/k8s.sh` |
 
 ## The other apps
@@ -78,6 +80,8 @@ Where things live and how one request travels. Read the files in this order and 
 | `pnpm test:failures` | `tests/failures/`: stops each store and checks that requests go on | the running system |
 | `pnpm loadtest` | 50 streams at a time | the running system |
 | `pnpm stress` | More and more load, until the target breaks | the running system |
+| `pnpm load all` | A mix of requests, spikes, outages, millions of rows | the running system, and time |
+| `pnpm real` | The four models, personal data, fallback, cache threshold, token counts | your own provider keys, a few rupees |
 | `scripts/k8s.sh load`, `roll`, `crash` | Scaling, replacing and losing gateways under load | a local cluster |
 | `pnpm check:kafka` | What only a real broker can show | Docker |
 | `scripts/smoke.sh` | 22 checks with curl against `$BASE_URL` | a running system anywhere |
