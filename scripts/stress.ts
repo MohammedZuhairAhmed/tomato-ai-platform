@@ -69,7 +69,11 @@ async function one(n: number, key: string, level: Level): Promise<void> {
     if (res.statusCode === 200 && (!stream || tail.includes('[DONE]'))) {
       level.ok++;
       level.ttfb.push(first);
-    } else fail(level, `${res.statusCode} ${/"code":"(\w+)"/.exec(tail)?.[1] ?? 'stream cut'}`);
+    } else {
+      fail(level, `${res.statusCode} ${/"code":"(\w+)"/.exec(tail)?.[1] ?? 'stream cut'}`);
+      // As asked by Retry-After. A gateway that has too much to do refuses new requests.
+      if (res.headers['retry-after']) await new Promise((r) => setTimeout(r, 1000));
+    }
   } catch (e) {
     fail(level, (e as Error).message);
   }
@@ -151,7 +155,7 @@ for (const { open, r } of results) {
   const { level } = r;
   const failed = [...level.failures.values()].reduce((a, b) => a + b, 0);
   const [p50, p95] = await overhead(level.from, level.to);
-  if (failed === 0 && p95 < TARGET_MS) best = open;
+  if (failed === 0 && p95 < TARGET_MS) best = Math.max(best, open);
   const each = (v: number[], digits = 0) => v.map((x) => x.toFixed(digits)).join(' / ');
   console.log(
     `${String(open).padStart(6)}   ${(level.ok / ((level.to - level.from) / 1000)).toFixed(0).padStart(10)}   ${String(failed).padStart(6)}   ${`${percentile(level.ttfb, 0.5).toFixed(0)} / ${percentile(level.ttfb, 0.95).toFixed(0)} ms`.padStart(18)}   ${`${p50.toFixed(1)} / ${p95.toFixed(1)} ms`.padStart(16)}   ${each(r.cores, 2).padStart(17)}   ${`${each(r.mb)} MB`.padStart(12)}   ${each(r.lag)} ms`,

@@ -27,7 +27,11 @@ describe('personal data', () => {
     expect(sent).toContain('[PHONE_1]');
     // The stand-in repeats placeholders, so real values in the answer were put back by the gateway.
     expect(r.body.choices[0].message.content).toContain(PII.phone);
-    const t = await traceOf(r);
+    // The texts of a trace are stored after its spans. Without them the checks below would prove nothing.
+    const t = await eventually(async () => {
+      const found = await traceOf(r);
+      return found.spans.some((s) => s.name === 'gateway.request' && s.input) && found;
+    }, 'the texts of the trace');
     const stored = JSON.stringify(t);
     for (const v of ['98765 43210', PII.email, PII.aadhaar, PII.aadhaarPlain, PII.pan, PII.hindi]) expect(stored).not.toContain(v);
     expect(t.requests[0]?.redactions).toMatchObject({ PHONE: 2, EMAIL: 1, AADHAAR: 2, PAN: 1 });
