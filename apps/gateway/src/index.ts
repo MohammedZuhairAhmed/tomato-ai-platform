@@ -12,6 +12,8 @@ import { ProviderCredentials } from './providers/credentials.ts';
 import { createAdapters } from './providers/registry.ts';
 import { Breakers } from './resilience/breaker.ts';
 import { LocalLimiter, RetryBudget, Slots } from './resilience/limiter.ts';
+import { metrics } from './metrics.ts';
+import { LoopLag } from './resilience/loop-lag.ts';
 import { SharedState } from './resilience/shared-state.ts';
 import { buildServer } from './server.ts';
 import type { Services } from './services.ts';
@@ -40,6 +42,7 @@ const shared = new SharedState(redis, {
 const { retry } = settings;
 const services: Services = {
   db, redis, cacheRedis, scripts, config, budget, events, credentials, breakers, slots, shared,
+  loopLag: new LoopLag(settings.limits.loopLagMs, (ms) => metrics.loopLag.set(ms)),
   semantic: new SemanticCache(db),
   adapters: createAdapters().adapters,
   localLimiter: new LocalLimiter(),

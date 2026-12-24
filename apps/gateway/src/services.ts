@@ -9,6 +9,7 @@ import type { ProviderCredentials } from './providers/credentials.ts';
 import type { ProviderAdapter } from './providers/types.ts';
 import type { Breakers } from './resilience/breaker.ts';
 import type { LocalLimiter, RetryBudget, Slots } from './resilience/limiter.ts';
+import type { LoopLag } from './resilience/loop-lag.ts';
 import type { SharedState } from './resilience/shared-state.ts';
 
 /** Everything the steps need, created once in index.ts and passed in. */
@@ -26,6 +27,7 @@ export interface Services {
   breakers: Breakers;
   shared: SharedState;
   slots: Slots;
+  loopLag: LoopLag;
   localLimiter: LocalLimiter;
   retries: RetryBudget;
 }

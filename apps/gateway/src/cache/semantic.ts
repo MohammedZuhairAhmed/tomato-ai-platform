@@ -1,5 +1,5 @@
 import { type Db, schema, sql } from '@tomato/db';
-import { EMBEDDING_MODEL, type FinishReason, newUlid, type ProviderName, type Usage } from '@tomato/shared';
+import { EMBEDDING_MODEL, envNum, type FinishReason, newUlid, type ProviderName, type Usage } from '@tomato/shared';
 import { log } from '../logger.ts';
 import type { CacheKey } from './keys.ts';
 
@@ -15,6 +15,8 @@ export interface CachedAnswer {
 }
 
 const QUERY_TIMEOUT_MS = 100;
+/** Comparing takes about 5 microseconds per entry. The worker keeps the most used ones within this number. */
+const MAX_COMPARED = envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 5000);
 const HIT_FLUSH_MS = 5000;
 
 /** Questions and answers with their embeddings, in Postgres with pgvector. */
@@ -26,10 +28,10 @@ export class SemanticCache {
     this.timer = setInterval(() => void this.flushHits(), HIT_FLUSH_MS);
   }
 
-  /** What has to be equal. Only the question itself may differ. */
+  /** What has to be equal. Only the question itself may differ. The md5 is there because the index has it: the tokens can be too long for one. */
   private sameScope(teamId: string, { scope, guardTokens }: CacheKey) {
     return sql`team_id = ${teamId} and cache_epoch = ${scope.epoch} and system_hash = ${scope.systemHash} and prompt_ref = ${scope.promptRef}
-      and route = ${scope.route} and context_hash = ${scope.contextHash} and params_hash = ${scope.paramsHash} and guard_tokens = ${guardTokens}
+      and route = ${scope.route} and context_hash = ${scope.contextHash} and params_hash = ${scope.paramsHash} and md5(guard_tokens) = md5(${guardTokens}) and guard_tokens = ${guardTokens}
       and expires_at > now()`;
   }
 
@@ -40,8 +42,7 @@ export class SemanticCache {
   async nearest(teamId: string, key: CacheKey, vector: string): Promise<{ id: string; question: string; guardTokens: string; similarity: number; answer: CachedAnswer } | null> {
     const query = this.db.execute<{ id: string; team_id: string; question: string; guard_tokens: string; response: Omit<CachedAnswer, 'team_id' | 'expires_at'>; expires_at: Date | string; similarity: number }>(sql`
       select id, team_id, question, guard_tokens, response, expires_at, 1 - (embedding <=> ${vector}::vector) as similarity
-      from cache_entries
-      where ${this.sameScope(teamId, key)}
+      from (select * from cache_entries where ${this.sameScope(teamId, key)} limit ${MAX_COMPARED}) c
       order by embedding <=> ${vector}::vector limit 1`);
     const row = (await withTimeout(query, QUERY_TIMEOUT_MS)).rows[0];
     if (!row) return null;

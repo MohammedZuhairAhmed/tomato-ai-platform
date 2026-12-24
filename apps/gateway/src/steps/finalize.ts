@@ -90,7 +90,7 @@ export function finalize(ctx: RequestContext, s: Services, aborted: boolean): vo
 /** One line per request. Filter on `level` for failures: a refused request is a warning, a broken one an error. */
 function logRequest(ctx: RequestContext, latency: number, overhead: number): void {
   const usage = totalUsage(ctx.attempts);
-  const level = ctx.status >= 500 ? 'error' : ctx.status >= 400 && ctx.status !== 499 ? 'warn' : 'info';
+  const level = ctx.status >= 500 && ctx.errorCode !== 'overloaded' ? 'error' : ctx.status >= 400 && ctx.status !== 499 ? 'warn' : 'info';
   ctx.log[level](
     {
       request_id: ctx.requestId, status: ctx.status, team: ctx.team?.name, key: ctx.key?.key_prefix,

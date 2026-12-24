@@ -35,6 +35,7 @@ export async function chatCompletions(request: FastifyRequest, reply: FastifyRep
   let slot: string | null = null;
   let aborted = false;
   try {
+    if (s.loopLag.tooHigh) throw overloaded('This gateway has more work than it can do in time.');
     if (!s.slots.tryTake('all', settings.limits.inFlight)) throw overloaded('This gateway is at its limit.');
     slot = 'all';
     await authenticate(ctx, s, header(request, 'authorization'));

@@ -15,6 +15,8 @@ export const settings = {
     inFlight: envNum('MAX_IN_FLIGHT', 1000),
     /** Above 50, so that one team can run the 50-stream load test. */
     inFlightPerTeam: envNum('MAX_IN_FLIGHT_PER_TEAM', 100),
+    /** New requests are refused while the event loop is this far behind. 0 switches it off. */
+    loopLagMs: envNum('MAX_LOOP_LAG_MS', 30),
     perProvider: envNum('MAX_CONCURRENT_PER_PROVIDER', 400),
   },
   timeouts: {
