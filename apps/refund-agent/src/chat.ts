@@ -3,8 +3,8 @@ import type { Conversation, ConversationStore } from './conversations.ts';
 import { customerMessage, GatewayError } from './gateway.ts';
 import { runTurn, type TurnDeps, type TurnEvent, type TurnResult } from './turn.ts';
 
-/** Older messages are dropped from the model's view, so one long chat cannot grow without limit. */
-const HISTORY_MESSAGES = 20;
+/** Older exchanges are forgotten, so one long chat cannot grow without limit. Whole ones, because a tool result without its call is refused by the providers. */
+const HISTORY_EXCHANGES = 10;
 
 export type ChatEvent =
   | { type: 'start'; conversation_id: string }
@@ -27,7 +27,7 @@ export async function handleMessage(
 
   const answer = async (): Promise<void> => {
     const turn = await turnFor(deps, conversation, message, emit, signal);
-    conversation.messages.push({ role: 'user', content: message }, { role: 'assistant', content: turn.answer });
+    conversation.exchanges = [...conversation.exchanges, [{ role: 'user' as const, content: message }, ...turn.messages]].slice(-HISTORY_EXCHANGES);
     // Pin: every later turn asks for exactly this version, even if another one is promoted.
     conversation.promptVersion = turn.servedBy.promptVersion;
     const { provider, promptVersion, fallback, traceId } = turn.servedBy;
@@ -66,6 +66,6 @@ export async function handleMessage(
 }
 
 function turnFor(deps: TurnDeps, c: Conversation, message: string, emit: (e: ChatEvent) => void, signal: AbortSignal): Promise<TurnResult> {
-  const messages = [...c.messages.slice(-HISTORY_MESSAGES), { role: 'user' as const, content: message }];
+  const messages = [...c.exchanges.flat(), { role: 'user' as const, content: message }];
   return runTurn(deps, { messages, promptVersion: c.promptVersion, conversationId: c.id }, emit, signal);
 }

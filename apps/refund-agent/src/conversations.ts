@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { ChatTurnMessage } from './turn.ts';
+import type { ModelMessage } from './turn.ts';
 
 export interface Conversation {
   id: string;
   /** Set after the first answer: later turns stay on the version the conversation began with. */
   promptVersion: number | null;
-  messages: ChatTurnMessage[];
+  /** The last exchanges, oldest first. Each holds the question, the tool calls with their results, and the answer. */
+  exchanges: ModelMessage[][];
   busy: boolean;
   touchedAt: number;
 }
@@ -25,7 +26,7 @@ export class ConversationStore {
   }
 
   create(now = Date.now()): Conversation {
-    const c: Conversation = { id: randomUUID(), promptVersion: null, messages: [], busy: false, touchedAt: now };
+    const c: Conversation = { id: randomUUID(), promptVersion: null, exchanges: [], busy: false, touchedAt: now };
     this.map.set(c.id, c);
     // A Map keeps insertion order and get() re-inserts, so the first entries are the oldest ones.
     for (const [id, old] of this.map) {

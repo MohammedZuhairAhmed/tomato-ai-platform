@@ -3,6 +3,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { Agent } from '@mastra/core/agent';
 import { StreamErrorRetryProcessor } from '@mastra/core/processors';
 import { createTool } from '@mastra/core/tools';
+import { newSpanId } from '@tomato/shared';
 import type { Config } from './config.ts';
 import { GatewayError, GatewaySession, type ServedBy } from './gateway.ts';
 import { describeError, log } from './log.ts';
@@ -12,10 +13,17 @@ import type { createToolImpls } from './tools.ts';
 
 export const MAX_STEPS = 6;
 
-export interface ChatTurnMessage {
-  role: 'user' | 'assistant';
-  content: string;
+type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+interface ToolUse {
+  id: string;
+  name: ToolName;
+  input: unknown;
+  output: Json;
 }
+export type ModelMessage =
+  | { role: 'user' | 'assistant'; content: string }
+  | { role: 'assistant'; content: { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }[] }
+  | { role: 'tool'; content: { type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'json'; value: Json } }[] };
 export type TurnEvent = { type: 'delta'; text: string } | { type: 'tool'; name: ToolName; outcome: string };
 export interface TurnDeps {
   config: Config;
@@ -24,6 +32,8 @@ export interface TurnDeps {
 }
 export interface TurnResult {
   answer: string;
+  /** What the next turn has to know: the tool calls, their results and the answer. */
+  messages: ModelMessage[];
   servedBy: ServedBy;
 }
 
@@ -33,13 +43,14 @@ export interface TurnResult {
  */
 export async function runTurn(
   deps: TurnDeps,
-  input: { messages: ChatTurnMessage[]; promptVersion: number | null; conversationId: string },
+  input: { messages: ModelMessage[]; promptVersion: number | null; conversationId: string },
   emit: (e: TurnEvent) => void,
   signal: AbortSignal,
 ): Promise<TurnResult> {
   const { config, tools, traces } = deps;
   const session = new GatewaySession(config.promptName, config.variables, input.promptVersion);
   const spans: AgentSpan[] = [];
+  const used: ToolUse[] = [];
   const startMs = Date.now();
   let answer = '';
   let failure: Error | null = null;
@@ -70,6 +81,7 @@ export async function runTurn(
             // `args` was validated against the schema of exactly this tool.
             const run = tools[name] as (a: unknown) => Promise<object>;
             const result = await recordTool(spans, session.rootSpanId, name, args, () => run(args));
+            used.push({ id: `call_${newSpanId()}`, name, input: args, output: JSON.parse(JSON.stringify(result)) as Json });
             emit({ type: 'tool', name, outcome: outcomeOf(result) });
             return result;
           },
@@ -113,7 +125,7 @@ export async function runTurn(
       'gen_ai.operation.name': 'invoke_agent',
       'gen_ai.agent.name': 'refund-agent',
       'gen_ai.conversation.id': input.conversationId,
-      'input.value': input.messages.at(-1)?.content ?? '',
+      'input.value': String(input.messages.at(-1)?.content ?? ''),
       'output.value': answer,
     },
     ...(failure ? { error: failure instanceof GatewayError ? failure.code : failure.message } : {}),
@@ -128,8 +140,14 @@ export async function runTurn(
   });
 
   if (failure) throw Object.assign(failure, { traceId: session.traceId });
-  return { answer: answer.trim(), servedBy: session.servedBy };
+  return { answer: answer.trim(), messages: [...used.flatMap(toolMessages), { role: 'assistant', content: answer.trim() }], servedBy: session.servedBy };
 }
+
+/** Without these, a model reads in the next turn that it paid a refund, finds no tool call, and tells the customer it was not true. */
+const toolMessages = (u: ToolUse): ModelMessage[] => [
+  { role: 'assistant', content: [{ type: 'tool-call', toolCallId: u.id, toolName: u.name, input: u.input }] },
+  { role: 'tool', content: [{ type: 'tool-result', toolCallId: u.id, toolName: u.name, output: { type: 'json', value: u.output } }] },
+];
 
 /** One word for the chat page, e.g. "eligible" or "refunded". */
 function outcomeOf(result: object): string {

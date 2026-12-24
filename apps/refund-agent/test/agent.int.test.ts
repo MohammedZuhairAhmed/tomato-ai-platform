@@ -117,6 +117,31 @@ describe('a chat turn', () => {
     expect((await chat('hello')).done?.prompt_version).toBe(2);
   });
 
+  it('remembers what its tools did, so it does not take back a refund it has paid', async () => {
+    const id = await newOrder();
+    const first = await chat(`Please refund ${id}`);
+    await chat('Did you really refund it?', first.id);
+    const sent = gateway.requests.filter((q) => q.body.messages.some((m) => m.content === 'Did you really refund it?'))[0]?.body.messages ?? [];
+    expect(sent.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant', 'user']);
+    expect(sent.flatMap((m) => m.tool_calls?.map((t) => t.function.name) ?? [])).toEqual(['check_refund_eligibility', 'issue_refund']);
+    const results = sent.filter((m) => m.role === 'tool');
+    expect(results.map((m) => m.tool_call_id)).toEqual(sent.flatMap((m) => m.tool_calls?.map((t) => t.id) ?? []));
+    expect(JSON.parse(results[1]?.content ?? '{}')).toMatchObject({ status: 'refunded', order_id: id, amount_inr: 1200 });
+  });
+
+  it('a long chat keeps its last ten exchanges, each of them whole', async () => {
+    const order = await newOrder({ amountInr: 9000 });
+    let id: string | undefined;
+    for (let i = 1; i <= 12; i++) id = (await chat(`Question ${i} about ${order}`, id)).id;
+    gateway.requests.length = 0;
+    await chat(`Last question about ${order}`, id);
+    const sent = gateway.requests[0]?.body.messages ?? [];
+    expect(sent.filter((m) => m.role === 'user').map((m) => m.content?.split(' about')[0])).toEqual([...Array.from({ length: 10 }, (_, i) => `Question ${i + 3}`), 'Last question']);
+    const calls = sent.flatMap((m) => m.tool_calls?.map((t) => t.id) ?? []);
+    expect(calls).toHaveLength(20);
+    expect(sent.filter((m) => m.role === 'tool').map((m) => m.tool_call_id)).toEqual(calls);
+  });
+
   it('restarts on the live version when the pinned one was revoked', async () => {
     gateway.promptVersion = 1;
     const first = await chat('I want my money back');
