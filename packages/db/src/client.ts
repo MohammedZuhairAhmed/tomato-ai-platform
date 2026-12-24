@@ -26,6 +26,8 @@ export function createDb(opts: DbOptions = {}): { db: Db; pool: pg.Pool } {
     idleTimeoutMillis: opts.idleTimeoutMs ?? 10_000,
     application_name: opts.name ?? 'tomato',
     keepAlive: true,
+    // Compiling a query takes 10 ms or more, which pays off for reports and never for queries as short as ours.
+    options: '-c jit=off',
   });
   // Without these handlers a connection dropped by Postgres, idle or in the middle of a transaction,
   // would crash the process. The query that was running still fails and is handled by its caller.

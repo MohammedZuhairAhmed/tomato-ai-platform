@@ -1,0 +1,2 @@
+DROP INDEX "cache_entries_lookup_idx";--> statement-breakpoint
+CREATE INDEX "cache_entries_lookup_idx" ON "cache_entries" USING btree ("team_id","system_hash","context_hash","params_hash",md5("guard_tokens"),"cache_epoch");

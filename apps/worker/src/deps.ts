@@ -14,6 +14,8 @@ export interface WorkerConfig {
   now: () => number;
   retryDelayMs: number;
   cacheMaxEntriesPerTeam: number;
+  /** Entries that are compared with each other: same team, prompt, system text, route and settings. */
+  cacheMaxEntriesPerScope: number;
   /** Limits the timers that scan all teams (rollover, refresh) to these teams. Tests only. */
   onlyTeams?: string[];
   /** Needs provider admin keys. Provider reconciliation is skipped without it. */
@@ -26,6 +28,7 @@ export const defaultConfig = (): WorkerConfig => ({
   now: Date.now,
   retryDelayMs: 10_000,
   cacheMaxEntriesPerTeam: envNum('CACHE_MAX_ENTRIES_PER_TEAM', 50_000),
+  cacheMaxEntriesPerScope: envNum('CACHE_MAX_ENTRIES_PER_SCOPE', 5000),
 });
 
 export interface Deps {

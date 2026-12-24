@@ -62,15 +62,15 @@ export const deleteExpiredCache = (d: Deps): Promise<number> =>
     return r.rowCount;
   });
 
-/** Keeps each team under the cap: entries with the fewest hits go first, the oldest of those first. */
+/** Keeps each team, and each group of comparable entries, under its cap: entries with the fewest hits go first, the oldest of those first. */
 export async function capCache(d: Deps): Promise<number> {
+  let evicted = await capScopes(d);
   const cap = d.config.cacheMaxEntriesPerTeam;
   const over = await d.db
     .select({ teamId: cacheEntries.teamId, n: sql<number>`count(*)::int` })
     .from(cacheEntries)
     .groupBy(cacheEntries.teamId)
     .having(sql`count(*) > ${cap}`);
-  let evicted = 0;
   for (const { teamId, n } of over) {
     if (d.config.onlyTeams && !d.config.onlyTeams.includes(teamId)) continue;
     const r = await d.db.execute(sql`delete from cache_entries where id in (
@@ -78,6 +78,17 @@ export async function capCache(d: Deps): Promise<number> {
     evicted += r.rowCount ?? 0;
   }
   return evicted;
+}
+
+/** A lookup compares the question with every entry of its group, so the size of a group decides how long that takes. */
+async function capScopes(d: Deps): Promise<number> {
+  const scope = sql.raw('team_id, cache_epoch, system_hash, prompt_ref, route, context_hash, params_hash, guard_tokens');
+  const only = d.config.onlyTeams ? sql`where team_id = any(${sql.param(d.config.onlyTeams)}::text[])` : sql``;
+  const r = await d.db.execute(sql`
+    with big as (select ${scope} from cache_entries ${only} group by ${scope} having count(*) > ${d.config.cacheMaxEntriesPerScope}),
+    ranked as (select id, row_number() over (partition by ${scope} order by hit_count desc, created_at desc) as place from cache_entries join big using (${scope}))
+    delete from cache_entries where id in (select id from ranked where place > ${d.config.cacheMaxEntriesPerScope})`);
+  return r.rowCount ?? 0;
 }
 
 export const deleteOldOutbox = (d: Deps): Promise<number> =>

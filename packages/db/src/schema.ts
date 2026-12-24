@@ -331,9 +331,9 @@ export const cacheEntries = pgTable(
   },
   (t) => [
     // The filter columns leave the rows of one team, prompt and conversation, and the similarity to
-    // each is computed exactly (about 2 ms for 2,000 rows). An HNSW index was tried and removed: it
+    // each is computed exactly (about 5 microseconds a row, and at most 5,000 of them). An HNSW index was tried and removed: it
     // finds the 40 nearest rows of ALL teams first and filters afterwards, which often leaves none.
-    index('cache_entries_lookup_idx').on(t.teamId, t.systemHash, t.contextHash, t.paramsHash),
+    index('cache_entries_lookup_idx').on(t.teamId, t.systemHash, t.contextHash, t.paramsHash, sql`md5(${t.guardTokens})`, t.cacheEpoch),
     index('cache_entries_expiry_idx').on(t.expiresAt),
   ],
 );

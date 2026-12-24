@@ -100,6 +100,7 @@ beforeAll(async () => {
     retryDelayMs: 200,
     onlyTeams: myTeams,
     cacheMaxEntriesPerTeam: 3,
+    cacheMaxEntriesPerScope: 2,
   });
   const card = defaultRateCard(90);
   if ((await d.db.select().from(rateCards)).length === 0) {
@@ -365,8 +366,10 @@ describe('maintenance', () => {
     await d.db.insert(cacheEntries).values([entry(t, 9, 1, -1), entry(t, 0, 30), entry(t, 0, 10), entry(t, 0, 20), entry(t, 5, 40), entry(t, 2, 50)]);
     await deleteExpiredCache(d);
     expect(await questions(t)).toHaveLength(5);
-    expect(await capCache(d)).toBe(2);
-    expect(await questions(t)).toEqual(['q0-10', 'q2-50', 'q5-40']);
+    // Two groups: at most 2 in each, and at most 3 in all.
+    await d.db.insert(cacheEntries).values([{ ...entry(t, 1, 15), systemHash: 'other' }, { ...entry(t, 7, 5), systemHash: 'other' }]);
+    expect(await capCache(d)).toBe(4);
+    expect(await questions(t)).toEqual(['q2-50', 'q5-40', 'q7-5']);
   });
 
   it('expires eval hook teams, announces it, and removes them a week later', async () => {

@@ -31,6 +31,13 @@ const toRateCard = (r: typeof rateCards.$inferSelect): RateCard => ({
   models: r.models,
 });
 
+/** One status per team, in one pass: looking through all balances for each team took seconds with 10,000 teams. */
+function statuses(teamIds: string[], rows: (typeof balances.$inferSelect)[]): BudgetStatus[] {
+  const byTeam = new Map<string, typeof rows>();
+  for (const r of rows) byTeam.set(r.teamId, [...(byTeam.get(r.teamId) ?? []), r]);
+  return teamIds.flatMap((id) => toStatus(byTeam.get(id) ?? []) ?? []);
+}
+
 export async function loadPricing(db: Db): Promise<RateCard[]> {
   return (await db.select().from(rateCards)).map(toRateCard);
 }
@@ -68,7 +75,7 @@ export async function loadSnapshot(db: Db): Promise<Snapshot> {
     keys: keyRows.map((r) => toKeyConfig(r.k)),
     prompts: promptConfigs,
     pricing,
-    budgets: teamRows.flatMap((t) => toStatus(balanceRows.map((r) => r.b).filter((b) => b.teamId === t.id)) ?? []),
+    budgets: statuses(teamRows.map((t) => t.id), balanceRows.map((r) => r.b)),
     global: {
       id: GLOBAL_KEY,
       revision: settings[0]?.revision ?? 1,
@@ -104,7 +111,7 @@ export async function loadTeams(db: Db, ids: string[]): Promise<{ teams: TeamCon
   ]);
   return {
     teams: t.map(toTeamConfig),
-    budgets: t.flatMap((x) => toStatus(b.filter((r) => r.teamId === x.id)) ?? []),
+    budgets: statuses(t.map((x) => x.id), b),
     keys: k.map(toKeyConfig),
   };
 }
