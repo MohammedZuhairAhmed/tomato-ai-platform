@@ -157,10 +157,45 @@ export const requestSummarySchema = z.object({
 });
 export type RequestSummary = z.input<typeof requestSummarySchema>;
 
+/** What one copy of a request to another model showed. Never part of the numbers about real requests. */
+export const shadowResultSchema = z.object({
+  ts: z.string(),
+  test_id: z.string(),
+  team_id: z.string(),
+  trace_id: z.string(),
+  /** The root span of the real request. Its answer is stored there, once. */
+  span_id: z.string(),
+  stream: z.boolean(),
+  real_provider: z.string(),
+  real_model: z.string(),
+  shadow_provider: z.string(),
+  shadow_model: z.string(),
+  outcome: z.enum(['ok', 'failed', 'skipped']),
+  reason: z.string(),
+  /** Of the provider call alone: to the first content of a stream, or the whole answer. */
+  real_ms: z.number(),
+  shadow_ms: z.number(),
+  real_tokens_in: z.number(),
+  real_tokens_out: z.number(),
+  shadow_tokens_in: z.number(),
+  shadow_tokens_out: z.number(),
+  real_cost_mc: z.number(),
+  shadow_cost_mc: z.number(),
+  /** Null when no JSON was asked for. */
+  real_json_valid: z.boolean().nullable(),
+  shadow_json_valid: z.boolean().nullable(),
+  /** Null when the request had no tools. */
+  same_tools: z.boolean().nullable(),
+  /** Empty when the team does not store answers. */
+  answer: z.string(),
+});
+export type ShadowResult = z.infer<typeof shadowResultSchema>;
+
 export const traceEventSchema = z.object({
   schema_version: z.literal(1),
   event_id: z.string(),
   summary: requestSummarySchema.nullable(),
   spans: z.array(spanSchema),
+  shadow: shadowResultSchema.nullish(),
 });
 export type TraceEvent = z.input<typeof traceEventSchema>;

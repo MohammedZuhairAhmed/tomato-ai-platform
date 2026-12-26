@@ -63,6 +63,11 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
       </div>
       <Budgets detail={detail} admin={admin} />
       <Keys detail={detail} admin={admin} />
+      {team.shadow && new Date(team.shadow.ends_at) > new Date() && (
+        <p className="note">
+          A <Link href={`/policies/shadow/${team.shadow.id}`}>shadow test</Link> is running: copies of {team.shadow.percent}% of this team's requests go to {team.shadow.model}, with placeholders in place of personal data, until <LocalTime at={team.shadow.ends_at} />.
+        </p>
+      )}
       <div className="grid2">
         <div className="stack" style={{ gap: 16 }}>
           <RoutingForm key={keyOf(team.routing)} team={team} role={role} custom={policies} />

@@ -1,9 +1,9 @@
 /** The comparison of an A/B test on a small data set whose numbers can be worked out by hand, and tables made by an older version. */
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@clickhouse/client';
-import type { RequestSummary, TraceEvent } from '@tomato/shared';
+import type { RequestSummary, ShadowResult, TraceEvent } from '@tomato/shared';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { type ClickHouseClient, createClickHouse, DDL, ensureSchema, insertTraceEvents, listTraces, splitReport, splitVersions } from '../src/index.ts';
+import { type ClickHouseClient, createClickHouse, DDL, ensureSchema, insertTraceEvents, listTraces, overview, shadowOfTrace, shadowOutcomes, shadowPairs, shadowReport, splitReport, splitVersions } from '../src/index.ts';
 
 let ch: ClickHouseClient;
 beforeAll(async () => {
@@ -63,4 +63,34 @@ it('a table that an older version made gets the new columns, and its rows stay',
     await old.close();
     await ch.command({ query: `DROP DATABASE ${database}` });
   }
+});
+
+it('shadow results have a table of their own: exact numbers, pairs of answers, and nothing in the requests', async () => {
+  const test_id = `shadow_${randomUUID()}`;
+  const team_id = `team_${randomUUID()}`;
+  const copy = (i: number, over: Partial<ShadowResult> = {}): TraceEvent => {
+    const trace_id = randomUUID().replaceAll('-', '');
+    const span_id = randomUUID().replaceAll('-', '').slice(0, 16);
+    return {
+      schema_version: 1, event_id: randomUUID(), summary: null,
+      // The real answer, stored with the root span as always.
+      spans: [{ trace_id, span_id, parent_span_id: null, name: 'gateway.request', service: 'gateway', team_id, start_ms: Date.now(), duration_ms: 1, status: 'ok', attributes: {}, payload: { input: '[{"role":"user","content":"q"}]', output: `real ${i}`, truncated: false } }],
+      shadow: {
+        ts: new Date().toISOString(), test_id, team_id, trace_id, span_id, stream: false, real_provider: 'openai', real_model: 'a', shadow_provider: 'anthropic', shadow_model: 'b', outcome: 'ok', reason: '',
+        real_ms: i * 100, shadow_ms: i * 10, real_tokens_in: 10, real_tokens_out: 20, shadow_tokens_in: 10, shadow_tokens_out: 40, real_cost_mc: 100, shadow_cost_mc: 30, real_json_valid: true, shadow_json_valid: i !== 1,
+        same_tools: null, answer: `shadow ${i}`, ...over,
+      },
+    };
+  };
+  const events = [copy(1), copy(2), copy(3), copy(4, { outcome: 'skipped', reason: 'gateway busy', answer: '' }), copy(5, { outcome: 'failed', reason: 'timeout', answer: '' })];
+  await insertTraceEvents(ch, events);
+  await insertTraceEvents(ch, events);
+  expect(await shadowReport(ch, test_id)).toEqual([
+    expect.objectContaining({ real_model: 'a', copies: 3, real_p50_ms: 200, shadow_p50_ms: 20, shadow_tokens_out: 40, real_cost_mc: 300, shadow_cost_mc: 90, json_asked: 3, real_json_valid: 3, shadow_json_valid: 2, tools_asked: 0 }),
+  ]);
+  expect((await shadowOutcomes(ch, test_id)).map((o) => [o.outcome, o.reason, o.n]).sort()).toEqual([['failed', 'timeout', 1], ['ok', '', 3], ['skipped', 'gateway busy', 1]]);
+  const pairs = await shadowPairs(ch, test_id);
+  expect(pairs.map((p) => [p.real, p.shadow]).sort()).toEqual([1, 2, 3].map((i) => [`real ${i}`, `shadow ${i}`]));
+  expect((await shadowOfTrace(ch, events[0]?.shadow?.trace_id ?? ''))[0]).toMatchObject({ test_id, shadow_model: 'b', outcome: 'ok' });
+  expect((await overview(ch, { ...range(), teamId: team_id })).requests).toBe(0);
 });

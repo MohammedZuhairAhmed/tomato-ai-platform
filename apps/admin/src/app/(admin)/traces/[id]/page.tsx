@@ -1,4 +1,4 @@
-import { findTraceId, getTrace } from '@tomato/analytics';
+import { findTraceId, getTrace, shadowOfTrace } from '@tomato/analytics';
 import { ledgerOfTrace } from '@tomato/db';
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
@@ -19,13 +19,14 @@ export default async function TracePage({ params }: { params: Promise<{ id: stri
   if (trace && trace.requests.length + trace.spans.length === 0) notFound();
   const started = trace?.spans[0]?.start_ms;
   const charges = started ? await ledgerOfTrace(db(), id, new Date(started)).catch(() => []) : [];
+  const copies = trace ? await shadowOfTrace(ch(), id).catch(() => []) : [];
   return (
     <>
       <div>
         <h1>Trace</h1>
         <p className="mono muted wrap">{id}</p>
       </div>
-      {trace ? <TraceView {...trace} charges={charges} /> : <Unavailable what="The trace store (ClickHouse)" />}
+      {trace ? <TraceView {...trace} charges={charges} copies={copies} /> : <Unavailable what="The trace store (ClickHouse)" />}
     </>
   );
 }

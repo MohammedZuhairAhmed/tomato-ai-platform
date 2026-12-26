@@ -245,3 +245,6 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--muted); }
 .steps li > span:first-child { display: inline-block; min-width: 1.2em; text-align: center; }
 .steps li[aria-current="step"] { color: var(--text); font-weight: 600; }
+
+/* ---------- two answers side by side, always as plain text ---------- */
+.answer { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; font: inherit; }

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { PolicyTabs } from '@/components/policy-tabs.tsx';
 import { Badge, Card, Empty } from '@/components/ui.tsx';
 import { LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
@@ -19,6 +20,9 @@ export default async function PoliciesPage() {
             New policy
           </Link>
         )}
+      </div>
+      <div>
+        <PolicyTabs current="policies" />
       </div>
       <p className="muted">
         A policy decides in which order models are tried. Every team can use the standard ones: cheapest, fastest and best quality. The ones below are your own. Choose them in the settings of a team.

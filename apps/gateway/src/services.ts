@@ -11,6 +11,7 @@ import type { Breakers } from './resilience/breaker.ts';
 import type { LocalLimiter, RetryBudget, Slots } from './resilience/limiter.ts';
 import type { LoopLag } from './resilience/loop-lag.ts';
 import type { SharedState } from './resilience/shared-state.ts';
+import type { ShadowRunner } from './shadow.ts';
 
 /** Everything the steps need, created once in index.ts and passed in. */
 export interface Services {
@@ -30,6 +31,8 @@ export interface Services {
   loopLag: LoopLag;
   localLimiter: LocalLimiter;
   retries: RetryBudget;
+  /** Set right after the others, because it needs them. */
+  shadow?: ShadowRunner;
 }
 
 /** Providers and models as they are right now. Before any configuration is there: the built-in ones. */

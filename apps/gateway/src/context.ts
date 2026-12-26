@@ -47,6 +47,8 @@ export interface Attempt {
   estimated: boolean;
   /** Started and neither finished nor failed. If the caller hangs up now, it is billed on an estimate. */
   open: boolean;
+  /** Of a call that worked: to the first content of a stream, or to the whole answer. */
+  ms?: number;
   /** The provider's own id for this call. Their support asks for it. */
   providerRequestId?: string;
 }

@@ -12,6 +12,8 @@ export const keys = {
   /** What each gateway got from its own settings: labels and organisations, never a key. */
   envKeys: 'pk:env',
   alerts: 'alerts',
+  /** What the copies of a shadow test cost today. */
+  shadowSpend: (test: string, day: string) => `shadow:${test}:${day}`,
   providerChecks: (minute: number) => `check:${minute}`,
   gatewayInstances: 'gw:instances',
   hookIp: (ip: string, minute: number) => `hook:ip:${ip}:${minute}`,

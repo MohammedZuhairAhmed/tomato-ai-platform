@@ -131,6 +131,7 @@ class Execution<T> {
         const value = await this.callOnce(model, key.key, attempt);
         attempt.open = attempt.usage === null;
         const ms = performance.now() - started;
+        attempt.ms = ms;
         metrics.attempts.inc({ provider, outcome: 'ok' });
         if (provider !== 'mock') {
           s.breakers.report(provider, 'ok');

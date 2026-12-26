@@ -85,6 +85,8 @@ export function finalize(ctx: RequestContext, s: Services, aborted: boolean): vo
     payload: ctx.team.payload_logging ? payload(ctx) : null,
   };
   s.events.trace({ schema_version: 1, event_id: ctx.requestId, summary, spans: [root, ...ctx.tracer.spans.map((sp) => ({ ...sp, ...common }))] }, ctx.team.id);
+  // Last, when nobody waits any more.
+  s.shadow?.offer(ctx, aborted);
 }
 
 /** One line per request. Filter on `level` for failures: a refused request is a warning, a broken one an error. */

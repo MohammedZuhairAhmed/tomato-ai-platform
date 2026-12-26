@@ -92,6 +92,12 @@ export class BudgetGuard {
     this.pools.seeded = seededMc;
   }
 
+  /** How much of today's shared cap for normal teams is used, from 0 to 1 and above. */
+  seededShare(now = Date.now()): number {
+    if (this.poolDay !== periodKey('daily', now)) return 0;
+    return settings.dailyCapInr.seeded > 0 ? this.pools.seeded / inrToMc(settings.dailyCapInr.seeded) : Number.POSITIVE_INFINITY;
+  }
+
   /** Drops counters of past periods. */
   prune(now = Date.now()): void {
     const live = new Set(PERIODS.map((p) => periodKey(p, now)));

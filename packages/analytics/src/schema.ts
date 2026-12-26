@@ -30,6 +30,15 @@ export const DDL = (days: number): string[] => [
      input String, output String, truncated Bool
    ) ENGINE = ReplacingMergeTree PARTITION BY toDate(ts) ORDER BY (trace_id, span_id)
    TTL toDateTime(ts) + INTERVAL ${days} DAY`,
+  `CREATE TABLE IF NOT EXISTS shadow_results (
+     test_id LowCardinality(String), ts DateTime64(3, 'UTC'), trace_id String, span_id String, team_id LowCardinality(String), stream Bool,
+     real_provider LowCardinality(String), real_model LowCardinality(String), shadow_provider LowCardinality(String), shadow_model LowCardinality(String),
+     outcome LowCardinality(String), reason String, real_ms Float64, shadow_ms Float64,
+     real_tokens_in UInt32, real_tokens_out UInt32, shadow_tokens_in UInt32, shadow_tokens_out UInt32, real_cost_mc Int64, shadow_cost_mc Int64,
+     real_json_valid Nullable(Bool), shadow_json_valid Nullable(Bool), same_tools Nullable(Bool), answer String,
+     INDEX trace_idx trace_id TYPE bloom_filter GRANULARITY 4
+   ) ENGINE = ReplacingMergeTree PARTITION BY toDate(ts) ORDER BY (test_id, ts, trace_id, span_id)
+   TTL toDateTime(ts) + INTERVAL ${days} DAY`,
 ];
 
 /** `IF NOT EXISTS` above does nothing for a table that an older version made, so new columns are added here as well. */

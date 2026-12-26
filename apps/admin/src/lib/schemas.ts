@@ -98,6 +98,17 @@ export const createPolicyBody = z.strictObject({ ...policyFields, description: p
 export const patchPolicyBody = z
   .strictObject({ name: policyFields.name.optional(), description: policyFields.description.optional(), definition: policyFields.definition.optional(), expected_revision: z.number().int() })
   .refine((b) => b.name !== undefined || b.description !== undefined || b.definition !== undefined, 'Nothing to change');
+const shadowShare = z.number().int().min(1).max(100);
+export const startShadowBody = z.strictObject({
+  team_id: text(100),
+  model: text(100),
+  percent: shadowShare.default(5),
+  daily_limit_inr: z.number().min(0.01).max(10_000).default(20),
+  hours: z.number().int().min(1).max(168).default(24),
+  confirm: z.literal(true, 'Confirm that prompts of this team go to a second company'),
+});
+export const estimateShadowBody = z.strictObject({ team_id: text(100), model: text(100), percent: shadowShare });
+export const voteShadowBody = z.strictObject({ trace_id: z.string().regex(/^[0-9a-f]{32}$/), choice: z.enum(['left', 'right', 'same']) });
 export const endSplitBody = z.strictObject({ model: z.string().min(1).max(100), expected_revision: z.number().int() });
 export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSchema, team_id: z.string().max(100).nullable().default(null) });
 

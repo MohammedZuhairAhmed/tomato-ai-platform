@@ -6,14 +6,14 @@
 import {
   ApiError, blendedUsd, BUILT_IN, checkFingerprint, type CheckResult, EMBEDDING_MODEL, type ModelCaps, type ProviderSettings, type Catalogue, catalogueFrom, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc,
   isPolicyId, type KeyConfig, newApiKey, newUlid, orderModels, type Period, PERIODS, periodKey, type PiiConfig, POLICIES, type PolicyConfig, type PolicyDefinition, policyModels,
-  type PromptConfig, PiiDetector, type ProviderConfig, type RateCard, type Routing, selectCard, sha256, type TeamConfig, TOPICS,
+  type PromptConfig, PiiDetector, type ProviderConfig, type RateCard, type Routing, selectCard, sha256, type ShadowConfig, type TeamConfig, TOPICS,
 } from '@tomato/shared';
 import { cleanUrl } from '@tomato/shared/address';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db, Executor, Tx } from './client.ts';
 import {
   type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PolicyRow, type PromptRow, prompts, promptEvents,
-  promptVersions, providerKeys, providerModels, providers, type ProviderModelRow, type ProviderRow, rateCards, routingPolicies, type TeamRow, teams,
+  promptVersions, providerKeys, providerModels, providers, type ProviderModelRow, type ProviderRow, rateCards, routingPolicies, shadowTests, type ShadowTestRow, shadowVotes, type TeamRow, teams,
 } from './schema.ts';
 
 export interface Actor {
@@ -45,6 +45,7 @@ export function toTeamConfig(t: TeamRow): TeamConfig {
     created_via_eval_hook: t.createdViaEvalHook,
     expires_at: t.expiresAt?.toISOString() ?? null,
     deleted: t.deletedAt !== null,
+    shadow: t.shadow ?? null,
   };
 }
 
@@ -1216,6 +1217,77 @@ export async function deletePolicy(db: Db, id: string, actor: Actor): Promise<vo
     await audit(tx, actor, 'policy.delete', id, { before: { name: before.name } });
   });
 }
+
+// ---------- shadow tests ----------
+
+export interface ShadowInput {
+  teamId: string;
+  modelId: string;
+  percent: number;
+  dailyLimitInr: number;
+  endsAt: Date;
+}
+const MAX_SHADOW_DAYS = 7;
+
+/** Copies a share of a team's requests to another model, to measure it. Only for admins: it costs extra and sends prompts to a second company. */
+export async function startShadowTest(db: Db, input: ShadowInput, actor: Actor): Promise<{ id: string; team: TeamConfig }> {
+  requireRole(actor, ['admin'], 'start shadow tests');
+  const bad = (message: string, param: string) => new ApiError('invalid_request', message, { param });
+  if (!Number.isInteger(input.percent) || input.percent < 1 || input.percent > 100) throw bad('The share is a whole number from 1 to 100', 'percent');
+  if (!(input.dailyLimitInr > 0)) throw bad('A daily limit above zero is needed', 'daily_limit_inr');
+  const ahead = input.endsAt.getTime() - Date.now();
+  if (!(ahead > 0) || ahead > MAX_SHADOW_DAYS * 86_400_000 + 60_000) throw bad(`A shadow test ends within ${MAX_SHADOW_DAYS} days`, 'ends_at');
+  return db.transaction(async (tx) => {
+    const team = await lockTeam(tx, input.teamId);
+    if (team.createdViaEvalHook) throw new ApiError('conflict', 'Teams made by the test hook have no shadow tests');
+    if (team.shadow && Date.parse(team.shadow.ends_at) > Date.now()) throw new ApiError('conflict', 'This team already has a running shadow test. End it first');
+    const catalogue = await loadCatalogue(tx);
+    const model = catalogue.policyModels.find((m) => m.id === input.modelId);
+    const card = selectCard((await tx.select().from(rateCards)).map(toRateCard), Date.now());
+    // A model of an added provider can only be switched on after its check has passed.
+    if (!model || !card.models[input.modelId]) throw bad(`"${input.modelId}" is not a model that is switched on and has a price`, 'model');
+    // An explicit list is a promise about where the data of this team goes.
+    if (team.allowedProviders && !team.allowedProviders.includes(model.provider)) throw bad(`${team.name} may not send anything to ${model.provider}. Its list of allowed providers says so`, 'model');
+    // One whose time was over is only closed now, because nobody was there.
+    if (team.shadow) await tx.update(shadowTests).set({ enabled: false, endedAt: sql`least(${shadowTests.endsAt}, now())` }).where(eq(shadowTests.id, team.shadow.id));
+    const id = `shadow_${newUlid()}`;
+    const dailyLimitMc = inrToMc(input.dailyLimitInr);
+    await tx.insert(shadowTests).values({ id, teamId: team.id, modelId: input.modelId, percent: input.percent, dailyLimitMc, endsAt: input.endsAt, createdBy: actor.name });
+    const config = await setShadow(tx, team.id, { id, model: input.modelId, percent: input.percent, daily_limit_mc: dailyLimitMc, ends_at: input.endsAt.toISOString() });
+    await audit(tx, actor, 'shadow.start', id, { after: { team: team.id, model: input.modelId, provider: model.provider, percent: input.percent, daily_limit_inr: input.dailyLimitInr, ends_at: input.endsAt.toISOString() } });
+    return { id, team: config };
+  });
+}
+
+async function setShadow(tx: Tx, teamId: string, shadow: ShadowConfig | null): Promise<TeamConfig> {
+  const [row] = await tx.update(teams).set({ shadow, revision: sql`${teams.revision} + 1` }).where(eq(teams.id, teamId)).returning();
+  const config = toTeamConfig(row as TeamRow);
+  await outbox(tx, TOPICS.teams, teamId, config);
+  return config;
+}
+
+export async function endShadowTest(db: Db, id: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['admin'], 'end shadow tests');
+  await db.transaction(async (tx) => {
+    const [found] = await tx.select().from(shadowTests).where(eq(shadowTests.id, id));
+    if (!found) throw new ApiError('not_found', `No shadow test with id ${id}`);
+    const team = await lockTeam(tx, found.teamId);
+    const [ended] = await tx.update(shadowTests).set({ enabled: false, endedAt: new Date() }).where(and(eq(shadowTests.id, id), eq(shadowTests.enabled, true))).returning();
+    if (!ended) throw new ApiError('conflict', 'This shadow test has already ended');
+    if (team.shadow?.id === id) await setShadow(tx, team.id, null);
+    await audit(tx, actor, 'shadow.end', id, { after: { team: team.id, model: found.modelId } });
+  });
+}
+
+/** One vote per person and pair. The first one counts, because it was given without knowing the names. */
+export async function voteShadow(db: Db, testId: string, traceId: string, choice: 'real' | 'shadow' | 'same', actor: Actor): Promise<void> {
+  requireRole(actor, ['editor', 'admin'], 'compare answers');
+  const saved = await db.insert(shadowVotes).values({ testId, traceId, voter: actor.name, choice }).onConflictDoNothing().returning();
+  if (saved.length === 0) throw new ApiError('conflict', 'You have already compared these two answers');
+}
+
+/** It can also have ended by itself, when its time was over. */
+export const isShadowRunning = (t: Pick<ShadowTestRow, 'enabled' | 'endsAt'>): boolean => t.enabled && t.endsAt.getTime() > Date.now();
 
 // ---------- pricing ----------
 

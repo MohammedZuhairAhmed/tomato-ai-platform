@@ -1,4 +1,4 @@
-import type { BudgetPeriodState, CheckResult, ModelCaps, PiiConfig, PolicyDefinition, ProviderSettings, RateCard, Routing } from '@tomato/shared';
+import type { BudgetPeriodState, CheckResult, ModelCaps, PiiConfig, PolicyDefinition, ProviderSettings, RateCard, Routing, ShadowConfig } from '@tomato/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, vector,
@@ -30,6 +30,8 @@ export const teams = pgTable('teams', {
   outputSchema: jsonb('output_schema').$type<Record<string, unknown> | null>(),
   maxOutputTokens: integer('max_output_tokens'),
   createdViaEvalHook: boolean('created_via_eval_hook').notNull().default(false),
+  /** The running shadow test, written together with its row in `shadow_tests`. */
+  shadow: jsonb('shadow').$type<ShadowConfig | null>(),
   expiresAt: at('expires_at'),
   deletedAt: at('deleted_at'),
   createdAt: at('created_at').notNull().defaultNow(),
@@ -221,6 +223,39 @@ export const routingPolicies = pgTable(
   },
   // The name of a deleted policy may be used again.
   (t) => [uniqueIndex('routing_policies_name_idx').on(t.name).where(sql`${t.deletedAt} is null`)],
+);
+
+// ---------- Shadow tests ----------
+
+/** Old ones stay, because their reports do. */
+export const shadowTests = pgTable(
+  'shadow_tests',
+  {
+    id: text('id').primaryKey(),
+    teamId: text('team_id').notNull().references(() => teams.id),
+    modelId: text('model_id').notNull(),
+    percent: integer('percent').notNull(),
+    dailyLimitMc: big('daily_limit_mc').notNull(),
+    endsAt: at('ends_at').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    createdBy: text('created_by').notNull(),
+    createdAt: at('created_at').notNull().defaultNow(),
+    endedAt: at('ended_at'),
+  },
+  (t) => [index('shadow_tests_team_idx').on(t.teamId, t.createdAt)],
+);
+
+/** Which of two answers a person liked better, given before the names were shown. */
+export const shadowVotes = pgTable(
+  'shadow_votes',
+  {
+    testId: text('test_id').notNull().references(() => shadowTests.id),
+    traceId: text('trace_id').notNull(),
+    voter: text('voter').notNull(),
+    choice: text('choice').$type<'real' | 'shadow' | 'same'>().notNull(),
+    at: at('at').notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.testId, t.traceId, t.voter] })],
 );
 
 // ---------- Prompt registry ----------
@@ -487,6 +522,7 @@ export type TeamRow = typeof teams.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type PromptRow = typeof prompts.$inferSelect;
 export type PolicyRow = typeof routingPolicies.$inferSelect;
+export type ShadowTestRow = typeof shadowTests.$inferSelect;
 export type ProviderRow = typeof providers.$inferSelect;
 export type ProviderModelRow = typeof providerModels.$inferSelect;
 export type ProviderKeyRow = typeof providerKeys.$inferSelect;
