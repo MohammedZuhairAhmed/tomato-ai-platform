@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { BudgetUse } from '@/components/dashboard-metrics.tsx';
 import { CreateTeam } from '@/components/team-create.tsx';
 import { Badge, Card, Empty, fmtInt } from '@/components/ui.tsx';
+import { ConfirmAction } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { listTeams } from '@/lib/data.ts';
 
@@ -22,7 +23,22 @@ export default async function TeamsPage({ searchParams }: { searchParams: Promis
       <Card
         title={`${teams.length} teams`}
         flush
-        actions={<Link href={withHook ? '/teams' : '/teams?hook=1'}>{withHook ? 'Hide test-hook teams' : 'Show test-hook teams'}</Link>}
+        actions={
+          <div className="row">
+            <Link href={withHook ? '/teams' : '/teams?hook=1'}>{withHook ? 'Hide test-hook teams' : 'Show test-hook teams'}</Link>
+            <ConfirmAction
+              label="Purge all caches"
+              title="Purge the cache of every team?"
+              text="Every stored answer of every team becomes unreachable at once. Until the caches fill again, more questions go to a model, which is slower and costs more. For one team, use the button on its page."
+              confirm="Purge all caches"
+              path="/api/admin/cache/purge-all"
+              reason="required"
+              tone="danger"
+              done="All caches purged"
+              disabled={user.role !== 'admin'}
+            />
+          </div>
+        }
       >
         {teams.length === 0 ? (
           <Empty>No teams yet. An admin can create the first one.</Empty>

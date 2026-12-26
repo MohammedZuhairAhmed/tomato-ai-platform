@@ -172,6 +172,22 @@ describe.skipIf(!canRun)('admin', () => {
     expect((await viewer.call('GET', t)).status).toBe(404);
   });
 
+  it('purges every cache for an admin with a reason, and for nobody else', async () => {
+    const path = '/api/admin/cache/purge-all';
+    const before = await lastAudit('_global');
+    expect((await viewer.call('POST', path, { reason: 'test' })).status).toBe(403);
+    expect((await editor.call('POST', path, { reason: 'test' })).status).toBe(403);
+    expect((await admin.call('POST', path, {})).status).toBe(400);
+    expect((await admin.call('POST', path, { reason: '  ' })).status).toBe(400);
+    expect((await lastAudit('_global'))?.id).toBe(before?.id);
+
+    const first = await admin.call('POST', path, { reason: `wrong answers ${uid}` });
+    const second = await admin.call('POST', path, { reason: `wrong answers ${uid}` });
+    expect([first.status, second.status], first.text).toEqual([200, 200]);
+    expect(second.json.cache_epoch).toBe(first.json.cache_epoch + 1);
+    expect(await lastAudit('_global')).toMatchObject({ action: 'cache.purge_all', reason: `wrong answers ${uid}` });
+  });
+
   it('shows a key once and stores only its hash', async () => {
     const { team } = await newTeam('keys');
     const made = await admin.call('POST', `/api/admin/teams/${team.id}/keys`, { name: 'prod', rpm: 10 });

@@ -306,6 +306,7 @@ export async function purgeTeamCache(db: Db, teamId: string, actor: Actor, reaso
   });
 }
 
+/** The same for every team at once, for incidents. */
 export async function purgeAllCaches(db: Db, actor: Actor, reason: string): Promise<GlobalConfig> {
   requireRole(actor, ['admin'], 'purge caches');
   requireReason(reason, 'purge every cache');
