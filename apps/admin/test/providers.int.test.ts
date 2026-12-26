@@ -24,7 +24,8 @@ const model = (id: string) => ({ id, upstream_id: 'acme/small', quality_rank: 30
 describe.skipIf(!canRun || Boolean(process.env.ADMIN_TEST_URL))('providers in the admin app', () => {
   beforeAll(async () => {
     ({ db, pool } = createDb({ name: 'admin-providers-test' }));
-    const [normal, without] = await Promise.all([startServer(3022), startServer(3023, { PROVIDER_KEYS_PUBLIC: '', INTERNAL_TOKEN: '' })]);
+    // No gateway answers these servers, also when a whole system is running beside the tests.
+    const [normal, without] = await Promise.all([startServer(3022, { GATEWAY_URL: 'http://127.0.0.1:1' }), startServer(3023, { PROVIDER_KEYS_PUBLIC: '', INTERNAL_TOKEN: '' })]);
     stops.push(normal.stop, without.stop);
     for (const role of ['admin', 'viewer'] as const) users.push(await createUser(db, role));
     const emailOf = (i: number) => (users[i] as { email: string }).email;
@@ -61,10 +62,9 @@ describe.skipIf(!canRun || Boolean(process.env.ADMIN_TEST_URL))('providers in th
     const { id } = await create();
     const key = `made-up-${randomUUID()}`;
     const r = await admin.call('POST', `/api/admin/providers/${id}/keys`, { name: 'x', org: 'x', key });
-    // GATEWAY_URL points to a system that may be running and does not have this server's token, or to nothing.
-    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(r.status, r.text).toBe(503);
     expect(r.text).not.toContain(key);
-    if (r.status === 503) expect((await loadProviders(db)).find((p) => p.id === id)?.keys).toEqual([]);
+    expect((await loadProviders(db)).find((p) => p.id === id)?.keys).toEqual([]);
   });
   it('a key that is saved paused is locked in the database and never shown', async () => {
     const { id } = await create();
