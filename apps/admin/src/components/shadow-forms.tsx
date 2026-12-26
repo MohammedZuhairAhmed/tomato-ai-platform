@@ -140,11 +140,11 @@ export function CompareAnswers({ testId }: { testId: string }) {
     };
   }, [testId, round]);
   const choose = async (choice: 'left' | 'right' | 'same') => {
-    const r = await send<{ names: { left: string; right: string } }>('POST', `/api/admin/shadow/${testId}/vote`, { trace_id: pair?.trace_id, choice }, 'Vote saved');
+    const r = await send<{ names: { left: string; right: string } }>('POST', `/api/admin/shadow/${testId}/vote`, { ticket: pair?.ticket, choice }, 'Vote saved');
     if (r) setNames(r.names);
   };
   return (
-    <Card title="Compare answers" actions={pair && <span className="muted small">{fmtInt(pair.open)} left for you</span>}>
+    <Card title="Compare answers" actions={pair && <span className="muted small">{pair.open >= 200 ? '200 or more' : fmtInt(pair.open)} left for you</span>}>
       <FormError error={problem ?? error} />
       {pair === undefined && <p className="muted">Loading…</p>}
       {pair === null && !problem && <p className="muted">Nothing to compare right now. New pairs appear as copies are made.</p>}

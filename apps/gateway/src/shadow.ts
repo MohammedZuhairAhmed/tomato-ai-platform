@@ -23,6 +23,8 @@ interface Copy {
   traceId: string;
   /** The answer that the caller got, still with placeholders. */
   realAnswer: string;
+  /** What the gateway's own check said about the first answer. A repaired one was not valid, whatever the caller got. Null when nothing was checked. */
+  realValid: boolean | null;
   real: Pick<ShadowResult, 'ts' | 'test_id' | 'team_id' | 'trace_id' | 'span_id' | 'stream' | 'real_provider' | 'real_model' | 'shadow_provider' | 'shadow_model' | 'real_ms' | 'real_tokens_in' | 'real_tokens_out' | 'real_cost_mc'>;
 }
 interface Answer {
@@ -79,8 +81,8 @@ export class ShadowRunner {
     if (this.random() * 100 >= test.percent) return false;
     if (!ctx.req.messages.every((m) => !Array.isArray(m.content) || m.content.every((p) => p.type === 'text'))) return false;
     // Adding up lengths first, so that a very large request is never written out as JSON.
-    if (ctx.req.messages.reduce((n, m) => n + contentText(m.content).length, 0) > settings.shadow.maxBodyChars) return false;
-    return JSON.stringify([ctx.req.messages, ctx.req.tools, ctx.req.response_format]).length <= settings.shadow.maxBodyChars;
+    if (ctx.req.messages.reduce((n, m) => n + contentText(m.content).length, 0) > settings.shadow.maxBodyBytes) return false;
+    return Buffer.byteLength(JSON.stringify([ctx.req.messages, ctx.req.tools, ctx.req.response_format])) <= settings.shadow.maxBodyBytes;
   }
 
   /** Why this copy is left out, or null. When it returns null, both slots are taken. */
@@ -111,12 +113,14 @@ export class ShadowRunner {
     // Named one by one: `user` and prompt variables hold what the caller typed and stay here.
     const fields = { tools, tool_choice, parallel_tool_calls, response_format, temperature, top_p, stop, seed, max_tokens, max_completion_tokens };
     const req = { model: test.model, messages, ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v != null)) } as ChatRequest;
-    const call = ctx.attempts.findLast((a) => a.model === ctx.served?.id && a.usage && a.ms !== undefined);
+    // After a repair the first call is the one to compare with: the candidate gets no second chance either.
+    const answered = ctx.attempts.filter((a) => a.usage && a.ms !== undefined);
+    const call = ctx.repaired ? answered[0] : answered.findLast((a) => a.model === ctx.served?.id);
     return {
-      test, team: ctx.team, req, stream: ctx.stream, traceId: ctx.traceId, realAnswer: ctx.redactedOutput ?? '',
+      test, team: ctx.team, req, stream: ctx.stream, traceId: ctx.traceId, realAnswer: ctx.redactedOutput ?? '', realValid: ctx.repaired ? false : ctx.outputValid,
       real: {
         ts: new Date().toISOString(), test_id: test.id, team_id: ctx.team.id, trace_id: ctx.traceId, span_id: ctx.rootSpanId, stream: ctx.stream,
-        real_provider: ctx.served?.provider ?? '', real_model: ctx.served?.id ?? '', shadow_provider: model?.provider ?? '', shadow_model: test.model,
+        real_provider: call?.provider ?? ctx.served?.provider ?? '', real_model: call?.model ?? ctx.served?.id ?? '', shadow_provider: model?.provider ?? '', shadow_model: test.model,
         real_ms: call?.ms ?? 0, real_tokens_in: call?.usage?.prompt_tokens ?? 0, real_tokens_out: call?.usage?.completion_tokens ?? 0, real_cost_mc: call ? costMc(this.s, [call], ctx.startMs) : 0,
       },
     };
@@ -144,8 +148,9 @@ export class ShadowRunner {
     }
     const known = answer?.usage ?? error?.detail.usage ?? partial.usage;
     const written = Math.ceil((partial.text.length + partial.tools.reduce((n, t) => n + t.arguments.length, 0)) / 4);
-    // Stopped half way: the provider bills what it had produced, and did not say how much.
-    const usage = known ?? (partial.started || (error?.kind === 'aborted' && this.stopping) ? makeUsage(estimateTokens(copy.req.messages), written) : null);
+    // Stopped half way or too slow: the provider bills what it had read and produced, and did not say how
+    // much. Without the estimate a slow candidate would never reach the daily limit.
+    const usage = known ?? (partial.started || error?.kind === 'timeout' || (error?.kind === 'aborted' && this.stopping) ? makeUsage(estimateTokens(copy.req.messages), written) : null);
     const attempt: Attempt = { provider: model.provider, model: model.id, usage, estimated: !known, open: false };
     const cost = usage ? costMc(s, [attempt], Date.now()) : 0;
     if (usage) {
@@ -236,7 +241,7 @@ function compare(copy: Copy, a: Answer): Pick<ShadowResult, 'real_json_valid' | 
   };
   const names = (calls: { name?: string }[]) => calls.map((c) => c.name ?? '').sort().join('\n');
   return {
-    real_json_valid: check ? valid(real?.text ?? copy.realAnswer) : null,
+    real_json_valid: check ? (copy.realValid ?? valid(real?.text ?? copy.realAnswer)) : null,
     shadow_json_valid: check ? valid(a.text) : null,
     same_tools: copy.req.tools?.length ? names(real?.calls ?? []) === names(a.tools) : null,
   };

@@ -56,6 +56,7 @@
 - **The semantic cache** rests on a 0.90 similarity plus guards for numbers, signs, negations, look-alikes and short questions. With real embeddings none of 130 different questions got a wrong answer, but no similarity can guarantee that. Raise the threshold per team where a wrong answer is expensive, or switch the cache off there.
 - **Small A/B tests.** The page warns below 200 measured requests on a side. Above that it still does not say how sure a difference is.
 - **Callers without `X-Tomato-User`** can change sides between two turns of a conversation, because each trace is placed on its own.
+- **A shared account.** Copies use the same provider account as real requests, so they count towards its rate limit. After a 429 there are none for a minute.
 - **The exact speed of a candidate.** A copy runs a moment after the real call and has no retries, so the comparison is close and not exact.
 - **An admin who means harm.** Whoever has an admin login can add a server of their own as a provider, choose teams for it, and read their prompts. The audit log shows it afterwards.
 - **A provider that counts wrong.** Charges rest on the token counts the provider reports. Impossible ones (negative, missing, not whole) are refused, too high ones are not noticed.

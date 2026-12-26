@@ -1,6 +1,6 @@
 /** Shadow tests: lists, reports, and the blind comparison of two answers. */
 import 'server-only';
-import { createHmac } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { type ShadowPair, shadowOutcomes, shadowPairs, shadowReport, type ShadowSide, tokensOfTeam } from '@tomato/analytics';
 import { type Actor, and, desc, eq, isNull, isShadowRunning, loadCatalogue, loadPricing, schema, voteShadow } from '@tomato/db';
 import { keys } from '@tomato/redis';
@@ -48,7 +48,11 @@ export async function estimateInr(teamId: string, modelId: string, percent: numb
   const cards = await loadPricing(db());
   const now = Date.now();
   const t = await tokensOfTeam(ch(), { from: new Date(now - 86_400_000), to: new Date(now + 1000), teamId }).catch(() => null);
-  return t && { inr: (mcToInr(rate(makeUsage(Number(t.tokens_in), Number(t.tokens_out)), modelId, selectCard(cards, now))) * percent) / 100, requests: Math.round((Number(t.requests) * percent) / 100) };
+  if (!t) return null;
+  const n = Number(t.requests);
+  // The price of an average request, times their number: some models charge more for one very long prompt, and a whole day is not one.
+  const each = n === 0 ? 0 : rate(makeUsage(Math.round(Number(t.tokens_in) / n), Math.round(Number(t.tokens_out) / n)), modelId, selectCard(cards, now));
+  return { inr: (mcToInr(each * n) * percent) / 100, requests: Math.round((n * percent) / 100) };
 }
 
 export interface ShadowReport {
@@ -78,11 +82,33 @@ export async function shadowReportOf(t: ShadowView): Promise<Omit<ShadowReport, 
 const realIsLeft = (testId: string, traceId: string, voter: string): boolean =>
   (createHmac('sha256', process.env.DATABASE_URL ?? '').update([testId, traceId, voter].join('\n')).digest()[0] as number) % 2 === 0;
 
-const compared = async (testId: string, voter: string): Promise<Set<string>> =>
-  new Set((await db().select({ id: shadowVotes.traceId }).from(shadowVotes).where(and(eq(shadowVotes.testId, testId), eq(shadowVotes.voter, voter)))).map((r) => r.id));
+const compared = async (testId: string, voter: string): Promise<string[]> =>
+  (await db().select({ id: shadowVotes.traceId }).from(shadowVotes).where(and(eq(shadowVotes.testId, testId), eq(shadowVotes.voter, voter)))).map((r) => r.id);
+
+/**
+ * The trace id would lead straight to the trace, which names both models. So the page gets it locked, for
+ * this person and test only, and sends it back with the vote.
+ */
+const ticketKey = (): Buffer => createHash('sha256').update(`shadow ticket\n${process.env.DATABASE_URL ?? ''}`).digest();
+function toTicket(testId: string, traceId: string, voter: string): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', ticketKey(), iv).setAAD(Buffer.from(`${testId}\n${voter}`));
+  const body = Buffer.concat([c.update(traceId, 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64url');
+}
+function fromTicket(testId: string, ticket: string, voter: string): string {
+  try {
+    const b = Buffer.from(ticket, 'base64url');
+    const d = createDecipheriv('aes-256-gcm', ticketKey(), b.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(`${testId}\n${voter}`)).setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch {
+    throw new ApiError('invalid_request', 'This vote does not belong to a pair that was shown to you', { param: 'ticket' });
+  }
+}
 
 export interface BlindPair {
-  trace_id: string;
+  /** Stands for the pair until the vote. It says nothing about it. */
+  ticket: string;
   question: string;
   left: string;
   right: string;
@@ -90,27 +116,49 @@ export interface BlindPair {
   open: number;
 }
 export async function nextPair(testId: string, actor: Actor): Promise<BlindPair | null> {
-  const [pairs, seen] = await Promise.all([pairsOf(testId), compared(testId, actor.name)]);
-  const open = pairs.filter((p) => !seen.has(p.trace_id));
+  const open = await pairsOf(testId, { except: await compared(testId, actor.name) });
   const p = open[0];
   if (!p) return null;
-  const [left, right] = realIsLeft(testId, p.trace_id, actor.name) ? [p.real, p.shadow] : [p.shadow, p.real];
-  return { trace_id: p.trace_id, question: questionOf(p.input), left, right, open: open.length };
+  const [left, right] = (realIsLeft(testId, p.trace_id, actor.name) ? [p.real, p.shadow] : [p.shadow, p.real]).map(plainAnswer) as [string, string];
+  return { ticket: toTicket(testId, p.trace_id, actor.name), question: questionOf(p.input), left, right, open: open.length };
 }
 
-const pairsOf = (testId: string): Promise<ShadowPair[]> =>
-  shadowPairs(ch(), testId).catch(() => {
+const pairsOf = (testId: string, which: { only?: string[]; except?: string[] }): Promise<ShadowPair[]> =>
+  shadowPairs(ch(), testId, which).catch(() => {
     throw new ApiError('service_unavailable', 'The trace store is not reachable');
   });
 
 /** The names come with the answer to the vote, and not before. */
-export async function vote(testId: string, traceId: string, choice: 'left' | 'right' | 'same', actor: Actor): Promise<{ left: string; right: string }> {
-  const p = (await pairsOf(testId)).find((x) => x.trace_id === traceId);
+export async function vote(testId: string, ticket: string, choice: 'left' | 'right' | 'same', actor: Actor): Promise<{ left: string; right: string; trace_id: string }> {
+  const traceId = fromTicket(testId, ticket, actor.name);
+  const [p] = await pairsOf(testId, { only: [traceId] });
   if (!p) throw new ApiError('not_found', 'These answers are not stored any more');
   const left = realIsLeft(testId, traceId, actor.name);
   await voteShadow(db(), testId, traceId, choice === 'same' ? 'same' : (choice === 'left') === left ? 'real' : 'shadow', actor);
-  return left ? { left: p.real_model, right: p.shadow_model } : { left: p.shadow_model, right: p.real_model };
+  return { trace_id: traceId, ...(left ? { left: p.real_model, right: p.shadow_model } : { left: p.shadow_model, right: p.real_model }) };
 }
+
+/**
+ * One form for both sides. A real answer with tool calls is stored with their ids and a copy without, so
+ * the raw text would tell which is which before the vote.
+ */
+export function plainAnswer(output: string): string {
+  try {
+    const v = JSON.parse(output) as { content?: string | null; tool_calls?: { name?: string; arguments?: string }[] } | null;
+    if (!v || !Array.isArray(v.tool_calls)) return output;
+    const calls = v.tool_calls.map((c) => `Calls ${c.name ?? '?'} with ${compact(c.arguments ?? '')}`);
+    return [v.content ?? '', ...calls].filter(Boolean).join('\n\n');
+  } catch {
+    return output;
+  }
+}
+const compact = (json: string): string => {
+  try {
+    return JSON.stringify(JSON.parse(json));
+  } catch {
+    return json;
+  }
+};
 
 /** The last thing a user said, as plain text. */
 function questionOf(input: string): string {

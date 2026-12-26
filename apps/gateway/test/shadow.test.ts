@@ -99,6 +99,18 @@ describe('a copy', () => {
     await run(done({ redactedOutput: called }, { tools: [TOOL] }));
     expect(shadows.at(-1)).toMatchObject({ same_tools: false });
   });
+  it('after a repair the first answer of the real model is compared, not the repaired one', async () => {
+    const format = { response_format: { type: 'json_object' } };
+    const call = (ms: number, out: number) => ({ provider: 'openai', model: 'gpt-6-luna', usage: makeUsage(100, out), estimated: false, open: false, ms });
+    await run(done({ redactedOutput: '{"a":1}', repaired: true, outputValid: true, attempts: [call(120, 40), call(80, 5)] }, format), services({}, async () => answer({ content: '{"a":1}' })));
+    expect(shadows[0]).toMatchObject({ real_ms: 120, real_tokens_out: 40, real_json_valid: false, shadow_json_valid: true });
+  });
+  it('a copy that is too slow is charged on an estimate, so that the daily limit still works', async () => {
+    await run(done(), services({}, async () => { throw new ProviderError('timeout', 'x'); }));
+    expect(usage).toEqual([expect.objectContaining({ team_id: 'team_platform', attempts: [expect.objectContaining({ estimated: true })] })]);
+    expect(shadows[0]).toMatchObject({ outcome: 'failed', reason: 'timeout' });
+    expect(shadows[0]?.shadow_cost_mc).toBeGreaterThan(0);
+  });
   it('keeps no answer when the team stores none', async () => {
     await run(done({}, {}, { payload_logging: false }));
     expect(shadows[0]).toMatchObject({ outcome: 'ok', answer: '' });
@@ -113,6 +125,7 @@ describe('what is never copied, and not counted either', () => {
     ['a caller who hung up', () => done(), true],
     ['an answer of the candidate itself', () => done({ served: findModel('claude-haiku-5-5') as ModelInfo })],
     ['a picture', () => done({}, { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://x.test/a.png' } }] }] })],
+    ['a request that is large in bytes and not in letters', () => done({}, { messages: [{ role: 'user', content: 'न'.repeat(100_000) }] })],
     ['a very large request', () => done({}, { messages: [{ role: 'user', content: 'x'.repeat(300_000) }] })],
     ['a team of the test hook', () => done({}, {}, { created_via_eval_hook: true })],
     ['a test whose time is over', () => done({}, {}, { shadow: test({ ends_at: new Date(Date.now() - 1).toISOString() }) })],

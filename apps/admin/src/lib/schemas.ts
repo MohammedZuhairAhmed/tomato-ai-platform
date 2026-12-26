@@ -108,7 +108,7 @@ export const startShadowBody = z.strictObject({
   confirm: z.literal(true, 'Confirm that prompts of this team go to a second company'),
 });
 export const estimateShadowBody = z.strictObject({ team_id: text(100), model: text(100), percent: shadowShare });
-export const voteShadowBody = z.strictObject({ trace_id: z.string().regex(/^[0-9a-f]{32}$/), choice: z.enum(['left', 'right', 'same']) });
+export const voteShadowBody = z.strictObject({ ticket: z.string().min(40).max(200), choice: z.enum(['left', 'right', 'same']) });
 export const endSplitBody = z.strictObject({ model: z.string().min(1).max(100), expected_revision: z.number().int() });
 export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSchema, team_id: z.string().max(100).nullable().default(null) });
 

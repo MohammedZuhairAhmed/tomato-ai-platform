@@ -216,17 +216,30 @@ describe('answers', () => {
     await settled(t.key, true);
     const [editor, viewer] = [await adminClient('editor'), await adminClient('viewer')];
     const first = await eventually(async () => (await editor('GET', `/shadow/${id}/pair`)).body.pair as Json, 'a pair', 15_000);
-    expect(Object.keys(first).sort()).toEqual(['left', 'open', 'question', 'right', 'trace_id']);
+    expect(Object.keys(first).sort()).toEqual(['left', 'open', 'question', 'right', 'ticket']);
     expect(JSON.stringify(first)).not.toMatch(/gpt-6|claude|openai|anthropic|shadow|real/);
     expect((await editor('GET', `/shadow/${id}/pair`)).body.pair).toMatchObject({ left: first.left, right: first.right });
     expect((await viewer('GET', `/shadow/${id}/pair`)).status).toBe(403);
-    expect((await viewer('POST', `/shadow/${id}/vote`, { trace_id: first.trace_id, choice: 'left' })).status).toBe(403);
-    const voted = await editor('POST', `/shadow/${id}/vote`, { trace_id: first.trace_id, choice: 'left' });
+    expect((await viewer('POST', `/shadow/${id}/vote`, { ticket: first.ticket, choice: 'left' })).status).toBe(403);
+    // A ticket is for one person. Somebody else cannot vote with it.
+    expect((await admin('POST', `/shadow/${id}/vote`, { ticket: first.ticket, choice: 'left' })).status).toBe(400);
+    const voted = await editor('POST', `/shadow/${id}/vote`, { ticket: first.ticket, choice: 'left' });
     expect([voted.body.names.left, voted.body.names.right].sort()).toEqual([CANDIDATE, REAL]);
-    expect((await editor('POST', `/shadow/${id}/vote`, { trace_id: first.trace_id, choice: 'right' })).status).toBe(409);
+    expect((await editor('POST', `/shadow/${id}/vote`, { ticket: first.ticket, choice: 'right' })).status).toBe(409);
     const { report } = (await viewer('GET', `/shadow/${id}`)).body;
     expect(report.votes.real + report.votes.shadow).toBe(1);
     expect(report.votes[voted.body.names.left === REAL ? 'real' : 'shadow']).toBe(1);
+  });
+  it('with tool calls look alike on both sides, so that nothing gives the real one away', async () => {
+    const t = await newTeam();
+    const id = await start(t.id);
+    await eventually(async () => {
+      await ask(t.key, `What is the weather in Pune? ${uid()}`, { model: REAL, tools: [WEATHER], temperature: 0.9 });
+      const { pair } = (await admin('GET', `/shadow/${id}/pair`)).body;
+      return pair && /Calls get_weather/.test(pair.left) && pair;
+    }, 'a pair with tool calls', 20_000).then((pair) => {
+      for (const side of [pair.left, pair.right]) expect(side).toMatch(/^Calls get_weather with \{.*\}$/);
+    });
   });
   it('an editor cannot start or end a test, and nobody without the confirmation', async () => {
     const editor = await adminClient('editor');

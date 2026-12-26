@@ -59,7 +59,7 @@ export default async function ShadowTestPage({ params }: { params: Promise<{ id:
       <Card title={`Compared with ${t.model}`} flush>
         {sides.length === 0 ? <Empty>No data yet. A copy appears here a few seconds after the real answer.</Empty> : <Sides sides={sides} candidate={t.model} />}
         {sides.length > 0 && (
-          <p className="body">
+          <p style={{ padding: 14 }}>
             If all of these {fmtInt(sum(sides, (s) => s.copies))} requests had gone to <b>{t.model}</b>, they would have cost <b>{formatInr(sum(sides, (s) => s.shadow_cost_mc))}</b> in place of <b>{formatInr(sum(sides, (s) => s.real_cost_mc))}</b>.
           </p>
         )}

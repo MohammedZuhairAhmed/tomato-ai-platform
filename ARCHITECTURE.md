@@ -431,9 +431,11 @@ An admin starts a test for one team: a candidate model, a share, a daily limit a
 - **How:** in the same mode as the real one, with one try. It reports to no breaker, retry budget, key state or latency sample. Otherwise a bad candidate would open the breaker for everyone and change the order of `fastest`.
 - **Left out and counted as skipped** when 10 copies are running on this gateway, its event loop is behind, it is stopping, Redis is away, or the candidate's provider has a breaker that is not closed, a simulated outage, no usable key, a rate limit in the last minute or half of its calls in use. There is no queue.
 - **Who pays:** the team `platform`, with a usage event of its own. Two limits: the daily limit of the test, and half of the daily cap that the platform shares with all normal teams. Without the second one, copies could use up that cap and real teams would be refused.
-- **Where data goes:** a team with an explicit list of allowed providers is only copied to those. This is checked when the test starts and again for every copy.
+- **Where data goes:** a team with an explicit list of allowed providers is only copied to those. This is checked when the test starts and again for every copy. A team without a list can also be copied to a provider that is open to chosen teams only, because an admin confirms exactly this team and this company.
 - **Results** are a row of their own in `shadow_results`, never in `requests` and never a span. The report compares time, tokens, cost, valid JSON and called tools.
 - **Quality is judged by people.** "Compare answers" shows both answers without names, in an order the server picks for each pair and person. The names come after the vote.
+- **The daily limit** can be passed by what the running copies cost, at most 10 per gateway. A copy that is too slow is charged on an estimate.
+- **During a deploy** an old worker drops what it does not know: the side of an A/B test and the results of copies are missing for these seconds. Usage and traces are not. An old gateway that meets a policy of the kind `split` still answers, but orders the models in its own way.
 
 ---
 

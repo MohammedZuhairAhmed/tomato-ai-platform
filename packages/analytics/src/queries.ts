@@ -218,15 +218,16 @@ export interface ShadowPair {
   real_model: string;
   shadow_model: string;
 }
-/** Pairs of stored answers, newest first. The real one is in `payloads`, where it always was. One per trace. */
-export const shadowPairs = (ch: ClickHouseClient, testId: string, limit = 200): Promise<ShadowPair[]> =>
+/** Pairs of stored answers, newest first and one per trace. `only` or `except` name traces. The real answer is in `payloads`, where it always was. */
+export const shadowPairs = (ch: ClickHouseClient, testId: string, { only = [], except = [], limit = 200 }: { only?: string[]; except?: string[]; limit?: number } = {}): Promise<ShadowPair[]> =>
   rows(
     ch,
     `SELECT s.trace_id AS trace_id, any(p.input) AS input, any(p.output) AS real, any(s.answer) AS shadow, any(s.real_model) AS real_model, any(s.shadow_model) AS shadow_model
-     FROM (SELECT * FROM shadow_results FINAL WHERE test_id = {test:String} AND outcome = 'ok' AND answer != '' ORDER BY ts DESC LIMIT 1 BY trace_id LIMIT {limit:UInt32}) AS s
+     FROM (SELECT * FROM shadow_results FINAL WHERE test_id = {test:String} AND outcome = 'ok' AND answer != ''
+             AND (empty({only:Array(String)}) OR has({only:Array(String)}, trace_id)) AND NOT has({except:Array(String)}, trace_id) ORDER BY ts DESC LIMIT 1 BY trace_id LIMIT {limit:UInt32}) AS s
      INNER JOIN (SELECT * FROM payloads FINAL WHERE trace_id IN (SELECT trace_id FROM shadow_results WHERE test_id = {test:String} AND outcome = 'ok')) AS p ON p.trace_id = s.trace_id AND p.span_id = s.span_id
      WHERE p.output != '' GROUP BY trace_id ORDER BY max(s.ts) DESC`,
-    { test: testId, limit },
+    { test: testId, limit, only, except },
   );
 
 export interface ShadowCopy {
