@@ -9,7 +9,7 @@ import { EventPublisher } from './events/publisher.ts';
 import { UsageSpool } from './events/spool.ts';
 import { log } from './logger.ts';
 import { ProviderCredentials } from './providers/credentials.ts';
-import { createAdapters } from './providers/registry.ts';
+import { Adapters } from './providers/registry.ts';
 import { Breakers } from './resilience/breaker.ts';
 import { LocalLimiter, RetryBudget, Slots } from './resilience/limiter.ts';
 import { metrics } from './metrics.ts';
@@ -27,6 +27,8 @@ const scripts = new LimiterScripts(redis);
 
 const credentials = new ProviderCredentials(redis);
 const config = new ConfigStore(db, { credentials, privateKey: process.env.PROVIDER_KEYS_PRIVATE || undefined });
+const adapters = new Adapters();
+config.onProviders = (all) => adapters.sync(all);
 const budget = new BudgetGuard(config.budget);
 config.onBudget = (b) => budget.onStatus(b);
 
@@ -44,7 +46,7 @@ const services: Services = {
   db, redis, cacheRedis, scripts, config, budget, events, credentials, breakers, slots, shared,
   loopLag: new LoopLag(settings.limits.loopLagMs, (ms) => metrics.loopLag.set(ms)),
   semantic: new SemanticCache(db),
-  adapters: createAdapters().adapters,
+  adapters: adapters.all,
   localLimiter: new LocalLimiter(),
   retries: new RetryBudget({ ratio: retry.budgetRatio, floor: retry.budgetFloor, windowMs: retry.budgetWindowMs }),
 };

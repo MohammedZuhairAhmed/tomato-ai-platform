@@ -49,13 +49,16 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
   const catalogue = catalogueOf(s);
   // The same card that will rate this request. A model without a price in it would be missing from the ledger.
   const card = s.config.card(ctx.startMs);
-  const allowed = catalogue.policyModels.filter(
-    (m) => s.credentials.configured(m.provider) && catalogue.mayUse(ctx.team.allowed_providers, m.provider) && card.models[m.id] !== undefined,
+  const usable = catalogue.policyModels.filter(
+    (m) => s.credentials.configured(m.provider) && s.adapters.has(m.provider) && catalogue.mayUse(ctx.team.allowed_providers, m.provider) && card.models[m.id] !== undefined,
   );
+  const missingAbility = needs(ctx);
+  const allowed = usable.filter((m) => !missingAbility(m));
   const { pinned, custom } = choice;
   if (pinned && pinned.provider !== 'mock' && !allowed.includes(pinned)) {
     span.end('error');
-    throw new ApiError('invalid_request', `This team may not use ${pinned.id}`, { param: 'model' });
+    const why = usable.includes(pinned) ? `${pinned.id} cannot answer this request: it does not support ${missingAbility(pinned)}` : `This team may not use ${pinned.id}`;
+    throw new ApiError('invalid_request', why, { param: 'model' });
   }
   const pinnedFirst = (list: ModelInfo[]): ModelInfo[] => (pinned ? [pinned, ...list.filter((m) => m !== pinned)] : list);
   const ms = (m: ModelInfo) => s.shared.latencyMs(m.id, ctx.stream ? 'stream' : 'full');
@@ -78,6 +81,13 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
     ...(speedIgnored ? { 'tomato.policy_speed_ignored': true } : {}),
     ...(choice.missing ? { 'tomato.policy_unknown': choice.missing } : {}),
   });
+}
+
+/** What this request needs and a model does not have, in words, or null. */
+function needs(ctx: RequestContext): (m: ModelInfo) => string | null {
+  const tools = Boolean(ctx.req.tools?.length);
+  const schema = ctx.req.response_format?.type === 'json_schema';
+  return ({ caps }) => (tools && !caps.tools ? 'tools' : schema && !caps.jsonSchema ? 'a JSON schema' : null);
 }
 
 /** Only possible without "others": the policy lists models that this team may not use, or that are off. */

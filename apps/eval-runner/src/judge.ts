@@ -1,5 +1,5 @@
 /** LLM judge for the cases that have a rubric. Called through the gateway, like everything else. */
-import { type ChatMessage, findModel } from '@tomato/shared';
+import { BUILT_IN, type Catalogue, type ChatMessage } from '@tomato/shared';
 import { z } from 'zod';
 import { CallError, type GatewayClient } from './gateway-client.ts';
 import type { Score } from './scorers.ts';
@@ -29,8 +29,8 @@ const RESPONSE_FORMAT = {
 };
 
 /** A model should not grade itself or its own family, so the judge comes from the other provider. */
-export const judgeModelFor = (candidate: string): string =>
-  findModel(candidate)?.provider === 'openai' ? 'claude-haiku-5-5' : 'gpt-6-luna';
+export const judgeModelFor = (candidate: string, catalogue: Catalogue = BUILT_IN): string =>
+  catalogue.find(candidate)?.provider === 'openai' ? 'claude-haiku-5-5' : 'gpt-6-luna';
 
 export async function judge(
   client: GatewayClient,
@@ -38,7 +38,7 @@ export async function judge(
   trace: { traceId: string; parentSpanId: string },
   signal: AbortSignal,
 ): Promise<Score> {
-  const model = judgeModelFor(input.candidate);
+  const model = judgeModelFor(input.candidate, client.catalogue);
   const label = `${model}, judge v${JUDGE_VERSION}`;
   const conversation = input.messages.map((m) => `${m.role}: ${m.content}`).join('\n');
   const calls = input.calls.map((c) => `${c.name}(${JSON.stringify(c.args)}) -> ${JSON.stringify(c.result)}`).join('\n') || 'none';

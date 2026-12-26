@@ -154,7 +154,7 @@ export function ConfirmAction({
   title: string;
   text: string;
   confirm: string;
-  method?: 'POST' | 'DELETE';
+  method?: 'POST' | 'PATCH' | 'DELETE';
   path: string;
   body?: Record<string, unknown>;
   reason?: 'optional' | 'required';
@@ -175,7 +175,7 @@ function ConfirmForm(p: {
   title: string;
   text: string;
   confirm: string;
-  method: 'POST' | 'DELETE';
+  method: 'POST' | 'PATCH' | 'DELETE';
   path: string;
   body: Record<string, unknown> | undefined;
   reason: 'optional' | 'required' | undefined;

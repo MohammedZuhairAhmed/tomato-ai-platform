@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Catalogue, type ModelInfo } from './catalogue.ts';
+import { sha256 } from './ids.ts';
 
 /** What an admin can set for a provider that speaks the OpenAI format. */
 export const providerSettingsSchema = z.object({
@@ -65,6 +66,12 @@ export function catalogueFrom(providers: readonly ProviderConfig[]): Catalogue {
     live.map(({ id, name, kind, access, enabled }) => ({ id, name, kind, access, enabled })),
     live.flatMap((p) => p.models.filter((m) => m.enabled).map((m) => toModelInfo(p.id, m))),
   );
+}
+
+/** Everything a check depends on. If any of it changes, the last check says nothing any more. */
+export function checkFingerprint(p: Pick<ProviderConfig, 'base_url' | 'settings'>, m: Pick<ProviderConfig['models'][number], 'upstream_id' | 'caps'>): string {
+  const caps = Object.entries(m.caps).filter(([, on]) => on).map(([name]) => name).sort();
+  return sha256(JSON.stringify([p.base_url, p.settings.max_tokens_field ?? 'max_tokens', m.upstream_id, caps])).slice(0, 16);
 }
 
 export const toModelInfo = (provider: string, m: ProviderConfig['models'][number]): ModelInfo => ({

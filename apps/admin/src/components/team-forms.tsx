@@ -213,7 +213,15 @@ export function CacheForm({ team, role, actions }: { team: Team; role: string; a
   );
 }
 
-export function FlagsForm({ team, role, providers }: { team: Team; role: string; providers: string[] }) {
+export interface ProviderOption {
+  id: string;
+  /** What a team without its own list may use. */
+  open: boolean;
+  enabled: boolean;
+}
+
+export function FlagsForm({ team, role, providers }: { team: Team; role: string; providers: ProviderOption[] }) {
+  const usual = providers.filter((p) => p.open).map((p) => p.id);
   const flags = [
     ['registry_only', 'Only registry prompts', 'Refuse system messages sent by the client.', team.registry_only],
     ['pii_rehydrate', 'Restore personal data in answers', 'Placeholders become the real values again, for the caller only.', team.pii_rehydrate],
@@ -237,8 +245,8 @@ export function FlagsForm({ team, role, providers }: { team: Team; role: string;
         }
         return {
           ...Object.fromEntries(flags.map(([name]) => [name, f.get(name) === 'on'])),
-          // All boxes ticked means "no restriction", so providers added later are allowed too.
-          allowed_providers: allowed.length === providers.length ? null : allowed,
+          // Exactly the usual ones means "no list", so a provider that is opened to all teams later is allowed too.
+          allowed_providers: allowed.length === usual.length && usual.every((p) => allowed.includes(p)) ? null : allowed,
           output_schema,
         };
       }}
@@ -257,12 +265,16 @@ export function FlagsForm({ team, role, providers }: { team: Team; role: string;
         <legend>Allowed providers</legend>
         <div className="row" style={{ gap: 16 }}>
           {providers.map((p) => (
-            <label className="check" key={p}>
-              <input name="provider" type="checkbox" value={p} defaultChecked={team.allowed_providers === null || team.allowed_providers.includes(p)} />
-              <span>{p}</span>
+            <label className="check" key={p.id}>
+              <input name="provider" type="checkbox" value={p.id} defaultChecked={team.allowed_providers === null ? p.open : team.allowed_providers.includes(p.id)} />
+              <span>
+                {p.id}
+                {!p.enabled && <span className="muted small"> off</span>}
+              </span>
             </label>
           ))}
         </div>
+        <p className="muted small">The prompts of this team are only sent to the providers that are ticked.</p>
       </fieldset>
       <label className="field">
         <span>Output JSON schema (optional)</span>

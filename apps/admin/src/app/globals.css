@@ -240,3 +240,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .models { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 6px; }
 .models li { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .models li:last-child { border-bottom: 0; }
+
+/* ---------- steps of a longer task ---------- */
+.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--muted); }
+.steps li > span:first-child { display: inline-block; min-width: 1.2em; text-align: center; }
+.steps li[aria-current="step"] { color: var(--text); font-weight: 600; }

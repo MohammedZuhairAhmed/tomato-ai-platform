@@ -27,8 +27,10 @@ interface Added {
 const added: string[] = [];
 const add = async (over: object = {}): Promise<Added> => {
   const key = `e2efake${uid()}${uid()}${uid()}`;
-  const r = await admin('POST', '/providers/openai/keys', { name: `e2e ${uid()}`, org: `org-${uid()}`, key, ...over });
+  const r = await admin('POST', '/providers/openai/keys', { name: `e2e ${uid()}`, org: `org-${uid()}`, key, paused: true, ...over });
   expect(r.status, JSON.stringify(r.body)).toBe(201);
+  // Saved paused and then switched on: only ten test calls a minute are allowed, and the check has its own tests.
+  expect((await admin('PATCH', `/providers/openai/keys/${r.body.id}`, { enabled: true })).status).toBe(200);
   expect(JSON.stringify(r.body)).not.toContain(key);
   added.push(r.body.id);
   return { id: r.body.id, label: r.body.label, key };

@@ -1,10 +1,10 @@
 import {
-  type Db, eq, inArray, loadByKeyHash, loadPrompts, loadPromptVersion, loadSealedKeys, loadSnapshot, loadTeams, schema, sql, type TeamBundle,
+  type Db, eq, inArray, loadByKeyHash, loadPrompts, loadPromptVersion, loadProviders, loadSealedKeys, loadSnapshot, loadTeams, schema, sql, type TeamBundle,
 } from '@tomato/db';
 import { BroadcastConsumer, type Incoming } from '@tomato/kafka';
 import {
   ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, catalogueFrom, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema, type PolicyConfig, policyConfigSchema,
-  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type ProviderConfig, providerConfigSchema, type RateCard, rateCardSchema, selectCard, type TeamConfig, teamConfigSchema, TOPICS,
+  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type ProviderConfig, providerConfigSchema, type RateCard, rateCardSchema, type TeamConfig, teamConfigSchema, TOPICS,
 } from '@tomato/shared';
 import { open, sealContext } from '@tomato/shared/sealing';
 import { log } from './logger.ts';
@@ -37,7 +37,8 @@ export class ConfigStore {
   private readonly versions = new Map<string, PromptVersion>();
   private readonly budgets = new Map<string, BudgetStatus>();
   private readonly detectors = new Map<string, { revision: number; detector: PiiDetector }>();
-  private cards: RateCard[] = [];
+  /** Newest first, with the time ready to compare: a price change adds a card, and every request looks one up. */
+  private cards: { at: number; card: RateCard }[] = [];
   private globalConfig = { revision: 0, cache_epoch: 1 };
   private readonly unknown = new Map<string, number>();
   private readonly loading = new Map<string, Promise<unknown>>();
@@ -49,6 +50,8 @@ export class ConfigStore {
   catalogue: Catalogue = BUILT_IN;
   /** Called when a newer budget state arrives, so local spend can start again from it. */
   onBudget: (b: BudgetStatus) => void = () => {};
+  /** Called before a changed provider can be chosen, so that its adapter is there first. */
+  onProviders: (all: readonly ProviderConfig[]) => void = () => {};
 
   /** Without `credentials` the keys of providers are ignored. */
   constructor(
@@ -148,10 +151,28 @@ export class ConfigStore {
     const known = this.providers.get(p.id);
     if (known && (p.revision < known.revision || (p.revision === known.revision && !this.incomplete.has(p.id)))) return;
     this.providers.set(p.id, p);
+    const all = [...this.providers.values()];
+    this.onProviders(all);
     this.usePool(p);
-    this.catalogue = catalogueFrom([...this.providers.values()]);
+    this.catalogue = catalogueFrom(all);
     for (const k of known?.keys ?? []) if (p.deleted || !p.keys.some((x) => x.id === k.id)) this.opened.delete(k.id);
     await this.openKeys(p);
+  }
+
+  /** The newest state from Postgres, for a check that comes right after a change. */
+  async freshProvider(id: string): Promise<ProviderConfig | undefined> {
+    const p = (await loadProviders(this.db)).find((x) => x.id === id);
+    if (p) await this.applyProvider(p);
+    return this.providers.get(id);
+  }
+
+  /** Opens a key that is not saved yet. Null when this gateway cannot. */
+  openKey(p: ProviderConfig, key: { id: string; sealed: string }): string | null {
+    try {
+      return open(key.sealed, this.secrets.privateKey ?? '', sealContext(p.id, key.id, p.base_url));
+    } catch {
+      return null;
+    }
   }
 
   private isOpen = (p: ProviderConfig, id: string): boolean => this.opened.get(id)?.address === p.base_url;
@@ -193,7 +214,7 @@ export class ConfigStore {
   }
 
   private applyCard(c: RateCard): void {
-    this.cards = [...this.cards.filter((x) => x.pricing_version !== c.pricing_version), c];
+    this.cards = [...this.cards.filter((x) => x.card.pricing_version !== c.pricing_version), { at: Date.parse(c.effective_from), card: c }].sort((a, b) => b.at - a.at);
   }
   private applyBudget(b: BudgetStatus): void {
     if (b.seq <= (this.budgets.get(b.team_id)?.seq ?? 0)) return;
@@ -281,7 +302,13 @@ export class ConfigStore {
     return p?.deleted ? undefined : p;
   }
   budget = (teamId: string): BudgetStatus | undefined => this.budgets.get(teamId);
-  card = (at = Date.now()): RateCard => selectCard(this.cards, at);
+  /** The same choice as `selectCard`, which the worker uses. */
+  card = (at = Date.now()): RateCard => {
+    const card = (this.cards.find((c) => c.at <= at) ?? this.cards.at(-1))?.card;
+    if (!card) throw new Error('no rate card loaded');
+    return card;
+  };
+  provider = (id: string): ProviderConfig | undefined => this.providers.get(id);
   cacheEpoch = (t: TeamConfig): string => `${this.globalConfig.cache_epoch}.${t.cache_epoch}`;
 
   /** Compiling patterns costs milliseconds, so it happens once per team revision. */

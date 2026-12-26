@@ -12,6 +12,7 @@ export const keys = {
   /** What each gateway got from its own settings: labels and organisations, never a key. */
   envKeys: 'pk:env',
   alerts: 'alerts',
+  providerChecks: (minute: number) => `check:${minute}`,
   gatewayInstances: 'gw:instances',
   hookIp: (ip: string, minute: number) => `hook:ip:${ip}:${minute}`,
   hookDay: (day: string) => `hook:day:${day}`,

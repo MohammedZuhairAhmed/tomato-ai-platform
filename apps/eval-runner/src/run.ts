@@ -1,5 +1,5 @@
 /** One eval run: every case x prompt version x model, stored as it goes, so a restart can continue. */
-import { type Db, loadPricing, schema } from '@tomato/db';
+import { type Db, loadCatalogue, loadPricing, schema } from '@tomato/db';
 import type { TraceSender } from '@tomato/refund-agent/telemetry';
 import { selectCard } from '@tomato/shared';
 import { and, asc, count, eq, inArray, isNull } from '@tomato/db';
@@ -35,6 +35,7 @@ export async function executeRun(deps: RunDeps, runId: string, signal: AbortSign
     throw new RunError('the prompt, one of its versions or the cases do not exist any more');
   }
   const card = selectCard(await loadPricing(db), Date.now());
+  deps.client.catalogue = await loadCatalogue(db);
 
   // Results with an error are played again: the reason (an outage, a rate limit) may be gone.
   const finished = await db.select().from(evalResults).where(and(eq(evalResults.runId, runId), isNull(evalResults.error)));

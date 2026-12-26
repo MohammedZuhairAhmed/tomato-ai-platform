@@ -2,12 +2,14 @@ import { createTeam } from '@tomato/db';
 import { readBody, route } from '@/lib/api.ts';
 import { db } from '@/lib/clients.ts';
 import { listTeams } from '@/lib/data.ts';
+import { refreshKnown } from '@/lib/providers.ts';
 import { createTeamBody } from '@/lib/schemas.ts';
 
 export const GET = route(async ({ req }) => ({ teams: await listTeams(new URL(req.url).searchParams.get('include_hook') === '1') }));
 
 /** Answers with the team's first key, which is shown this once. */
 export const POST = route(async ({ req, actor }) => {
+  await refreshKnown();
   const b = await readBody(req, createTeamBody);
   const created = await createTeam(
     db(),
