@@ -1,7 +1,8 @@
 # Test report
 
-Ten rounds of testing:
+Eleven rounds of testing:
 
+- **27 December 2026, on a Mac with Docker and on GitHub.** Custom policies, sealed key pools and providers from the admin app. Section "Policies, key pools and providers".
 - **25 December 2026, on AWS.** The first deployment, checked from the internet. Section "Live on AWS".
 - **24 December 2026, night, on Linux without Docker.** The changes from the Mac merged, one more cache rule, and every suite again. Section "Merged code".
 - **24 December 2026, evening, on a Mac with Docker.** The cache threshold, combinations of settings, and every suite on the result. Section "Tuning".
@@ -12,6 +13,36 @@ Ten rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Policies, key pools and providers, 27 December 2026
+
+Decisions D26 to D28. **The provider stand-in answered, no real model was called.** Nothing of this ran on AWS.
+
+| Suite | Result |
+|---|---|
+| Unit | 544 of 544 (425 before) |
+| Integration, in Docker | 154 of 154 |
+| End to end, in Docker | 198 of 198, none skipped (137 before) |
+| `pnpm check:kafka`, `scripts/smoke.sh` | 6 of 6, 22 of 22 |
+| Failures, in Docker | 10 of 10 (8 before), after one test was moved, see below |
+| CI on GitHub, Node 22 | All jobs green, failure tests included |
+| Upgrade from `2dcf344` on the same data, one gateway at a time | 236 of 236 requests during it got a 200. No setting of a team changed |
+| Back to `2dcf344` on the new database | Starts and answers, smoke test 22 of 22. A team on a custom policy still gets answers. The old code orders its models as `fastest` |
+| The full key of a test provider | Not found in Postgres, Kafka, both Redis, ClickHouse, any container log or any answer of the admin API |
+
+**Load** (`pnpm loadtest`, 500 streams, 50 at a time, on a Mac that did other work too), overhead of the gateway:
+
+| Version | p50 | p95 | p99 |
+|---|---|---|---|
+| `2dcf344`, two runs | 6.8, 5.6 | 21.6, 13.6 | 241.2, 21.0 ms |
+| New | 6.0 | 12.8 | 17.3 ms |
+| New, with 10 more providers of 5 models each and a weighted policy, two runs | 6.2, 6.9 | 12.8, 13.2 | 18.7, 24.1 ms |
+
+**Not every run was that good.** The first run of the new version had 128 of 500 streams refused by the overload guard, all within 4.4 seconds. So both versions were started fresh again and again: the old one had refused streams in 2 of 9 such runs (133 of 500, 52 of 300), the new one in 3 of 11 (27, 22 and 55 of 500), and single runs of both had a p95 far above 50 ms. Another set of containers and image builds ran on the same Mac in part of that time. Measured in turns, quiet runs needed 10.8 and 11.0 seconds of CPU per gateway on the old version and 11.8 to 12.1 on the new one. The new one had 50 more models to read from Redis every second in these runs. **This Mac cannot show more than that: no difference beyond the noise in the added time, and up to a tenth more CPU with 50 more models.**
+
+**Found on the way:** the worker could stop charging when Kafka restarted and Postgres went away a few seconds later, until it was restarted. Nothing was lost, the events waited in Kafka. `2dcf344` does it too (1 of 4 tries). The new test for stored keys had put these two outages next to each other, so it was moved. The fix is a change of its own.
+
+**Not tested:** real providers behind this (keys, checks and prices were tried with the stand-in only), Kubernetes beyond rendering the files, and a provider that changes its DNS name to a private address while it is in use (tried with a name that points to this computer from the start).
 
 ## Live on AWS, 25 December 2026
 
@@ -362,10 +393,10 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 | M8 | Refund agent through the gateway, traces visible | Passed | `e2e/platform`; `agent.int`: pays once when called ten times at once |
 | G1 | Admin app | Passed | `admin.int`, 21 tests over its API and pages |
 | G2 | 50 streams, overhead p95 under 50 ms | Passed | Numbers below |
-| G3 | Shadow traffic | Not built | |
+| G3 | Shadow traffic | Built on 27 December, see the top of this page | |
 | Bonus | MCP server | Passed | `e2e/mcp`: answers "which team spent the most yesterday?" |
 | Bonus | Hindi personal data | Passed | `shared/test/pii`: Devanagari digits, dictated digit words |
-| Bonus | A/B routing with online metrics | Not built | |
+| Bonus | A/B routing with online metrics | Built on 27 December, see the top of this page | |
 | Engineering | Tests, docs, load test | Passed | |
 | Engineering | Deployment | Not built | Files exist, nothing is deployed |
 

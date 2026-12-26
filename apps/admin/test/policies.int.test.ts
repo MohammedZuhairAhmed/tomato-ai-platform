@@ -1,0 +1,83 @@
+/** Custom routing policies through the admin API and its pages. */
+import { randomUUID } from 'node:crypto';
+import { createDb, type Db, deletePolicy, inArray, schema, SYSTEM } from '@tomato/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type Client, canRun, createUser, removeCreatedBy, signIn, startServer } from './helpers.ts';
+
+const PORT = 3021;
+let db: Db;
+let pool: ReturnType<typeof createDb>['pool'];
+let stop = async () => {};
+let admin: Client;
+let editor: Client;
+let viewer: Client;
+const users: { id: string; email: string }[] = [];
+const policies: string[] = [];
+const definition = { kind: 'ordered', models: ['gpt-6-sol', 'claude-haiku-5-5'], others: false, max_usd_per_m: null, max_first_byte_ms: null };
+const create = async (by: Client, over: object = {}) => {
+  const r = await by.call('POST', '/api/admin/policies', { name: `p-${randomUUID().slice(0, 12)}`, definition, ...over });
+  if (r.status === 201) policies.push(r.json.policy.id);
+  return r;
+};
+
+describe.skipIf(!canRun)('policies in the admin app', () => {
+  beforeAll(async () => {
+    ({ db, pool } = createDb({ name: 'admin-policies-test' }));
+    const server = process.env.ADMIN_TEST_URL ? null : await startServer(PORT);
+    if (server) stop = server.stop;
+    for (const role of ['admin', 'editor', 'viewer'] as const) users.push(await createUser(db, role));
+    [admin, editor, viewer] = await Promise.all(users.map((u) => signIn(u.email, server?.url))) as [Client, Client, Client];
+  }, 30_000);
+  afterAll(async () => {
+    await removeCreatedBy(db, users.map((u) => u.email));
+    for (const id of policies) await deletePolicy(db, id, SYSTEM).catch(() => {});
+    await db.delete(schema.adminUsers).where(inArray(schema.adminUsers.id, users.map((u) => u.id)));
+    await stop();
+    await pool.end();
+  });
+
+  it('an editor can make one, a viewer gets 403 but can read and preview', async () => {
+    expect((await create(viewer)).status).toBe(403);
+    const made = await create(editor);
+    expect(made.status, made.text).toBe(201);
+    expect((await viewer.call('GET', '/api/admin/policies')).json.policies.map((p: { id: string }) => p.id)).toContain(made.json.policy.id);
+    expect((await viewer.call('POST', '/api/admin/policies/preview', { definition })).status).toBe(200);
+  });
+  it('the preview shows the order with price, speed and quality, and why a model is left out', async () => {
+    const { preview } = (await viewer.call('POST', '/api/admin/policies/preview', { definition: { ...definition, max_usd_per_m: 1 } })).json;
+    expect(preview.order).toEqual([{ id: 'claude-haiku-5-5', provider: 'anthropic', usd: 0.2, ms: expect.any(Number), measured: expect.any(Boolean), quality: 45, score: null, own: true }]);
+    expect(preview.one_provider).toBe(true);
+    expect(Object.fromEntries(preview.left_out.map((l: { id: string; reason: string }) => [l.id, l.reason]))).toMatchObject({ 'gpt-6-sol': expect.stringMatching(/price limit/), 'gpt-6-luna': expect.stringMatching(/not on the list/) });
+  });
+  it('the preview for a team leaves out what that team may not use', async () => {
+    const t = (await admin.call('POST', '/api/admin/teams', { name: `t-${randomUUID().slice(0, 8)}` })).json.team;
+    await admin.call('PATCH', `/api/admin/teams/${t.id}`, { allowed_providers: ['anthropic'] });
+    const { preview } = (await viewer.call('POST', '/api/admin/policies/preview', { definition, team_id: t.id })).json;
+    expect(preview.order.map((o: { id: string }) => o.id)).toEqual(['claude-haiku-5-5']);
+    expect(preview.left_out).toContainEqual({ id: 'gpt-6-sol', reason: 'This team may not use the provider openai' });
+  });
+  it('a team can use it, its page warns about models it cannot reach, and then it cannot be deleted', async () => {
+    const p = (await create(editor)).json.policy;
+    const t = (await admin.call('POST', '/api/admin/teams', { name: `t-${randomUUID().slice(0, 8)}`, routing: { default: p.id, routes: { chat: p.id } } })).json.team;
+    expect(t.routing.default).toBe(p.id);
+    await admin.call('PATCH', `/api/admin/teams/${t.id}`, { allowed_providers: ['anthropic'] });
+    const page = await viewer.call('GET', `/teams/${t.id}`);
+    expect(page.text).toMatch(/This team cannot use/);
+    expect((await viewer.call('GET', '/teams')).text).toContain(p.name);
+    const refused = await editor.call('DELETE', `/api/admin/policies/${p.id}`, {});
+    expect(refused.status).toBe(409);
+    expect(refused.json.error.message).toContain(t.name);
+  });
+  it('an old form cannot overwrite a newer change, and a wrong definition is a 400', async () => {
+    const p = (await create(editor)).json.policy;
+    expect((await editor.call('PATCH', `/api/admin/policies/${p.id}`, { description: 'new', expected_revision: 1 })).status).toBe(200);
+    expect((await editor.call('PATCH', `/api/admin/policies/${p.id}`, { description: 'old', expected_revision: 1 })).status).toBe(409);
+    const scored = { kind: 'scored', weights: { cost: 50, speed: 50, quality: 50 }, models: null, others: true, max_usd_per_m: null, max_first_byte_ms: null };
+    expect((await create(editor, { definition: scored })).status).toBe(400);
+    expect((await create(editor, { name: 'auto' })).status).toBe(400);
+  });
+  it('the pages open for every role', async () => {
+    const p = (await create(editor)).json.policy;
+    for (const who of [admin, editor, viewer]) for (const path of ['/policies', '/policies/new', `/policies/${p.id}`]) expect((await who.call('GET', path)).status, path).toBe(200);
+  });
+});

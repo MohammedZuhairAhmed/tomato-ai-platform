@@ -4,6 +4,7 @@
 # It asks for the provider keys (you do not see them while you type) and makes every other password
 # itself. Nothing is printed or written to a file. A second run keeps what is there, and an empty answer
 # keeps the old key. To change one value: infra/aws/secrets.sh OPENAI_API_KEYS
+# Only what the admin app needs to store provider keys: infra/aws/secrets.sh PROVIDER_KEYS   (needs Node)
 set -euo pipefail
 : "${AWS_REGION:?Set AWS_REGION}"
 ONLY="${1:-}"
@@ -31,8 +32,30 @@ make() {
   if [ -z "$ONLY" ] && exists "$1"; then echo "  kept    $1"; else put "$1" "$2$(openssl rand -hex 24)"; fi
 }
 
+# The two halves of the lock for provider keys that are added in the admin app. An existing pair is never
+# replaced, whatever was asked for: every stored key would be lost. The public half is saved last, so when
+# it is there the pair is complete, and when it is not, nothing can have been locked yet.
+pair() {
+  if [ -n "$ONLY" ] && [ "$ONLY" != PROVIDER_KEYS ]; then return 0; fi
+  if exists PROVIDER_KEYS_PUBLIC; then
+    if exists PROVIDER_KEYS_PRIVATE; then echo "  kept    PROVIDER_KEYS (never replaced)"; else echo "  BROKEN  PROVIDER_KEYS_PRIVATE is gone, so the stored keys cannot be opened. Nothing was changed" >&2; return 1; fi
+  else
+    local both
+    both=$(node -e '
+      const { publicKey, privateKey } = require("node:crypto").generateKeyPairSync("x25519");
+      const out = (k, type) => k.export({ format: "der", type }).toString("base64");
+      process.stdout.write(out(publicKey, "spki") + " " + out(privateKey, "pkcs8"));')
+    put PROVIDER_KEYS_PRIVATE "${both#* }"
+    put PROVIDER_KEYS_PUBLIC "${both% *}"
+  fi
+  # Belongs to it: the admin app uses it to ask a gateway for a test call.
+  ONLY='' make INTERNAL_TOKEN ''
+}
+
 ask OPENAI_API_KEYS 'one key, or several with commas'
 ask ANTHROPIC_API_KEYS 'one key, or several with commas'
+pair
+make INTERNAL_TOKEN ''
 make REFUND_AGENT_API_KEY tmt_live_
 make EVAL_RUNNER_API_KEY tmt_live_
 make SEARCH_API_KEY tmt_live_

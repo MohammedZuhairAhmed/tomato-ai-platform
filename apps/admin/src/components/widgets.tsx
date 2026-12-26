@@ -19,6 +19,8 @@ export function LocalTime({ at, style = 'full' }: { at: string | number; style?:
 const LINKS = [
   ['/', 'Dashboard'],
   ['/teams', 'Teams'],
+  ['/policies', 'Policies'],
+  ['/providers', 'Providers'],
   ['/prompts', 'Prompts'],
   ['/evals', 'Evals'],
   ['/traces', 'Traces'],
@@ -146,23 +148,25 @@ export const FormError = ({ error }: { error: string | null }) =>
 
 /** A button for one risky step: it says what will happen, can ask for a reason, then does it. */
 export function ConfirmAction({
-  label, title, text, confirm, method = 'POST', path, body, reason, tone, done, disabled,
+  label, title, text, confirm, method = 'POST', path, body, reason, tone, done, next, disabled,
 }: {
   label: string;
   title: string;
   text: string;
   confirm: string;
-  method?: 'POST' | 'DELETE';
+  method?: 'POST' | 'PATCH' | 'DELETE';
   path: string;
   body?: Record<string, unknown>;
   reason?: 'optional' | 'required';
   tone?: 'danger' | 'primary' | 'link';
   done: string;
+  /** Where to go afterwards, when this page is about the thing that was deleted. */
+  next?: string;
   disabled?: boolean;
 }) {
   return (
     <Dialog label={label} title={title} tone={tone} disabled={disabled}>
-      {(close) => <ConfirmForm {...{ title, text, confirm, method, path, body, reason, tone, done, close }} />}
+      {(close) => <ConfirmForm {...{ title, text, confirm, method, path, body, reason, tone, done, next, close }} />}
     </Dialog>
   );
 }
@@ -171,21 +175,26 @@ function ConfirmForm(p: {
   title: string;
   text: string;
   confirm: string;
-  method: 'POST' | 'DELETE';
+  method: 'POST' | 'PATCH' | 'DELETE';
   path: string;
   body: Record<string, unknown> | undefined;
   reason: 'optional' | 'required' | undefined;
   tone: string | undefined;
   done: string;
+  next: string | undefined;
   close: () => void;
 }) {
   const { send, busy, error } = useSend();
+  const router = useRouter();
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
         const reason = String(new FormData(e.currentTarget).get('reason') ?? '');
-        if (await send(p.method, p.path, { ...p.body, ...(p.reason && { reason }) }, p.done)) p.close();
+        if (await send(p.method, p.path, { ...p.body, ...(p.reason && { reason }) }, p.done)) {
+          p.close();
+          if (p.next) router.push(p.next);
+        }
       }}
     >
       <h2>{p.title}</h2>

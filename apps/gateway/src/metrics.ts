@@ -11,6 +11,7 @@ export const metrics = {
   inFlight: new Gauge({ name: 'gateway_in_flight', help: 'Requests being served' }),
   loopLag: new Gauge({ name: 'gateway_loop_lag_ms', help: 'Usual wait per turn of the event loop. New requests are refused above MAX_LOOP_LAG_MS' }),
   spoolDepth: new Gauge({ name: 'gateway_usage_spool_depth', help: 'Usage events waiting on disk' }),
+  shadow: new Counter({ name: 'gateway_shadow_total', help: 'Copies of requests for shadow tests, by outcome and reason', labelNames: ['outcome', 'reason'] }),
   tracesDropped: new Counter({ name: 'gateway_traces_dropped_total', help: 'Trace events dropped because Kafka was unavailable' }),
   configLag: new Gauge({ name: 'gateway_config_connected', help: '1 while the config topics are being followed' }),
 };

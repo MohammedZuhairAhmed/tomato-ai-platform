@@ -1,5 +1,5 @@
 /** What each endpoint accepts. Field names are snake_case on the wire, like the gateway's. */
-import { cacheSettingsSchema, MODELS, piiConfigSchema, POLICIES, routingSchema } from '@tomato/shared';
+import { BUILT_IN_PROVIDERS, type Catalogue, BUILT_IN, cacheSettingsSchema, catalogueFrom, modelCapsSchema, piiConfigSchema, POLICIES, policyDefinitionSchema, type ProviderConfig, providerSettingsSchema, routingSchema } from '@tomato/shared';
 import { Ajv } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { z } from 'zod';
@@ -10,10 +10,23 @@ const reason = z.string().trim().max(500);
 const text = (max: number) => z.string().trim().min(1).max(max);
 const version = z.number().int().positive();
 
-export const providers = (): string[] => [
-  ...new Set(MODELS.map((m) => m.provider).filter((p) => p !== 'mock' || /^(1|true|yes)$/i.test(process.env.MOCK_PROVIDER_ENABLED ?? ''))),
-];
-export const chatModels = (): string[] => MODELS.filter((m) => providers().includes(m.provider)).map((m) => m.id);
+/**
+ * Providers and models as the database had them last. The checks below cannot wait for a database, so
+ * whoever needs them up to date calls `refreshKnown` in lib/providers.ts first.
+ */
+let known: { ids: string[]; models: Set<string>; catalogue: Catalogue } = { ids: BUILT_IN_PROVIDERS.map((p) => p.id), models: new Set(BUILT_IN.models.map((m) => m.id)), catalogue: BUILT_IN };
+export function setKnown(all: readonly ProviderConfig[]): Catalogue {
+  const live = all.filter((p) => !p.deleted);
+  const catalogue = catalogueFrom(all);
+  const builtIn = BUILT_IN_PROVIDERS.map((p) => p.id);
+  known = { ids: [...builtIn, ...live.map((p) => p.id).filter((id) => !builtIn.includes(id))], models: new Set([...BUILT_IN.models.map((m) => m.id), ...live.flatMap((p) => p.models.map((m) => m.id))]), catalogue };
+  return catalogue;
+}
+const mock = (): string[] => (/^(1|true|yes)$/i.test(process.env.MOCK_PROVIDER_ENABLED ?? '') ? ['mock'] : []);
+/** Every provider that exists, also when it is switched off. */
+export const providers = (): string[] => [...known.ids, ...mock()];
+export const enabledProviders = (): string[] => [...known.catalogue.providers.map((p) => p.id), ...mock()];
+export const chatModels = (): string[] => known.catalogue.models.filter((m) => m.provider !== 'mock' || mock().length > 0).map((m) => m.id);
 const provider = z.string().refine((p) => providers().includes(p), 'Unknown provider');
 
 export const loginBody = z.object({ email: z.email().max(200), password: z.string().min(1).max(200) });
@@ -25,7 +38,7 @@ const routing = routingSchema.superRefine((r, ctx) => {
   for (const n of names) {
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(n)) {
       ctx.addIssue({ code: 'custom', message: `"${n}": route names use a-z, 0-9, dot, dash and underscore`, path: ['routes'] });
-    } else if (MODELS.some((m) => m.id === n) || (POLICIES as readonly string[]).includes(n)) {
+    } else if (known.models.has(n) || (POLICIES as readonly string[]).includes(n)) {
       ctx.addIssue({ code: 'custom', message: `"${n}" is already a model or a built-in route`, path: ['routes'] });
     }
   }
@@ -79,6 +92,44 @@ export const patchTeamBody = z
   })
   .partial()
   .refine((b) => Object.keys(b).some((k) => k !== 'reason'), 'Nothing to change');
+
+const policyFields = { name: z.string().trim().min(1).max(64), description: z.string().trim().max(500), definition: policyDefinitionSchema };
+export const createPolicyBody = z.strictObject({ ...policyFields, description: policyFields.description.default('') });
+export const patchPolicyBody = z
+  .strictObject({ name: policyFields.name.optional(), description: policyFields.description.optional(), definition: policyFields.definition.optional(), expected_revision: z.number().int() })
+  .refine((b) => b.name !== undefined || b.description !== undefined || b.definition !== undefined, 'Nothing to change');
+const shadowShare = z.number().int().min(1).max(100);
+export const startShadowBody = z.strictObject({
+  team_id: text(100),
+  model: text(100),
+  percent: shadowShare.default(5),
+  daily_limit_inr: z.number().min(0.01).max(10_000).default(20),
+  hours: z.number().int().min(1).max(168).default(24),
+  confirm: z.literal(true, 'Confirm that prompts of this team go to a second company'),
+});
+export const estimateShadowBody = z.strictObject({ team_id: text(100), model: text(100), percent: shadowShare });
+export const voteShadowBody = z.strictObject({ trace_id: z.string().regex(/^[0-9a-f]{32}$/), choice: z.enum(['left', 'right', 'same']) });
+export const endSplitBody = z.strictObject({ model: z.string().min(1).max(100), expected_revision: z.number().int() });
+export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSchema, team_id: z.string().max(100).nullable().default(null) });
+
+/** The value is never repeated in an error message, so every rule about it has a text of its own. */
+const secret = z.string('Enter the key').trim().regex(/^[\x21-\x7e]{8,500}$/, 'A key has 8 to 500 characters and no spaces');
+export const addProviderKeyBody = z.strictObject({ name: text(60), org: text(60), key: secret, paused: z.boolean().default(false) });
+const caps = modelCapsSchema.omit({ forcedToolChoice: true, alwaysThinks: true }).strict();
+const usd = z.number().min(0).max(10_000);
+const price = z.strictObject({ input: usd, output: usd, cached: usd.optional(), cache_write: usd.optional() });
+const providerFields = { name: text(60), base_url: z.string().trim().min(1).max(300), settings: providerSettingsSchema.strict() };
+export const createProviderBody = z.strictObject({ id: text(31), ...providerFields, settings: providerFields.settings.default({}) });
+export const patchProviderBody = z
+  .strictObject({ ...providerFields, access: z.enum(['chosen', 'all']), enabled: z.boolean() })
+  .partial()
+  .extend({ expected_revision: z.number().int() });
+const modelFields = { upstream_id: text(200), quality_rank: z.number().int().min(1).max(100), default_ttfb_ms: z.number().int().min(1).max(60_000), caps, price };
+export const createModelBody = z.strictObject({ id: text(100), ...modelFields });
+export const patchModelBody = z.strictObject({ ...modelFields, enabled: z.boolean() }).partial().extend({ expected_revision: z.number().int() });
+
+export const switchKeyBody = z.strictObject({ enabled: z.boolean() });
+export const orderKeysBody = z.strictObject({ ids: z.array(z.string().max(100)).min(1).max(50), expected_revision: z.number().int() });
 
 export const reasonBody = z.strictObject({ reason: reason.optional() });
 export const createKeyBody = z.strictObject({ name: text(60), rpm: rpm.nullable().default(null) });

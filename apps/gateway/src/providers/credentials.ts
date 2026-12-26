@@ -3,9 +3,12 @@ import { keys, raiseAlert, type Redis } from '@tomato/redis';
 import { log } from '../logger.ts';
 
 /**
- * The platform's own provider keys. This is the only file that sees them.
+ * The platform's own provider keys. This file and config-store.ts, which opens the sealed ones, are the
+ * only ones that see them.
  *
- * Config: OPENAI_API_KEYS / ANTHROPIC_API_KEYS, comma separated, each `key` or `key|organisation`.
+ * Two sources, tried in this order:
+ *   1. keys an admin added in the admin app, in the order the admin chose (setPool)
+ *   2. OPENAI_API_KEYS / ANTHROPIC_API_KEYS, comma separated, each `key` or `key|organisation`
  * Providers count rate limits and credit per organisation, not per key, so keys that share one are
  * paused together. Keys without a name are assumed to share one organisation, which is the safe guess.
  * State is shared by all replicas through Redis and holds only a label, never a key.
@@ -42,6 +45,10 @@ export function parseCredentials(provider: string, raw: string | undefined): Cre
 }
 
 export class ProviderCredentials {
+  /** From this server's settings. The last spares. */
+  private readonly fromEnv = new Map<string, Credential[]>();
+  private readonly added = new Map<string, Credential[]>();
+  /** Both together. Replaced as a whole, so a request sees the old pool or the new one, never a mix. */
   private readonly pools = new Map<string, Credential[]>();
   private shared: SharedKeyStates = {};
   /** Known here at once, before the shared state has been read back. */
@@ -51,9 +58,27 @@ export class ProviderCredentials {
     private readonly redis: Redis,
     env: NodeJS.ProcessEnv = process.env,
   ) {
-    this.pools.set('openai', parseCredentials('openai', env.OPENAI_API_KEYS ?? env.OPENAI_API_KEY));
-    this.pools.set('anthropic', parseCredentials('anthropic', env.ANTHROPIC_API_KEYS ?? env.ANTHROPIC_API_KEY));
-    this.pools.set('mock', [{ label: 'mock', org: 'mock', key: 'mock' }]);
+    this.fromEnv.set('openai', parseCredentials('openai', env.OPENAI_API_KEYS ?? env.OPENAI_API_KEY));
+    this.fromEnv.set('anthropic', parseCredentials('anthropic', env.ANTHROPIC_API_KEYS ?? env.ANTHROPIC_API_KEY));
+    this.fromEnv.set('mock', [{ label: 'mock', org: 'mock', key: 'mock' }]);
+    for (const [provider, list] of this.fromEnv) this.pools.set(provider, list);
+  }
+
+  /** The keys from the admin app, already in order and without the paused ones. */
+  setPool(provider: string, added: Credential[]): void {
+    this.added.set(provider, added);
+    this.pools.set(provider, [...added, ...(this.fromEnv.get(provider) ?? [])]);
+  }
+
+  /** So that the admin app can show keys it does not manage. */
+  announceEnv(instance: string): void {
+    const list = [...this.fromEnv].filter(([p]) => p !== 'mock').flatMap(([provider, l]) => l.map(({ label, org }) => ({ provider, label, org })));
+    this.redis.pipeline().hset(keys.envKeys, instance, JSON.stringify({ at: new Date().toISOString(), keys: list })).expire(keys.envKeys, 3600).exec().catch(() => {});
+  }
+
+  /** A stored key that this gateway cannot open: another private key, or a row that was tampered with. */
+  notOpened(provider: string, label: string): void {
+    this.alert(`key:${label}`, 'critical', `The stored key ${label} of ${provider} cannot be opened on this server. Remove it and add it again.`);
   }
 
   configured = (provider: string): boolean => (this.pools.get(provider)?.length ?? 0) > 0;

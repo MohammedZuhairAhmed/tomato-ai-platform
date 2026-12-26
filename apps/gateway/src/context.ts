@@ -47,6 +47,8 @@ export interface Attempt {
   estimated: boolean;
   /** Started and neither finished nor failed. If the caller hangs up now, it is billed on an estimate. */
   open: boolean;
+  /** Of a call that worked: to the first content of a stream, or to the whole answer. */
+  ms?: number;
   /** The provider's own id for this call. Their support asks for it. */
   providerRequestId?: string;
 }
@@ -82,6 +84,10 @@ export interface RequestContext {
 
   /** `<route>/<policy>` or `<model>/<policy>`. */
   route: string;
+  /** `<id>@<revision>` of a custom policy, or empty. Part of the cache key, so an edited policy starts without old answers. */
+  policyRef: string;
+  /** The custom policy behind this request, for the comparison of an A/B test. */
+  policy: { id: string; version: number; arm: string } | null;
   requestedModel: string;
   candidates: Candidate[];
   attempts: Attempt[];
@@ -132,6 +138,8 @@ export function createContext(h: { traceparent?: string | undefined; requestId?:
     stream: false,
     prompt: null,
     route: '',
+    policyRef: '',
+    policy: null,
     requestedModel: '',
     candidates: [],
     attempts: [],

@@ -4,15 +4,16 @@
  * never committed without being announced, or announced without being committed.
  */
 import {
-  ApiError, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc, type KeyConfig,
-  newApiKey, newUlid, type Period, PERIODS, periodKey, type PiiConfig, type PromptConfig, PiiDetector, type RateCard, type Routing, sha256,
-  type TeamConfig, TOPICS,
+  ApiError, blendedUsd, BUILT_IN, checkFingerprint, type CheckResult, EMBEDDING_MODEL, type ModelCaps, type ProviderSettings, type Catalogue, catalogueFrom, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc,
+  isPolicyId, type KeyConfig, newApiKey, newUlid, orderModels, type Period, PERIODS, periodKey, type PiiConfig, POLICIES, type PolicyConfig, type PolicyDefinition, policyModels,
+  type PromptConfig, PiiDetector, type ProviderConfig, type RateCard, type Routing, selectCard, sha256, type ShadowConfig, type TeamConfig, TOPICS,
 } from '@tomato/shared';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { cleanUrl } from '@tomato/shared/address';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db, Executor, Tx } from './client.ts';
 import {
-  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PromptRow, prompts, promptEvents,
-  promptVersions, rateCards, type TeamRow, teams,
+  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PolicyRow, type PromptRow, prompts, promptEvents,
+  promptVersions, providerKeys, providerModels, providers, type ProviderModelRow, type ProviderRow, rateCards, routingPolicies, shadowTests, type ShadowTestRow, shadowVotes, type TeamRow, teams,
 } from './schema.ts';
 
 export interface Actor {
@@ -44,6 +45,7 @@ export function toTeamConfig(t: TeamRow): TeamConfig {
     created_via_eval_hook: t.createdViaEvalHook,
     expires_at: t.expiresAt?.toISOString() ?? null,
     deleted: t.deletedAt !== null,
+    shadow: t.shadow ?? null,
   };
 }
 
@@ -75,6 +77,25 @@ async function toPromptConfig(db: Executor, p: PromptRow): Promise<PromptConfig>
     revoked: p.revokedVersions,
   };
 }
+
+export const toPolicyConfig = (p: PolicyRow): PolicyConfig => ({ id: p.id, name: p.name, revision: p.revision, version: p.version, definition: p.definition, deleted: p.deletedAt !== null });
+
+/** With its models and with the names of its keys. The sealed keys themselves are not read here. */
+export async function toProviderConfigs(db: Executor, rows: ProviderRow[]): Promise<ProviderConfig[]> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((p) => p.id);
+  const { id, providerId, label, org, position, enabled } = providerKeys;
+  // One after the other, because a transaction has one connection.
+  const models = await db.select().from(providerModels).where(and(inArray(providerModels.providerId, ids), isNull(providerModels.deletedAt))).orderBy(asc(providerModels.createdAt), asc(providerModels.id));
+  const keyRows = await db.select({ id, providerId, label, org, position, enabled }).from(providerKeys).where(and(inArray(providerId, ids), isNull(providerKeys.removedAt))).orderBy(asc(position), asc(id));
+  return rows.map((p) => ({
+    id: p.id, name: p.name, kind: p.kind, base_url: p.baseUrl, access: p.access, enabled: p.enabled, settings: p.settings, revision: p.revision, deleted: p.deletedAt !== null,
+    models: models.filter((m) => m.providerId === p.id).map((m) => ({ id: m.id, upstream_id: m.upstreamId, quality_rank: m.qualityRank, default_ttfb_ms: m.defaultTtfbMs, caps: m.caps, enabled: m.enabled })),
+    keys: keyRows.filter((k) => k.providerId === p.id).map(({ providerId: _p, ...k }) => k),
+  }));
+}
+export const loadProviders = async (db: Executor): Promise<ProviderConfig[]> => toProviderConfigs(db, await db.select().from(providers).orderBy(asc(providers.createdAt), asc(providers.id)));
+export const loadCatalogue = async (db: Executor): Promise<Catalogue> => catalogueFrom(await loadProviders(db));
 
 const outbox = (tx: Tx, topic: string, key: string, payload: unknown) =>
   tx.insert(configOutbox).values({ topic, key, payload });
@@ -139,6 +160,7 @@ export async function createTeam(
   requireRole(actor, ['admin'], 'create teams');
   const cache = input.cache ?? DEFAULT_CACHE;
   return db.transaction(async (tx) => {
+    await checkRouting(tx, input.routing);
     const [team] = await tx
       .insert(teams)
       .values({
@@ -235,6 +257,8 @@ export async function updateTeam(
       }
       assertPiiConfig(patch.pii);
     }
+    if (patch.routing) await checkRouting(tx, patch.routing);
+    if (patch.allowedProviders) await checkAllowed(tx, patch.allowedProviders);
     const [after] = await tx
       .update(teams)
       .set({ ...patch, revision: sql`${teams.revision} + 1` })
@@ -747,7 +771,533 @@ export async function unrevokePromptVersion(
   });
 }
 
+// ---------- providers and their keys ----------
+
+async function lockProvider(tx: Tx, id: string): Promise<ProviderRow> {
+  const [p] = await tx.select().from(providers).where(and(eq(providers.id, id), isNull(providers.deletedAt))).for('update');
+  if (!p) throw new ApiError('not_found', `No provider with id ${id}`);
+  return p;
+}
+/** A provider, its models and its keys are one message with one revision. Every change to any of them ends here. */
+async function announceProvider(tx: Tx, id: string): Promise<ProviderConfig> {
+  const rows = await tx.update(providers).set({ revision: sql`${providers.revision} + 1` }).where(eq(providers.id, id)).returning();
+  const [config] = await toProviderConfigs(tx, rows);
+  await outbox(tx, TOPICS.providers, id, config);
+  return config as ProviderConfig;
+}
+
+export interface ProviderKeyInput {
+  /** Made by the caller, because the sealed text is bound to it. */
+  id: string;
+  name: string;
+  label: string;
+  org: string;
+  sealed: string;
+  enabled: boolean;
+  /** The address it was sealed for. */
+  baseUrl: string | null;
+}
+const MAX_PROVIDER_KEYS = 20;
+const activeKeys = (tx: Tx, providerId: string) =>
+  tx.select({ id: providerKeys.id, position: providerKeys.position }).from(providerKeys).where(and(eq(providerKeys.providerId, providerId), isNull(providerKeys.removedAt))).orderBy(asc(providerKeys.position), asc(providerKeys.id));
+
+/** The sealed text goes into this one column and nowhere else: not into the message, the audit row or the answer. */
+export async function addProviderKey(db: Db, providerId: string, input: ProviderKeyInput, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'add provider keys');
+  return db.transaction(async (tx) => {
+    const p = await lockProvider(tx, providerId);
+    if (p.baseUrl !== input.baseUrl) throw new ApiError('conflict', 'The address of this provider has just been changed. Enter the key again');
+    const keys = await activeKeys(tx, providerId);
+    if (keys.length >= MAX_PROVIDER_KEYS) throw new ApiError('conflict', `A provider can have at most ${MAX_PROVIDER_KEYS} keys`);
+    const { baseUrl: _b, ...values } = input;
+    await tx.insert(providerKeys).values({ ...values, providerId, position: (keys.at(-1)?.position ?? 0) + 1, createdBy: actor.name });
+    const { sealed: _s, id: key_id, ...shown } = values;
+    await audit(tx, actor, 'provider_key.add', providerId, { after: { key_id, ...shown } });
+    return announceProvider(tx, providerId);
+  });
+}
+
+async function lockKey(tx: Tx, providerId: string, keyId: string) {
+  await lockProvider(tx, providerId);
+  const { id, name, label, enabled } = providerKeys;
+  const [k] = await tx.select({ id, name, label, enabled }).from(providerKeys).where(and(eq(id, keyId), eq(providerKeys.providerId, providerId), isNull(providerKeys.removedAt)));
+  if (!k) throw new ApiError('not_found', 'No key with that id');
+  return k;
+}
+
+/** Pause a key, or use it again. */
+export async function switchProviderKey(db: Db, providerId: string, keyId: string, enabled: boolean, actor: Actor): Promise<{ label: string; provider: ProviderConfig }> {
+  requireRole(actor, ['admin'], 'change provider keys');
+  return db.transaction(async (tx) => {
+    const k = await lockKey(tx, providerId, keyId);
+    await tx.update(providerKeys).set({ enabled }).where(eq(providerKeys.id, keyId));
+    await audit(tx, actor, enabled ? 'provider_key.enable' : 'provider_key.pause', providerId, { before: { enabled: k.enabled }, after: { key_id: keyId, label: k.label, enabled } });
+    return { label: k.label, provider: await announceProvider(tx, providerId) };
+  });
+}
+
+/** `ids` is the whole new order. Whoever saw an older list has to look again first. */
+export async function orderProviderKeys(db: Db, providerId: string, ids: string[], expectedRevision: number, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'change provider keys');
+  return db.transaction(async (tx) => {
+    const p = await lockProvider(tx, providerId);
+    if (p.revision !== expectedRevision) throw changedMeanwhile('provider', p.revision);
+    const before = (await activeKeys(tx, providerId)).map((k) => k.id);
+    if ([...ids].sort().join() !== [...before].sort().join()) throw new ApiError('invalid_request', 'The order must name every key once', { param: 'ids' });
+    for (const [i, id] of ids.entries()) await tx.update(providerKeys).set({ position: i + 1 }).where(eq(providerKeys.id, id));
+    await audit(tx, actor, 'provider_key.order', providerId, { before, after: ids });
+    return announceProvider(tx, providerId);
+  });
+}
+
+/** Really gone: the sealed text is overwritten. The row stays, because the audit log points to it. */
+export async function removeProviderKey(db: Db, providerId: string, keyId: string, actor: Actor): Promise<{ label: string; provider: ProviderConfig }> {
+  requireRole(actor, ['admin'], 'remove provider keys');
+  return db.transaction(async (tx) => {
+    const k = await lockKey(tx, providerId, keyId);
+    await tx.update(providerKeys).set({ sealed: null, enabled: false, removedAt: new Date() }).where(eq(providerKeys.id, keyId));
+    await audit(tx, actor, 'provider_key.remove', providerId, { before: { key_id: keyId, name: k.name, label: k.label } });
+    return { label: k.label, provider: await announceProvider(tx, providerId) };
+  });
+}
+
+/** The built-in ones can only get keys. Everything else about them is in the code. */
+async function lockAdded(tx: Tx, id: string, expectedRevision?: number): Promise<ProviderRow> {
+  const p = await lockProvider(tx, id);
+  if (p.kind === 'builtin') throw new ApiError('conflict', `${p.name} is built in. Only its keys can be changed`);
+  if (expectedRevision !== undefined && p.revision !== expectedRevision) throw changedMeanwhile('provider', p.revision);
+  return p;
+}
+
+const allowedUrl = (text: string): string => {
+  try {
+    return cleanUrl(text);
+  } catch (e) {
+    throw new ApiError('invalid_request', (e as Error).message, { param: 'base_url' });
+  }
+};
+
+/** Starts switched off, for chosen teams only, without a key and without a model. */
+export async function createProvider(db: Db, input: { id: string; name: string; baseUrl: string; settings: ProviderSettings }, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'add providers');
+  // The names have a meaning in the chaos header, in metrics and in the stand-in.
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(input.id) || ['mock', 'all', 'none'].includes(input.id)) {
+    throw new ApiError('invalid_request', 'The id has 2 to 31 characters: a-z, 0-9 and dash, and starts with a letter', { param: 'id' });
+  }
+  const baseUrl = allowedUrl(input.baseUrl);
+  return db.transaction(async (tx) => {
+    await tx.insert(providers).values({ id: input.id, name: input.name, kind: 'openai_compatible', baseUrl, settings: input.settings, revision: 0 }).catch((e: unknown) => {
+      if (pgCode(e) === '23505') throw new ApiError('conflict', `The id "${input.id}" is taken. The id of a deleted provider is not used again, because old charges carry it`);
+      throw e;
+    });
+    await audit(tx, actor, 'provider.create', input.id, { after: { name: input.name, base_url: baseUrl, settings: input.settings } });
+    return announceProvider(tx, input.id);
+  });
+}
+
+/** A list names providers that exist, and at least one that is on. The lock keeps them from being deleted before the team is saved. */
+async function checkAllowed(tx: Tx, ids: string[]): Promise<void> {
+  const rows = await tx.select({ id: providers.id, enabled: providers.enabled }).from(providers).where(and(inArray(providers.id, ids), isNull(providers.deletedAt))).orderBy(asc(providers.id)).for('share');
+  // The mock is not in the table. It exists for load tests only.
+  const unknown = ids.find((id) => id !== 'mock' && !rows.some((r) => r.id === id));
+  if (unknown) throw new ApiError('invalid_request', `There is no provider called "${unknown}"`, { param: 'allowed_providers' });
+  if (!rows.some((r) => r.enabled) && !ids.includes('mock')) throw new ApiError('invalid_request', 'All of these providers are switched off, so the team could not send anything', { param: 'allowed_providers' });
+}
+
+/** Teams that could reach nothing any more if this provider were off. A team without a list always has the built-in ones. */
+async function assertTeamsKeepOne(tx: Tx, off: string, what: string): Promise<void> {
+  const on = new Set((await loadProviders(tx)).filter((p) => p.id !== off && p.enabled && !p.deleted && (p.kind === 'builtin' || p.models.some((m) => m.enabled))).map((p) => p.id));
+  const rows = await tx.select({ name: teams.name, allowed: teams.allowedProviders }).from(teams).where(and(isNull(teams.deletedAt), sql`${teams.allowedProviders} ? ${off}`));
+  const stuck = rows.filter((t) => t.allowed && !t.allowed.some((p) => on.has(p)));
+  if (stuck.length) throw new ApiError('conflict', `These teams would have no provider left: ${stuck.map((t) => t.name).join(', ')}. Allow them another one before you ${what}`);
+}
+
+/** Keys were typed in for one address. They are not sent to another one, so they are gone with the old address. */
+const dropKeys = (tx: Tx, providerId: string) =>
+  tx.update(providerKeys).set({ sealed: null, enabled: false, removedAt: new Date() }).where(and(eq(providerKeys.providerId, providerId), isNull(providerKeys.removedAt)));
+
+export interface ProviderPatch {
+  name?: string;
+  baseUrl?: string;
+  settings?: ProviderSettings;
+  access?: 'chosen' | 'all';
+  enabled?: boolean;
+}
+
+export async function updateProvider(db: Db, id: string, patch: ProviderPatch, expectedRevision: number, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'change providers');
+  const next = { ...patch, ...(patch.baseUrl === undefined ? {} : { baseUrl: allowedUrl(patch.baseUrl) }) };
+  return db.transaction(async (tx) => {
+    const p = await lockAdded(tx, id, expectedRevision);
+    const moved = next.baseUrl !== undefined && next.baseUrl !== p.baseUrl;
+    const models = await tx.select().from(providerModels).where(and(eq(providerModels.providerId, id), isNull(providerModels.deletedAt)));
+    if (moved) {
+      if (patch.enabled) throw new ApiError('invalid_request', 'A new address needs its keys and a check first. Save it, then switch the provider on', { param: 'enabled' });
+      next.enabled = false;
+      await dropKeys(tx, id);
+    }
+    // A model whose check does not fit the new settings goes off until it is checked again.
+    const now = { base_url: next.baseUrl ?? p.baseUrl, settings: next.settings ?? p.settings };
+    const outdated = models.filter((m) => m.enabled && !isChecked(now, m)).map((m) => m.id);
+    if (outdated.length) await tx.update(providerModels).set({ enabled: false }).where(inArray(providerModels.id, outdated));
+    const left = models.filter((m) => m.enabled && !outdated.includes(m.id));
+    if (patch.enabled && left.length === 0) throw new ApiError('conflict', 'Switch on a model first. That needs a check that has passed');
+    if (p.enabled && (next.enabled === false || left.length === 0)) await assertTeamsKeepOne(tx, id, 'switch it off');
+    await tx.update(providers).set(next).where(eq(providers.id, id));
+    const fields = Object.keys(next) as (keyof ProviderPatch)[];
+    await audit(tx, actor, 'provider.update', id, { before: Object.fromEntries(fields.map((k) => [k, p[k]])), after: { ...next, ...(moved ? { keys: 'removed, because the address changed' } : {}), ...(outdated.length ? { models_switched_off: outdated } : {}) } });
+    return announceProvider(tx, id);
+  });
+}
+
+/** Its row, its models and their prices stay, because old charges and traces point to them. */
+export async function deleteProvider(db: Db, id: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['admin'], 'delete providers');
+  await db.transaction(async (tx) => {
+    const p = await lockAdded(tx, id);
+    await assertTeamsKeepOne(tx, id, 'delete it');
+    await dropKeys(tx, id);
+    await tx.update(providerModels).set({ enabled: false, deletedAt: new Date() }).where(and(eq(providerModels.providerId, id), isNull(providerModels.deletedAt)));
+    await tx.update(providers).set({ enabled: false, deletedAt: new Date() }).where(eq(providers.id, id));
+    await audit(tx, actor, 'provider.delete', id, { before: { name: p.name, base_url: p.baseUrl } });
+    await announceProvider(tx, id);
+  });
+}
+
+// ---------- models of added providers ----------
+
+/** USD per million tokens. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cached?: number | undefined;
+  cacheWrite?: number | undefined;
+}
+export interface ModelInput {
+  upstreamId: string;
+  qualityRank: number;
+  defaultTtfbMs: number;
+  caps: ModelCaps;
+  price: ModelPrice;
+}
+const MAX_MODELS = 50;
+
+const isChecked = (p: { base_url: string | null; settings: ProviderSettings }, m: Pick<ProviderModelRow, 'upstreamId' | 'caps' | 'checkResult'>): boolean =>
+  m.checkResult?.ok === true && m.checkResult.fingerprint === checkFingerprint(p, { upstream_id: m.upstreamId, caps: m.caps });
+
+async function assertModelNameFree(tx: Tx, id: string): Promise<void> {
+  const taken = (why: string) => new ApiError('conflict', `"${id}" ${why}`, { param: 'id' });
+  if (BUILT_IN.find(id) || id === EMBEDDING_MODEL.id) throw taken('is already a model');
+  if (id === 'auto' || (POLICIES as readonly string[]).includes(id.toLowerCase().replaceAll('-', '_'))) throw taken('is a built-in name');
+  const [used] = await tx.select({ id: providerModels.id }).from(providerModels).where(eq(providerModels.id, id));
+  if (used) throw taken('is or was already a model. Names are not used again, because old charges carry them');
+  // A real model name wins over a route, so the route of that team would silently lose its traffic.
+  const routes = await tx.select({ name: teams.name }).from(teams).where(and(isNull(teams.deletedAt), sql`${teams.routing}->'routes' ? ${id}`)).limit(5);
+  if (routes.length) throw taken(`is a named route of: ${routes.map((t) => t.name).join(', ')}`);
+}
+
+export async function addModel(db: Db, providerId: string, input: ModelInput & { id: string }, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'add models');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(input.id)) throw new ApiError('invalid_request', 'Model names use letters, digits, dot, dash and underscore, and no slash', { param: 'id' });
+  return db.transaction(async (tx) => {
+    await lockAdded(tx, providerId);
+    await lockNames(tx);
+    await assertModelNameFree(tx, input.id);
+    const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(providerModels).where(and(eq(providerModels.providerId, providerId), isNull(providerModels.deletedAt)));
+    if ((n?.n ?? 0) >= MAX_MODELS) throw new ApiError('conflict', `A provider can have at most ${MAX_MODELS} models`);
+    const { price, ...values } = input;
+    await tx.insert(providerModels).values({ ...values, providerId });
+    await setPrice(tx, input.id, providerId, price, actor);
+    await audit(tx, actor, 'model.create', input.id, { after: { provider: providerId, ...values } });
+    return announceProvider(tx, providerId);
+  });
+}
+
+async function lockModel(tx: Tx, providerId: string, modelId: string, expectedRevision?: number): Promise<{ p: ProviderRow; m: ProviderModelRow }> {
+  const p = await lockAdded(tx, providerId, expectedRevision);
+  const [m] = await tx.select().from(providerModels).where(and(eq(providerModels.id, modelId), eq(providerModels.providerId, providerId), isNull(providerModels.deletedAt)));
+  if (!m) throw new ApiError('not_found', `No model called ${modelId}`);
+  return { p, m };
+}
+const providerOnOnlyThrough = async (tx: Tx, p: ProviderRow, modelId: string): Promise<boolean> =>
+  p.enabled && (await tx.select({ id: providerModels.id }).from(providerModels).where(and(eq(providerModels.providerId, p.id), eq(providerModels.enabled, true), sql`${providerModels.id} <> ${modelId}`)).limit(1)).length === 0;
+
+export async function updateModel(db: Db, providerId: string, modelId: string, patch: Partial<ModelInput> & { enabled?: boolean }, expectedRevision: number, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'change models');
+  return db.transaction(async (tx) => {
+    const { p, m } = await lockModel(tx, providerId, modelId, expectedRevision);
+    const { price, ...fields } = patch;
+    if (price) await setPrice(tx, modelId, providerId, price, actor);
+    const checked = isChecked({ base_url: p.baseUrl, settings: p.settings }, { ...m, ...fields });
+    if (fields.enabled && !checked) throw new ApiError('conflict', 'This model has not passed a check with its current settings');
+    const enabled = (fields.enabled ?? m.enabled) && checked;
+    if (m.enabled && !enabled && (await providerOnOnlyThrough(tx, p, modelId))) await assertTeamsKeepOne(tx, providerId, 'switch it off');
+    await tx.update(providerModels).set({ ...fields, enabled }).where(eq(providerModels.id, modelId));
+    if (Object.keys(fields).length || enabled !== m.enabled) {
+      const names = Object.keys(fields) as (keyof typeof fields)[];
+      await audit(tx, actor, 'model.update', modelId, { before: { ...Object.fromEntries(names.map((k) => [k, m[k]])), enabled: m.enabled }, after: { ...fields, enabled } });
+    }
+    return announceProvider(tx, providerId);
+  });
+}
+
+export async function deleteModel(db: Db, providerId: string, modelId: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['admin'], 'delete models');
+  await db.transaction(async (tx) => {
+    const { p, m } = await lockModel(tx, providerId, modelId);
+    if (m.enabled && (await providerOnOnlyThrough(tx, p, modelId))) await assertTeamsKeepOne(tx, providerId, 'delete it');
+    await tx.update(providerModels).set({ enabled: false, deletedAt: new Date() }).where(eq(providerModels.id, modelId));
+    await audit(tx, actor, 'model.delete', modelId, { before: { provider: providerId } });
+    await announceProvider(tx, providerId);
+  });
+}
+
+/** What the gateway found. It carries the fingerprint of what was tested, so a late result for older settings counts for nothing. */
+export async function recordModelCheck(db: Db, providerId: string, modelId: string, result: CheckResult, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'check models');
+  return db.transaction(async (tx) => {
+    await lockModel(tx, providerId, modelId);
+    await tx.update(providerModels).set({ checkedAt: new Date(), checkResult: result }).where(eq(providerModels.id, modelId));
+    await audit(tx, actor, 'model.check', modelId, { after: { ok: result.ok, failed: result.steps.filter((s) => !s.ok).map((s) => s.step) } });
+    return announceProvider(tx, providerId);
+  });
+}
+
+/**
+ * A price is never changed, it is followed by a new rate card. The new card has every model of the last
+ * one, deleted ones too, because a late event or a trace may still need them.
+ */
+async function setPrice(tx: Tx, modelId: string, provider: string, price: ModelPrice, actor: Actor): Promise<void> {
+  const usd = { input: price.input, cached: price.cached ?? price.input, cacheWrite: price.cacheWrite ?? price.input, output: price.output };
+  if (!Object.values(usd).every((n) => Number.isFinite(n) && n >= 0 && n <= 10_000)) throw new ApiError('invalid_request', 'A price is between 0 and 10,000 USD per million tokens', { param: 'price' });
+  // Two changes at the same moment: the second waits here and then copies the card of the first.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tomato:prices'))`);
+  const now = Date.now();
+  const last = selectCard((await tx.select().from(rateCards)).map(toRateCard), now);
+  const before = last.models[modelId]?.usd;
+  if (before && JSON.stringify(Object.entries(before).sort()) === JSON.stringify(Object.entries(usd).sort())) return;
+  const at = new Date(Math.max(now, Date.parse(last.effective_from) + 1));
+  const card: RateCard = { ...last, pricing_version: `${at.toISOString().slice(0, 10)}-${newUlid()}`, effective_from: at.toISOString(), models: { ...last.models, [modelId]: { provider, usd } } };
+  await tx.insert(rateCards).values({ pricingVersion: card.pricing_version, effectiveFrom: at, fxUsdInr: card.fx_usd_inr, markup: card.markup, models: card.models });
+  await outbox(tx, TOPICS.pricing, card.pricing_version, card);
+  await audit(tx, actor, 'pricing.model', modelId, { before, after: { usd, blended: blendedUsd(modelId, card), pricing_version: card.pricing_version } });
+}
+
+// ---------- routing policies ----------
+
+/** Held by whoever adds a route name or a model name, so that the same name cannot appear as both at once. */
+const lockNames = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('tomato:names'))`);
+
+/** The custom policies of a team exist, and none of its route names is the name of a model. */
+async function checkRouting(tx: Tx, routing: Routing): Promise<void> {
+  const names = Object.keys(routing.routes);
+  if (names.length) {
+    await lockNames(tx);
+    const [added] = await tx.select({ id: providerModels.id }).from(providerModels).where(inArray(providerModels.id, names)).limit(1);
+    const taken = names.find((n) => BUILT_IN.find(n)) ?? added?.id;
+    // A real model name always wins over a route, so this route would silently never be used.
+    if (taken) throw new ApiError('invalid_request', `"${taken}" is the name of a model, so it cannot be a route`, { param: 'routing' });
+  }
+  const wanted = [...new Set([routing.default, ...Object.values(routing.routes)].filter(isPolicyId))];
+  if (wanted.length === 0) return;
+  // The lock keeps a policy from being deleted before this team is saved.
+  const found = await tx.select({ id: routingPolicies.id }).from(routingPolicies).where(and(inArray(routingPolicies.id, wanted), isNull(routingPolicies.deletedAt))).orderBy(asc(routingPolicies.id)).for('share');
+  if (found.length < wanted.length) throw new ApiError('invalid_request', 'That routing policy does not exist any more', { param: 'routing' });
+}
+
+export interface PolicyInput {
+  name: string;
+  description: string;
+  definition: PolicyDefinition;
+}
+
+function checkPolicyName(name: string): void {
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) throw new ApiError('invalid_request', 'Policy names use a-z, 0-9, dot, dash and underscore', { param: 'name' });
+  if (name === 'auto' || (POLICIES as readonly string[]).includes(name.replaceAll('-', '_'))) throw new ApiError('invalid_request', `"${name}" is a built-in name`, { param: 'name' });
+}
+
+/** Its models exist, and at least one of them is on, has a price and is within the price limit. */
+async function checkDefinition(tx: Tx, definition: PolicyDefinition): Promise<void> {
+  const all = await loadProviders(tx);
+  const catalogue = catalogueFrom(all);
+  const known = new Set([...catalogue.policyModels.map((m) => m.id), ...all.filter((p) => !p.deleted).flatMap((p) => p.models.map((m) => m.id))]);
+  const unknown = policyModels(definition)?.find((id) => !known.has(id));
+  if (unknown) throw new ApiError('invalid_request', `There is no model called "${unknown}"`, { param: 'definition' });
+  const card = selectCard((await tx.select().from(rateCards)).map(toRateCard), Date.now());
+  const { order } = orderModels({ ...definition, others: false }, catalogue.policyModels, { card, latencyMs: () => undefined });
+  if (definition.kind === 'split' && order.length < 2) throw new ApiError('invalid_request', 'Both models of an A/B test must be switched on and have a price', { param: 'definition' });
+  if (order.length === 0) throw new ApiError('invalid_request', 'No model can be used with this policy. Choose other models or a higher price limit', { param: 'definition' });
+}
+
+const policyNameTaken = (name: string) => (e: unknown): never => {
+  if (pgCode(e) === '23505') throw new ApiError('conflict', `A policy called "${name}" already exists`);
+  throw e;
+};
+
+export async function createPolicy(db: Db, input: PolicyInput, actor: Actor): Promise<PolicyConfig> {
+  requireRole(actor, ['editor', 'admin'], 'create policies');
+  checkPolicyName(input.name);
+  return db.transaction(async (tx) => {
+    await checkDefinition(tx, input.definition);
+    const [row] = await tx.insert(routingPolicies).values({ id: `policy_${newUlid()}`, ...input, createdBy: actor.name }).returning().catch(policyNameTaken(input.name));
+    const config = toPolicyConfig(row as PolicyRow);
+    await outbox(tx, TOPICS.policies, config.id, config);
+    await audit(tx, actor, 'policy.create', config.id, { after: input });
+    return config;
+  });
+}
+
+async function lockPolicy(tx: Tx, id: string): Promise<PolicyRow> {
+  const [p] = await tx.select().from(routingPolicies).where(and(eq(routingPolicies.id, id), isNull(routingPolicies.deletedAt))).for('update');
+  if (!p) throw new ApiError('not_found', `No policy with id ${id}`);
+  return p;
+}
+const changedMeanwhile = (what: string, revision: number) => new ApiError('conflict', `Someone else changed this ${what}. Reload it and try again`, { extra: { revision } });
+
+/** Postgres gives the fields of a JSON value back in an order of its own. */
+const sameJson = (a: unknown, b: unknown): boolean => {
+  const sorted = (_: string, v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
+};
+
+/** Ends an A/B test: everyone gets `model`, and the other one stays as the first spare. No team has to be changed. */
+export async function endSplit(db: Db, id: string, model: string, expectedRevision: number, actor: Actor): Promise<PolicyConfig> {
+  requireRole(actor, ['editor', 'admin'], 'end A/B tests');
+  const [p] = await db.select().from(routingPolicies).where(and(eq(routingPolicies.id, id), isNull(routingPolicies.deletedAt)));
+  if (!p) throw new ApiError('not_found', `No policy with id ${id}`);
+  const models = p.definition.kind === 'split' ? p.definition.arms.map((a) => a.model) : [];
+  if (!models.includes(model)) throw new ApiError('conflict', 'This policy is not an A/B test with that model');
+  const definition: PolicyDefinition = { kind: 'ordered', models: [model, ...models.filter((m) => m !== model)], others: p.definition.others, max_usd_per_m: null, max_first_byte_ms: null };
+  // The revision is compared under the lock, so nothing can have changed since the read above.
+  return updatePolicy(db, id, { definition }, expectedRevision, actor, 'policy.end_test');
+}
+
+export async function updatePolicy(db: Db, id: string, patch: Partial<PolicyInput>, expectedRevision: number, actor: Actor, action = 'policy.update'): Promise<PolicyConfig> {
+  requireRole(actor, ['editor', 'admin'], 'change policies');
+  if (patch.name !== undefined) checkPolicyName(patch.name);
+  return db.transaction(async (tx) => {
+    const before = await lockPolicy(tx, id);
+    if (before.revision !== expectedRevision) throw changedMeanwhile('policy', before.revision);
+    if (patch.definition) await checkDefinition(tx, patch.definition);
+    const version = before.version + (patch.definition && !sameJson(patch.definition, before.definition) ? 1 : 0);
+    const [row] = await tx
+      .update(routingPolicies)
+      .set({ ...patch, version, revision: before.revision + 1, updatedAt: new Date() })
+      .where(eq(routingPolicies.id, id))
+      .returning()
+      .catch(policyNameTaken(patch.name ?? before.name));
+    const config = toPolicyConfig(row as PolicyRow);
+    await outbox(tx, TOPICS.policies, id, config);
+    const fields = Object.keys(patch) as (keyof PolicyInput)[];
+    await audit(tx, actor, action, id, { before: Object.fromEntries(fields.map((k) => [k, before[k]])), after: patch });
+    return config;
+  });
+}
+
+/** Names of the teams whose default or named routes use one of these policies, by policy. */
+export async function policyUsers(db: Executor): Promise<Map<string, { id: string; name: string }[]>> {
+  const rows = await db.execute<{ policy: string; id: string; name: string }>(sql`
+    select distinct p.policy, t.id, t.name
+    from teams t, lateral (select t.routing->>'default' as policy union all select value from jsonb_each_text(coalesce(t.routing->'routes', '{}'::jsonb))) p
+    where t.deleted_at is null and starts_with(p.policy, 'policy_')
+    order by t.name`);
+  const out = new Map<string, { id: string; name: string }[]>();
+  for (const { policy, id, name } of rows.rows) out.set(policy, [...(out.get(policy) ?? []), { id, name }]);
+  return out;
+}
+
+export async function deletePolicy(db: Db, id: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['editor', 'admin'], 'delete policies');
+  await db.transaction(async (tx) => {
+    const before = await lockPolicy(tx, id);
+    const users = (await policyUsers(tx)).get(id) ?? [];
+    if (users.length) throw new ApiError('conflict', `This policy is still used by: ${users.map((t) => t.name).join(', ')}`);
+    const [row] = await tx.update(routingPolicies).set({ deletedAt: new Date(), revision: before.revision + 1, updatedAt: new Date() }).where(eq(routingPolicies.id, id)).returning();
+    await outbox(tx, TOPICS.policies, id, toPolicyConfig(row as PolicyRow));
+    await audit(tx, actor, 'policy.delete', id, { before: { name: before.name } });
+  });
+}
+
+// ---------- shadow tests ----------
+
+export interface ShadowInput {
+  teamId: string;
+  modelId: string;
+  percent: number;
+  dailyLimitInr: number;
+  endsAt: Date;
+}
+const MAX_SHADOW_DAYS = 7;
+
+/** Copies a share of a team's requests to another model, to measure it. Only for admins: it costs extra and sends prompts to a second company. */
+export async function startShadowTest(db: Db, input: ShadowInput, actor: Actor): Promise<{ id: string; team: TeamConfig }> {
+  requireRole(actor, ['admin'], 'start shadow tests');
+  const bad = (message: string, param: string) => new ApiError('invalid_request', message, { param });
+  if (!Number.isInteger(input.percent) || input.percent < 1 || input.percent > 100) throw bad('The share is a whole number from 1 to 100', 'percent');
+  if (!(input.dailyLimitInr > 0)) throw bad('A daily limit above zero is needed', 'daily_limit_inr');
+  const ahead = input.endsAt.getTime() - Date.now();
+  if (!(ahead > 0) || ahead > MAX_SHADOW_DAYS * 86_400_000 + 60_000) throw bad(`A shadow test ends within ${MAX_SHADOW_DAYS} days`, 'ends_at');
+  return db.transaction(async (tx) => {
+    const team = await lockTeam(tx, input.teamId);
+    if (team.createdViaEvalHook) throw new ApiError('conflict', 'Teams made by the test hook have no shadow tests');
+    if (team.shadow && Date.parse(team.shadow.ends_at) > Date.now()) throw new ApiError('conflict', 'This team already has a running shadow test. End it first');
+    const catalogue = await loadCatalogue(tx);
+    const model = catalogue.policyModels.find((m) => m.id === input.modelId);
+    const card = selectCard((await tx.select().from(rateCards)).map(toRateCard), Date.now());
+    // A model of an added provider can only be switched on after its check has passed.
+    if (!model || !card.models[input.modelId]) throw bad(`"${input.modelId}" is not a model that is switched on and has a price`, 'model');
+    // An explicit list is a promise about where the data of this team goes.
+    if (team.allowedProviders && !team.allowedProviders.includes(model.provider)) throw bad(`${team.name} may not send anything to ${model.provider}. Its list of allowed providers says so`, 'model');
+    // One whose time was over is only closed now, because nobody was there.
+    if (team.shadow) await tx.update(shadowTests).set({ enabled: false, endedAt: sql`least(${shadowTests.endsAt}, now())` }).where(eq(shadowTests.id, team.shadow.id));
+    const id = `shadow_${newUlid()}`;
+    const dailyLimitMc = inrToMc(input.dailyLimitInr);
+    await tx.insert(shadowTests).values({ id, teamId: team.id, modelId: input.modelId, percent: input.percent, dailyLimitMc, endsAt: input.endsAt, createdBy: actor.name });
+    const config = await setShadow(tx, team.id, { id, model: input.modelId, percent: input.percent, daily_limit_mc: dailyLimitMc, ends_at: input.endsAt.toISOString() });
+    await audit(tx, actor, 'shadow.start', id, { after: { team: team.id, model: input.modelId, provider: model.provider, percent: input.percent, daily_limit_inr: input.dailyLimitInr, ends_at: input.endsAt.toISOString() } });
+    return { id, team: config };
+  });
+}
+
+async function setShadow(tx: Tx, teamId: string, shadow: ShadowConfig | null): Promise<TeamConfig> {
+  const [row] = await tx.update(teams).set({ shadow, revision: sql`${teams.revision} + 1` }).where(eq(teams.id, teamId)).returning();
+  const config = toTeamConfig(row as TeamRow);
+  await outbox(tx, TOPICS.teams, teamId, config);
+  return config;
+}
+
+export async function endShadowTest(db: Db, id: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['admin'], 'end shadow tests');
+  await db.transaction(async (tx) => {
+    const [found] = await tx.select().from(shadowTests).where(eq(shadowTests.id, id));
+    if (!found) throw new ApiError('not_found', `No shadow test with id ${id}`);
+    const team = await lockTeam(tx, found.teamId);
+    const [ended] = await tx.update(shadowTests).set({ enabled: false, endedAt: new Date() }).where(and(eq(shadowTests.id, id), eq(shadowTests.enabled, true))).returning();
+    if (!ended) throw new ApiError('conflict', 'This shadow test has already ended');
+    if (team.shadow?.id === id) await setShadow(tx, team.id, null);
+    await audit(tx, actor, 'shadow.end', id, { after: { team: team.id, model: found.modelId } });
+  });
+}
+
+/** One vote per person and pair. The first one counts, because it was given without knowing the names. */
+export async function voteShadow(db: Db, testId: string, traceId: string, choice: 'real' | 'shadow' | 'same', actor: Actor): Promise<void> {
+  requireRole(actor, ['editor', 'admin'], 'compare answers');
+  const saved = await db.insert(shadowVotes).values({ testId, traceId, voter: actor.name, choice }).onConflictDoNothing().returning();
+  if (saved.length === 0) throw new ApiError('conflict', 'You have already compared these two answers');
+}
+
+/** It can also have ended by itself, when its time was over. */
+export const isShadowRunning = (t: Pick<ShadowTestRow, 'enabled' | 'endsAt'>): boolean => t.enabled && t.endsAt.getTime() > Date.now();
+
 // ---------- pricing ----------
+
+export const toRateCard = (r: typeof rateCards.$inferSelect): RateCard => ({
+  pricing_version: r.pricingVersion,
+  effective_from: r.effectiveFrom.toISOString(),
+  fx_usd_inr: r.fxUsdInr,
+  markup: r.markup,
+  models: r.models,
+});
 
 export async function addRateCard(db: Db, card: RateCard, actor: Actor): Promise<void> {
   requireRole(actor, ['admin'], 'change prices');

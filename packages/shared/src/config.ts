@@ -7,11 +7,18 @@ import { DEFAULT_PII } from './pii/detectors.ts';
  */
 export const POLICIES = ['cheapest', 'fastest', 'best_quality'] as const;
 export type Policy = (typeof POLICIES)[number];
+/** The id of a custom policy, see policy.ts. */
+export type PolicyId = `policy_${string}`;
+export const isPolicyId = (s: string): s is PolicyId => /^policy_[0-9A-Z]{26}$/.test(s);
+
+/** Teams refer to a custom policy by its id, so renaming it changes nothing for them. */
+const policyChoice = z.union([z.enum(POLICIES), z.custom<PolicyId>((v) => typeof v === 'string' && isPolicyId(v), 'Not a policy')]);
+export type PolicyChoice = z.infer<typeof policyChoice>;
 
 export const routingSchema = z.object({
-  default: z.enum(POLICIES),
+  default: policyChoice,
   /** Named routes: a request picks one by sending its name as `model`. */
-  routes: z.record(z.string(), z.enum(POLICIES)).default({}),
+  routes: z.record(z.string(), policyChoice).default({}),
 });
 export type Routing = z.infer<typeof routingSchema>;
 
@@ -27,6 +34,17 @@ export const piiConfigSchema = z.object({
   allow: z.array(z.object({ type: z.enum(['exact', 'pattern']), value: z.string().min(1).max(200) })).max(10),
   disabled: z.array(z.enum(['AADHAAR', 'PAN', 'PHONE', 'EMAIL'])),
 });
+
+/** The running shadow test of a team. It travels with the team, so it is live as fast as any other setting and an older gateway ignores it. */
+export const shadowConfigSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  percent: z.number().int().min(1).max(100),
+  daily_limit_mc: z.number(),
+  /** Compared with the gateway's own clock, so a test ends even if nobody is there. */
+  ends_at: z.string(),
+});
+export type ShadowConfig = z.infer<typeof shadowConfigSchema>;
 
 export const teamConfigSchema = z.object({
   id: z.string(),
@@ -48,6 +66,7 @@ export const teamConfigSchema = z.object({
   created_via_eval_hook: z.boolean(),
   expires_at: z.string().nullable(),
   deleted: z.boolean(),
+  shadow: shadowConfigSchema.nullable().optional(),
 });
 export type TeamConfig = z.infer<typeof teamConfigSchema>;
 

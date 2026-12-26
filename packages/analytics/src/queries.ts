@@ -112,6 +112,10 @@ export interface TraceRow {
   usage_estimated: boolean;
   key_prefix: string;
   user: string;
+  /** Missing in rows that a worker has not upgraded yet. */
+  policy_id?: string;
+  policy_version?: number;
+  arm?: string;
 }
 
 export const listTraces = (
@@ -126,6 +130,121 @@ export const listTraces = (
      ORDER BY ts DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
     { ...params(r), provider: r.provider ?? '', limit: Math.min(r.limit ?? 50, 500), offset: r.offset ?? 0 },
   );
+
+// ---------- A/B tests ----------
+
+/** One side of a test. Speed, tokens and cost count only what the side's own model answered without the cache. */
+export interface SplitSide {
+  arm: string;
+  requests: number;
+  /** Answered by the side's own model, cache hits included. */
+  own: number;
+  errors: number;
+  fallbacks: number;
+  cache_hits: number;
+  /** The requests that the numbers below are made of. */
+  measured: number;
+  stream_p50_ms: number | null;
+  stream_p95_ms: number | null;
+  full_p50_ms: number | null;
+  full_p95_ms: number | null;
+  tokens_out: number | null;
+  cost_mc: number | null;
+}
+const OF_TEST = `policy_id = {policy:String} AND arm != '' AND NOT chaos`;
+const OWN = 'model = arm AND status < 400';
+const MEASURED = `${OWN} AND cache != 'hit'`;
+
+export const splitReport = (ch: ClickHouseClient, r: Range & { policyId: string; version: number }): Promise<SplitSide[]> =>
+  rows(
+    ch,
+    `SELECT arm, count() AS requests, countIf(${OWN}) AS own, countIf(${IS_ERROR}) AS errors, countIf(fallback) AS fallbacks, countIf(cache = 'hit') AS cache_hits,
+       countIf(${MEASURED}) AS measured,
+       quantileExactIf(0.5)(ttfb_ms, stream AND ${MEASURED}) AS stream_p50_ms, quantileExactIf(0.95)(ttfb_ms, stream AND ${MEASURED}) AS stream_p95_ms,
+       quantileExactIf(0.5)(latency_ms, NOT stream AND ${MEASURED}) AS full_p50_ms, quantileExactIf(0.95)(latency_ms, NOT stream AND ${MEASURED}) AS full_p95_ms,
+       avgIf(tokens_out, ${MEASURED}) AS tokens_out, avgIf(cost_mc, ${MEASURED}) AS cost_mc
+     FROM requests FINAL WHERE ${WHERE} AND ${OF_TEST} AND policy_version = {version:UInt32} GROUP BY arm ORDER BY arm`,
+    { ...params(r), policy: r.policyId, version: r.version },
+  );
+
+/** Every version of a policy that had a test, newest first. */
+export const splitVersions = (ch: ClickHouseClient, policyId: string): Promise<{ version: number; arms: string[]; requests: number; first: string; last: string }[]> =>
+  rows(ch, `SELECT policy_version AS version, arraySort(groupUniqArray(arm)) AS arms, count() AS requests, toString(min(ts)) AS first, toString(max(ts)) AS last FROM requests FINAL WHERE ${OF_TEST} GROUP BY version ORDER BY version DESC LIMIT 50`, { policy: policyId });
+
+// ---------- shadow tests ----------
+
+/** One real model against the candidate. Streams and full answers apart, because their times measure different things. */
+export interface ShadowSide {
+  real_model: string;
+  stream: boolean;
+  copies: number;
+  real_p50_ms: number;
+  real_p95_ms: number;
+  shadow_p50_ms: number;
+  shadow_p95_ms: number;
+  real_tokens_out: number;
+  shadow_tokens_out: number;
+  /** Sums, so that they can be added up. */
+  real_cost_mc: number;
+  shadow_cost_mc: number;
+  json_asked: number;
+  real_json_valid: number;
+  shadow_json_valid: number;
+  tools_asked: number;
+  same_tools: number;
+}
+
+export const shadowReport = (ch: ClickHouseClient, testId: string): Promise<ShadowSide[]> =>
+  rows(
+    ch,
+    `SELECT real_model, stream, count() AS copies,
+       quantileExact(0.5)(r.real_ms) AS real_p50_ms, quantileExact(0.95)(r.real_ms) AS real_p95_ms, quantileExact(0.5)(r.shadow_ms) AS shadow_p50_ms, quantileExact(0.95)(r.shadow_ms) AS shadow_p95_ms,
+       avg(r.real_tokens_out) AS real_tokens_out, avg(r.shadow_tokens_out) AS shadow_tokens_out, sum(r.real_cost_mc) AS real_cost_mc, sum(r.shadow_cost_mc) AS shadow_cost_mc,
+       countIf(isNotNull(r.shadow_json_valid)) AS json_asked, countIf(ifNull(r.real_json_valid, false)) AS real_json_valid, countIf(ifNull(r.shadow_json_valid, false)) AS shadow_json_valid,
+       countIf(isNotNull(r.same_tools)) AS tools_asked, countIf(ifNull(r.same_tools, false)) AS same_tools
+     FROM (SELECT * FROM shadow_results FINAL WHERE test_id = {test:String} AND outcome = 'ok') AS r GROUP BY real_model, stream ORDER BY copies DESC`,
+    { test: testId },
+  );
+
+export const shadowOutcomes = (ch: ClickHouseClient, testId: string): Promise<{ outcome: string; reason: string; n: number }[]> =>
+  rows(ch, 'SELECT outcome, reason, count() AS n FROM shadow_results FINAL WHERE test_id = {test:String} GROUP BY outcome, reason ORDER BY n DESC LIMIT 100', { test: testId });
+
+export interface ShadowPair {
+  trace_id: string;
+  /** The messages with placeholders, as JSON. */
+  input: string;
+  real: string;
+  shadow: string;
+  real_model: string;
+  shadow_model: string;
+}
+/** Pairs of stored answers, newest first. The real one is in `payloads`, where it always was. One per trace. */
+export const shadowPairs = (ch: ClickHouseClient, testId: string, limit = 200): Promise<ShadowPair[]> =>
+  rows(
+    ch,
+    `SELECT s.trace_id AS trace_id, any(p.input) AS input, any(p.output) AS real, any(s.answer) AS shadow, any(s.real_model) AS real_model, any(s.shadow_model) AS shadow_model
+     FROM (SELECT * FROM shadow_results FINAL WHERE test_id = {test:String} AND outcome = 'ok' AND answer != '' ORDER BY ts DESC LIMIT 1 BY trace_id LIMIT {limit:UInt32}) AS s
+     INNER JOIN (SELECT * FROM payloads FINAL WHERE trace_id IN (SELECT trace_id FROM shadow_results WHERE test_id = {test:String} AND outcome = 'ok')) AS p ON p.trace_id = s.trace_id AND p.span_id = s.span_id
+     WHERE p.output != '' GROUP BY trace_id ORDER BY max(s.ts) DESC`,
+    { test: testId, limit },
+  );
+
+export interface ShadowCopy {
+  test_id: string;
+  span_id: string;
+  shadow_provider: string;
+  shadow_model: string;
+  outcome: string;
+  reason: string;
+  shadow_ms: number;
+  shadow_cost_mc: number;
+}
+export const shadowOfTrace = (ch: ClickHouseClient, traceId: string): Promise<ShadowCopy[]> =>
+  rows(ch, "SELECT test_id, span_id, shadow_provider, shadow_model, outcome, reason, shadow_ms, shadow_cost_mc FROM shadow_results FINAL WHERE trace_id = {trace:String} AND outcome != 'skipped' ORDER BY ts LIMIT 50", { trace: traceId });
+
+/** Tokens a team used at providers in a period, for an estimate. */
+export const tokensOfTeam = async (ch: ClickHouseClient, r: Range): Promise<{ tokens_in: number; tokens_out: number; requests: number }> =>
+  (await rows<{ tokens_in: number; tokens_out: number; requests: number }>(ch, `SELECT sum(tokens_in) AS tokens_in, sum(tokens_out) AS tokens_out, count() AS requests FROM requests FINAL WHERE ${WHERE} AND status = 200 AND cache != 'hit' AND NOT chaos`, params(r)))[0] ?? { tokens_in: 0, tokens_out: 0, requests: 0 };
 
 export interface TraceSpan {
   span_id: string;

@@ -1,4 +1,4 @@
-import type { TraceRow } from '@tomato/analytics';
+import type { ShadowCopy, TraceRow } from '@tomato/analytics';
 import type { LedgerLine } from '@tomato/db';
 import { formatInr } from '@tomato/shared/money';
 import Link from 'next/link';
@@ -7,7 +7,7 @@ import { Badge, Card, Empty, fmtCredits, fmtInt, fmtMs } from './ui.tsx';
 import { LocalTime } from './widgets.tsx';
 
 /** One trace: a card per gateway request, then every span as a waterfall. Opening a row needs no script. */
-export function TraceView({ requests, spans, charges = [], isPublic = false }: { requests: TraceRow[]; spans: Parameters<typeof orderSpans>[0]; charges?: LedgerLine[]; isPublic?: boolean }) {
+export function TraceView({ requests, spans, charges = [], copies = [], isPublic = false }: { requests: TraceRow[]; spans: Parameters<typeof orderSpans>[0]; charges?: LedgerLine[]; copies?: ShadowCopy[]; isPublic?: boolean }) {
   const nodes = orderSpans(spans);
   const start = Math.min(...spans.map((s) => s.start_ms));
   const total = Math.max(1, ...spans.map((s) => s.start_ms + s.duration_ms - start));
@@ -27,8 +27,41 @@ export function TraceView({ requests, spans, charges = [], isPublic = false }: {
       {requests.map((r) => (
         <RequestCard key={r.request_id} r={r} isPublic={isPublic} />
       ))}
+      {copies.map((c) => (
+        <ShadowBox key={`${c.test_id}/${c.span_id}`} c={c} />
+      ))}
       {charges.length > 0 && <Charges lines={charges} />}
     </>
+  );
+}
+
+/** Apart from the timeline: it ran after the answer, and the caller never saw it. */
+function ShadowBox({ c }: { c: ShadowCopy }) {
+  return (
+    <Card title="Shadow copy" actions={c.outcome === 'ok' ? <Badge tone="good" icon="✓">ok</Badge> : <Badge tone="warn" icon="!">{c.reason}</Badge>}>
+      <dl className="kv">
+        <div>
+          <dt>Sent to</dt>
+          <dd>
+            {c.shadow_model} ({c.shadow_provider})
+          </dd>
+        </div>
+        <div>
+          <dt>Time</dt>
+          <dd>{c.outcome === 'ok' ? fmtMs(c.shadow_ms) : '–'}</dd>
+        </div>
+        <div>
+          <dt>Cost, paid by the platform</dt>
+          <dd>{formatInr(Number(c.shadow_cost_mc))}</dd>
+        </div>
+        <div>
+          <dt>Test</dt>
+          <dd>
+            <Link href={`/policies/shadow/${c.test_id}`}>Report</Link>
+          </dd>
+        </div>
+      </dl>
+    </Card>
   );
 }
 
@@ -157,6 +190,7 @@ function RequestCard({ r, isPublic }: { r: TraceRow; isPublic: boolean }) {
     ['Redacted', redactions.length ? redactions.join(', ') : 'nothing'],
     ['Pricing version', r.pricing_version || '–'],
   ];
+  if (!isPublic && r.policy_id) facts.push(['Policy', <Link key="p" href={`/policies/${r.policy_id}`}>{`version ${r.policy_version}`}</Link>], ...(r.arm ? ([['Side of the A/B test', r.arm]] as [string, React.ReactNode][]) : []));
   if (!isPublic) facts.push(['Key', `${r.key_prefix}…`], ['End user', r.user || '–']);
   return (
     <Card

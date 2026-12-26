@@ -56,7 +56,7 @@ export interface OpenStream {
   release(): void;
 }
 
-const hasContent = (c: ChatChunk): boolean => {
+export const hasContent = (c: ChatChunk): boolean => {
   const choice = c.choices[0];
   return Boolean(choice && (choice.delta.content || choice.delta.tool_calls?.length || choice.delta.refusal || choice.finish_reason));
 };

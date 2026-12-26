@@ -43,7 +43,11 @@ export function prepareOutputCheck(ctx: RequestContext): OutputCheck | null {
   if (!ctx.req.response_format && ctx.team.output_schema && !ctx.req.tools?.length) {
     ctx.req = { ...ctx.req, response_format: { type: 'json_schema', json_schema: { name: 'team_output', schema: ctx.team.output_schema } } };
   }
-  const format = ctx.req.response_format;
+  return checkFor(ctx.req.response_format);
+}
+
+/** The check that belongs to a `response_format`, or null when no JSON was asked for. */
+export function checkFor(format: ChatRequest['response_format']): OutputCheck | null {
   if (format?.type === 'json_object') return (v) => (v && typeof v === 'object' && !Array.isArray(v) ? null : 'the answer must be a JSON object');
   if (format?.type !== 'json_schema') return null;
   const validate = compileSchema((format as { json_schema: { schema: object } }).json_schema.schema);

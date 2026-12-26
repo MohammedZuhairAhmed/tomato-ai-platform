@@ -8,6 +8,8 @@ import { Badge, Card, Empty, fmtInt, fmtPct, Meter, Money } from '@/components/u
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { getTeam, type TeamDetail } from '@/lib/data.ts';
+import { policyOptions } from '@/lib/policies.ts';
+import { refreshKnown } from '@/lib/providers.ts';
 import { providers } from '@/lib/schemas.ts';
 
 export const metadata: Metadata = { title: 'Team' };
@@ -20,6 +22,10 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
   const detail = await getTeam((await params).id);
   if (!detail) notFound();
   const { team } = detail;
+  const catalogue = await refreshKnown();
+  const enabled = new Set(catalogue.providers.map((p) => p.id));
+  const options = providers().map((id) => ({ id, open: id === 'mock' || catalogue.openProviders.includes(id), enabled: id === 'mock' || enabled.has(id) }));
+  const policies = await policyOptions(team.allowed_providers);
   const admin = role === 'admin';
   return (
     <>
@@ -57,9 +63,14 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
       </div>
       <Budgets detail={detail} admin={admin} />
       <Keys detail={detail} admin={admin} />
+      {team.shadow && new Date(team.shadow.ends_at) > new Date() && (
+        <p className="note">
+          A <Link href={`/policies/shadow/${team.shadow.id}`}>shadow test</Link> is running: copies of {team.shadow.percent}% of this team's requests go to {team.shadow.model}, with placeholders in place of personal data, until <LocalTime at={team.shadow.ends_at} />.
+        </p>
+      )}
       <div className="grid2">
         <div className="stack" style={{ gap: 16 }}>
-          <RoutingForm key={keyOf(team.routing)} team={team} role={role} />
+          <RoutingForm key={keyOf(team.routing)} team={team} role={role} custom={policies} />
           <LimitsForm key={keyOf(team.rpm, team.tpm, team.max_output_tokens)} team={team} role={role} />
           <CacheForm
             key={keyOf(team.cache)}
@@ -86,7 +97,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
             key={keyOf(team.registry_only, team.pii_rehydrate, team.payload_logging, team.allowed_providers, team.output_schema)}
             team={team}
             role={role}
-            providers={providers()}
+            providers={options}
           />
         </div>
       </div>

@@ -18,9 +18,24 @@ no password), `STANDIN_TTFB_MS` (5), `STANDIN_CHUNK_MS` (1).
 | `POST /openai/v1/chat/completions` | `gpt-6-luna`, `gpt-6-sol` |
 | `POST /openai/v1/embeddings` | `text-embedding-3-small`, float and base64 |
 | `POST /anthropic/v1/messages` | `claude-haiku-5-5`, `claude-sonnet-5-6` |
+| `POST /compat/<provider id>/v1/chat/completions` | any model name; plays the providers that an admin adds, see below |
+| `GET /compat/<provider id>/v1/models` | a list with one entry |
 | `GET/POST/DELETE /_control` | faults, see below |
 | `GET/DELETE /_requests?provider=&limit=` | the last 500 requests, oldest first, keys cut to 4 characters |
 | `GET /healthz` | |
+
+## Added providers
+
+`/compat/<provider id>/v1` answers like a simple server with the OpenAI format, and is strict where such servers differ
+from OpenAI: 400 for `reasoning_effort`, for the role `developer`, and for the wrong name of the output limit. Faults and
+`/_requests` work with the provider id. Some model names have a meaning:
+
+| Model | Plays |
+|---|---|
+| `no-usage` | a server that never says how many tokens it used |
+| `leaks-key` | a 500 that repeats the whole key in its text |
+| `redirects` | a redirect to another address |
+| `mct-...` | a server that takes `max_completion_tokens`. All others take `max_tokens` |
 
 ## How the fake models answer
 
