@@ -335,7 +335,7 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
 function CheckResult({ m }: { m: ModelView }) {
   if (!m.check) return <span className="muted">not checked yet</span>;
   return (
-    <div className="stack" style={{ gap: 4 }}>
+    <div className="stack" style={{ gap: 4, minWidth: 220 }}>
       <span>
         {!m.check_is_current ? <Badge tone="warn" icon="!">Settings changed since</Badge> : m.check.ok ? <Badge tone="good" icon="✓">Passed</Badge> : <Badge tone="bad" icon="✕">Failed</Badge>}{' '}
         {m.checked_at && (

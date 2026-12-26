@@ -208,6 +208,7 @@ function PreviewCard({ definition }: { definition: PolicyDefinition | null }) {
   return (
     <Card title="The order right now" flush>
       {!body && <p className="empty">Finish the settings to see the order.</p>}
+      {body && !state.preview && !state.error && <p className="empty">Loading…</p>}
       {body && state.error && (
         <p className="note bad" role="alert" style={{ margin: 14 }}>
           {state.error}
