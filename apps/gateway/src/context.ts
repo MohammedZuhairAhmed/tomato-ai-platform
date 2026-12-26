@@ -82,6 +82,8 @@ export interface RequestContext {
 
   /** `<route>/<policy>` or `<model>/<policy>`. */
   route: string;
+  /** `<id>@<revision>` of a custom policy, or empty. Part of the cache key, so an edited policy starts without old answers. */
+  policyRef: string;
   requestedModel: string;
   candidates: Candidate[];
   attempts: Attempt[];
@@ -132,6 +134,7 @@ export function createContext(h: { traceparent?: string | undefined; requestId?:
     stream: false,
     prompt: null,
     route: '',
+    policyRef: '',
     requestedModel: '',
     candidates: [],
     attempts: [],

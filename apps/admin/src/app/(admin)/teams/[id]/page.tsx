@@ -8,6 +8,7 @@ import { Badge, Card, Empty, fmtInt, fmtPct, Meter, Money } from '@/components/u
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { getTeam, type TeamDetail } from '@/lib/data.ts';
+import { policyOptions } from '@/lib/policies.ts';
 import { providers } from '@/lib/schemas.ts';
 
 export const metadata: Metadata = { title: 'Team' };
@@ -20,6 +21,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
   const detail = await getTeam((await params).id);
   if (!detail) notFound();
   const { team } = detail;
+  const policies = await policyOptions(team.allowed_providers);
   const admin = role === 'admin';
   return (
     <>
@@ -59,7 +61,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
       <Keys detail={detail} admin={admin} />
       <div className="grid2">
         <div className="stack" style={{ gap: 16 }}>
-          <RoutingForm key={keyOf(team.routing)} team={team} role={role} />
+          <RoutingForm key={keyOf(team.routing)} team={team} role={role} custom={policies} />
           <LimitsForm key={keyOf(team.rpm, team.tpm, team.max_output_tokens)} team={team} role={role} />
           <CacheForm
             key={keyOf(team.cache)}

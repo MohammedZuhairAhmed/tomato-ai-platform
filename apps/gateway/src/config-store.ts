@@ -3,7 +3,7 @@ import {
 } from '@tomato/db';
 import { BroadcastConsumer, type Incoming } from '@tomato/kafka';
 import {
-  ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema,
+  ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema, type PolicyConfig, policyConfigSchema,
   type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type RateCard, rateCardSchema, selectCard, type TeamConfig, teamConfigSchema, TOPICS,
 } from '@tomato/shared';
 import { log } from './logger.ts';
@@ -24,6 +24,7 @@ export class ConfigStore {
   private readonly teams = new Map<string, TeamConfig>();
   private readonly keys = new Map<string, KeyConfig>();
   private readonly prompts = new Map<string, PromptConfig>();
+  private readonly policies = new Map<string, PolicyConfig>();
   private readonly promptIdByName = new Map<string, string>();
   private readonly versions = new Map<string, PromptVersion>();
   private readonly budgets = new Map<string, BudgetStatus>();
@@ -51,6 +52,7 @@ export class ConfigStore {
     for (const k of s.keys) this.applyKey(k);
     for (const p of s.prompts) this.applyPrompt(p);
     for (const c of s.pricing) this.applyCard(c);
+    for (const p of s.policies) this.applyPolicy(p);
     for (const b of s.budgets) this.applyBudget(b);
     if (s.global.revision > this.globalConfig.revision) this.globalConfig = s.global;
     // Teams that the snapshot leaves out: made by the eval hook, or deleted since.
@@ -82,6 +84,7 @@ export class ConfigStore {
     const value: unknown = JSON.parse(m.value);
     if (m.topic === TOPICS.prompts) this.applyPrompt(promptConfigSchema.parse(value));
     else if (m.topic === TOPICS.pricing) this.applyCard(rateCardSchema.parse(value));
+    else if (m.topic === TOPICS.policies) this.applyPolicy(policyConfigSchema.parse(value));
     else if (m.topic === TOPICS.teams && m.key === GLOBAL_KEY) {
       const g = globalConfigSchema.parse(value);
       if (g.revision > this.globalConfig.revision) this.globalConfig = g;
@@ -117,6 +120,9 @@ export class ConfigStore {
     this.promptIdByName.set(p.name, p.prompt_id);
     this.unknown.delete(`prompt:${p.name}`);
     if (p.live) this.versions.set(`${p.prompt_id}@${p.live.version}`, p.live);
+  }
+  private applyPolicy(p: PolicyConfig): void {
+    if (p.revision > (this.policies.get(p.id)?.revision ?? 0)) this.policies.set(p.id, p);
   }
   private applyCard(c: RateCard): void {
     this.cards = [...this.cards.filter((x) => x.pricing_version !== c.pricing_version), c];
@@ -201,6 +207,11 @@ export class ConfigStore {
   }
 
   team = (id: string): TeamConfig | undefined => this.teams.get(id);
+  /** Undefined for a policy that is deleted, or that this gateway has not heard of yet. */
+  policy(id: string): PolicyConfig | undefined {
+    const p = this.policies.get(id);
+    return p?.deleted ? undefined : p;
+  }
   budget = (teamId: string): BudgetStatus | undefined => this.budgets.get(teamId);
   card = (at = Date.now()): RateCard => selectCard(this.cards, at);
   cacheEpoch = (t: TeamConfig): string => `${this.globalConfig.cache_epoch}.${t.cache_epoch}`;

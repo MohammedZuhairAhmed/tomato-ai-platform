@@ -1,5 +1,5 @@
 /** What each endpoint accepts. Field names are snake_case on the wire, like the gateway's. */
-import { cacheSettingsSchema, MODELS, piiConfigSchema, POLICIES, routingSchema } from '@tomato/shared';
+import { cacheSettingsSchema, MODELS, piiConfigSchema, POLICIES, policyDefinitionSchema, routingSchema } from '@tomato/shared';
 import { Ajv } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { z } from 'zod';
@@ -79,6 +79,13 @@ export const patchTeamBody = z
   })
   .partial()
   .refine((b) => Object.keys(b).some((k) => k !== 'reason'), 'Nothing to change');
+
+const policyFields = { name: z.string().trim().min(1).max(64), description: z.string().trim().max(500), definition: policyDefinitionSchema };
+export const createPolicyBody = z.strictObject({ ...policyFields, description: policyFields.description.default('') });
+export const patchPolicyBody = z
+  .strictObject({ name: policyFields.name.optional(), description: policyFields.description.optional(), definition: policyFields.definition.optional(), expected_revision: z.number().int() })
+  .refine((b) => b.name !== undefined || b.description !== undefined || b.definition !== undefined, 'Nothing to change');
+export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSchema, team_id: z.string().max(100).nullable().default(null) });
 
 export const reasonBody = z.strictObject({ reason: reason.optional() });
 export const createKeyBody = z.strictObject({ name: text(60), rpm: rpm.nullable().default(null) });

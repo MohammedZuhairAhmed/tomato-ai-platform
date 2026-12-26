@@ -1,4 +1,4 @@
-import { type BreakerState, keys, type Redis } from '@tomato/redis';
+import { type BreakerState, keys, latencyKey, p50, type Redis } from '@tomato/redis';
 import { type Catalogue, periodKey } from '@tomato/shared';
 import type { BudgetGuard } from '../budget.ts';
 import { log } from '../logger.ts';
@@ -59,7 +59,7 @@ export class SharedState {
       p.mget(keys.poolSpend('eval', day), keys.poolSpend('seeded', day));
       p.hset(keys.gatewayInstances, instanceId, JSON.stringify({ at: new Date().toISOString(), ...stats() }));
       p.hgetall(keys.gatewayInstances);
-      for (const { m, mode } of models) p.lrange(keys.latency(m.provider, `${m.id}:${mode}`), 0, -1);
+      for (const { m, mode } of models) p.lrange(latencyKey(m.provider, m.id, mode), 0, -1);
       const rows = ((await p.exec()) ?? []).map(([err, value]) => {
         if (err) throw err;
         return value;
@@ -78,9 +78,9 @@ export class SharedState {
       budget.setPools(day, Number(evalMc ?? 0), Number(seededMc ?? 0));
       this.countInstances(rest[2] as Record<string, string>);
       models.forEach(({ m, mode }, i) => {
-        const samples = (rest[3 + i] as string[]).map(Number).sort((a, b) => a - b);
+        const ms = p50(rest[3 + i] as string[]);
         const id = `${m.id}:${mode}`;
-        if (samples.length) this.p50.set(id, samples[Math.floor(samples.length / 2)] as number);
+        if (ms !== undefined) this.p50.set(id, ms);
         else this.p50.delete(id);
       });
       if (!breakers.redisUp) log.info('Redis is back');
@@ -107,7 +107,7 @@ export class SharedState {
   latencyMs = (model: string, mode: Mode): number | undefined => this.p50.get(`${model}:${mode}`);
 
   recordLatency(provider: string, model: string, mode: Mode, ms: number): void {
-    const key = keys.latency(provider, `${model}:${mode}`);
+    const key = latencyKey(provider, model, mode);
     this.redis.pipeline().lpush(key, Math.round(ms)).ltrim(key, 0, LATENCY_SAMPLES - 1).expire(key, LATENCY_TTL_S).exec().catch(() => {});
   }
 }

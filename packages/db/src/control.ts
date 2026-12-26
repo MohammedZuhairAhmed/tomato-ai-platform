@@ -4,15 +4,15 @@
  * never committed without being announced, or announced without being committed.
  */
 import {
-  ApiError, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc, type KeyConfig,
-  newApiKey, newUlid, type Period, PERIODS, periodKey, type PiiConfig, type PromptConfig, PiiDetector, type RateCard, type Routing, sha256,
-  type TeamConfig, TOPICS,
+  ApiError, BUILT_IN, type Catalogue, catalogueFrom, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc,
+  isPolicyId, type KeyConfig, newApiKey, newUlid, orderModels, type Period, PERIODS, periodKey, type PiiConfig, POLICIES, type PolicyConfig, type PolicyDefinition,
+  type PromptConfig, PiiDetector, type ProviderConfig, type RateCard, type Routing, selectCard, sha256, type TeamConfig, TOPICS,
 } from '@tomato/shared';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db, Executor, Tx } from './client.ts';
 import {
-  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PromptRow, prompts, promptEvents,
-  promptVersions, rateCards, type TeamRow, teams,
+  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PolicyRow, type PromptRow, prompts, promptEvents,
+  promptVersions, providerKeys, providerModels, providers, type ProviderRow, rateCards, routingPolicies, type TeamRow, teams,
 } from './schema.ts';
 
 export interface Actor {
@@ -75,6 +75,25 @@ async function toPromptConfig(db: Executor, p: PromptRow): Promise<PromptConfig>
     revoked: p.revokedVersions,
   };
 }
+
+export const toPolicyConfig = (p: PolicyRow): PolicyConfig => ({ id: p.id, name: p.name, revision: p.revision, definition: p.definition, deleted: p.deletedAt !== null });
+
+/** With its models and with the names of its keys. The sealed keys themselves are not read here. */
+export async function toProviderConfigs(db: Executor, rows: ProviderRow[]): Promise<ProviderConfig[]> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((p) => p.id);
+  const { id, providerId, label, org, position, enabled } = providerKeys;
+  // One after the other, because a transaction has one connection.
+  const models = await db.select().from(providerModels).where(and(inArray(providerModels.providerId, ids), isNull(providerModels.deletedAt))).orderBy(asc(providerModels.createdAt), asc(providerModels.id));
+  const keyRows = await db.select({ id, providerId, label, org, position, enabled }).from(providerKeys).where(and(inArray(providerId, ids), isNull(providerKeys.removedAt))).orderBy(asc(position), asc(id));
+  return rows.map((p) => ({
+    id: p.id, name: p.name, kind: p.kind, base_url: p.baseUrl, access: p.access, enabled: p.enabled, settings: p.settings, revision: p.revision, deleted: p.deletedAt !== null,
+    models: models.filter((m) => m.providerId === p.id).map((m) => ({ id: m.id, upstream_id: m.upstreamId, quality_rank: m.qualityRank, default_ttfb_ms: m.defaultTtfbMs, caps: m.caps, enabled: m.enabled })),
+    keys: keyRows.filter((k) => k.providerId === p.id).map(({ providerId: _p, ...k }) => k),
+  }));
+}
+export const loadProviders = async (db: Executor): Promise<ProviderConfig[]> => toProviderConfigs(db, await db.select().from(providers).orderBy(asc(providers.createdAt), asc(providers.id)));
+export const loadCatalogue = async (db: Executor): Promise<Catalogue> => catalogueFrom(await loadProviders(db));
 
 const outbox = (tx: Tx, topic: string, key: string, payload: unknown) =>
   tx.insert(configOutbox).values({ topic, key, payload });
@@ -139,6 +158,7 @@ export async function createTeam(
   requireRole(actor, ['admin'], 'create teams');
   const cache = input.cache ?? DEFAULT_CACHE;
   return db.transaction(async (tx) => {
+    await checkRouting(tx, input.routing);
     const [team] = await tx
       .insert(teams)
       .values({
@@ -235,6 +255,7 @@ export async function updateTeam(
       }
       assertPiiConfig(patch.pii);
     }
+    if (patch.routing) await checkRouting(tx, patch.routing);
     const [after] = await tx
       .update(teams)
       .set({ ...patch, revision: sql`${teams.revision} + 1` })
@@ -747,7 +768,130 @@ export async function unrevokePromptVersion(
   });
 }
 
+// ---------- routing policies ----------
+
+/** Held by whoever adds a route name or a model name, so that the same name cannot appear as both at once. */
+const lockNames = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('tomato:names'))`);
+
+/** The custom policies of a team exist, and none of its route names is the name of a model. */
+async function checkRouting(tx: Tx, routing: Routing): Promise<void> {
+  const names = Object.keys(routing.routes);
+  if (names.length) {
+    await lockNames(tx);
+    const [added] = await tx.select({ id: providerModels.id }).from(providerModels).where(inArray(providerModels.id, names)).limit(1);
+    const taken = names.find((n) => BUILT_IN.find(n)) ?? added?.id;
+    // A real model name always wins over a route, so this route would silently never be used.
+    if (taken) throw new ApiError('invalid_request', `"${taken}" is the name of a model, so it cannot be a route`, { param: 'routing' });
+  }
+  const wanted = [...new Set([routing.default, ...Object.values(routing.routes)].filter(isPolicyId))];
+  if (wanted.length === 0) return;
+  // The lock keeps a policy from being deleted before this team is saved.
+  const found = await tx.select({ id: routingPolicies.id }).from(routingPolicies).where(and(inArray(routingPolicies.id, wanted), isNull(routingPolicies.deletedAt))).orderBy(asc(routingPolicies.id)).for('share');
+  if (found.length < wanted.length) throw new ApiError('invalid_request', 'That routing policy does not exist any more', { param: 'routing' });
+}
+
+export interface PolicyInput {
+  name: string;
+  description: string;
+  definition: PolicyDefinition;
+}
+
+function checkPolicyName(name: string): void {
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) throw new ApiError('invalid_request', 'Policy names use a-z, 0-9, dot, dash and underscore', { param: 'name' });
+  if (name === 'auto' || (POLICIES as readonly string[]).includes(name.replaceAll('-', '_'))) throw new ApiError('invalid_request', `"${name}" is a built-in name`, { param: 'name' });
+}
+
+/** Its models exist, and at least one of them is on, has a price and is within the price limit. */
+async function checkDefinition(tx: Tx, definition: PolicyDefinition): Promise<void> {
+  const all = await loadProviders(tx);
+  const catalogue = catalogueFrom(all);
+  const known = new Set([...catalogue.policyModels.map((m) => m.id), ...all.filter((p) => !p.deleted).flatMap((p) => p.models.map((m) => m.id))]);
+  const unknown = definition.models?.find((id) => !known.has(id));
+  if (unknown) throw new ApiError('invalid_request', `There is no model called "${unknown}"`, { param: 'definition' });
+  const card = selectCard((await tx.select().from(rateCards)).map(toRateCard), Date.now());
+  const { order } = orderModels({ ...definition, others: false }, catalogue.policyModels, { card, latencyMs: () => undefined });
+  if (order.length === 0) throw new ApiError('invalid_request', 'No model can be used with this policy. Choose other models or a higher price limit', { param: 'definition' });
+}
+
+const policyNameTaken = (name: string) => (e: unknown): never => {
+  if (pgCode(e) === '23505') throw new ApiError('conflict', `A policy called "${name}" already exists`);
+  throw e;
+};
+
+export async function createPolicy(db: Db, input: PolicyInput, actor: Actor): Promise<PolicyConfig> {
+  requireRole(actor, ['editor', 'admin'], 'create policies');
+  checkPolicyName(input.name);
+  return db.transaction(async (tx) => {
+    await checkDefinition(tx, input.definition);
+    const [row] = await tx.insert(routingPolicies).values({ id: `policy_${newUlid()}`, ...input, createdBy: actor.name }).returning().catch(policyNameTaken(input.name));
+    const config = toPolicyConfig(row as PolicyRow);
+    await outbox(tx, TOPICS.policies, config.id, config);
+    await audit(tx, actor, 'policy.create', config.id, { after: input });
+    return config;
+  });
+}
+
+async function lockPolicy(tx: Tx, id: string): Promise<PolicyRow> {
+  const [p] = await tx.select().from(routingPolicies).where(and(eq(routingPolicies.id, id), isNull(routingPolicies.deletedAt))).for('update');
+  if (!p) throw new ApiError('not_found', `No policy with id ${id}`);
+  return p;
+}
+const changedMeanwhile = (what: string, revision: number) => new ApiError('conflict', `Someone else changed this ${what}. Reload it and try again`, { extra: { revision } });
+
+export async function updatePolicy(db: Db, id: string, patch: Partial<PolicyInput>, expectedRevision: number, actor: Actor): Promise<PolicyConfig> {
+  requireRole(actor, ['editor', 'admin'], 'change policies');
+  if (patch.name !== undefined) checkPolicyName(patch.name);
+  return db.transaction(async (tx) => {
+    const before = await lockPolicy(tx, id);
+    if (before.revision !== expectedRevision) throw changedMeanwhile('policy', before.revision);
+    if (patch.definition) await checkDefinition(tx, patch.definition);
+    const [row] = await tx
+      .update(routingPolicies)
+      .set({ ...patch, revision: before.revision + 1, updatedAt: new Date() })
+      .where(eq(routingPolicies.id, id))
+      .returning()
+      .catch(policyNameTaken(patch.name ?? before.name));
+    const config = toPolicyConfig(row as PolicyRow);
+    await outbox(tx, TOPICS.policies, id, config);
+    const fields = Object.keys(patch) as (keyof PolicyInput)[];
+    await audit(tx, actor, 'policy.update', id, { before: Object.fromEntries(fields.map((k) => [k, before[k]])), after: patch });
+    return config;
+  });
+}
+
+/** Names of the teams whose default or named routes use one of these policies, by policy. */
+export async function policyUsers(db: Executor): Promise<Map<string, { id: string; name: string }[]>> {
+  const rows = await db.execute<{ policy: string; id: string; name: string }>(sql`
+    select distinct p.policy, t.id, t.name
+    from teams t, lateral (select t.routing->>'default' as policy union all select value from jsonb_each_text(coalesce(t.routing->'routes', '{}'::jsonb))) p
+    where t.deleted_at is null and starts_with(p.policy, 'policy_')
+    order by t.name`);
+  const out = new Map<string, { id: string; name: string }[]>();
+  for (const { policy, id, name } of rows.rows) out.set(policy, [...(out.get(policy) ?? []), { id, name }]);
+  return out;
+}
+
+export async function deletePolicy(db: Db, id: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['editor', 'admin'], 'delete policies');
+  await db.transaction(async (tx) => {
+    const before = await lockPolicy(tx, id);
+    const users = (await policyUsers(tx)).get(id) ?? [];
+    if (users.length) throw new ApiError('conflict', `This policy is still used by: ${users.map((t) => t.name).join(', ')}`);
+    const [row] = await tx.update(routingPolicies).set({ deletedAt: new Date(), revision: before.revision + 1, updatedAt: new Date() }).where(eq(routingPolicies.id, id)).returning();
+    await outbox(tx, TOPICS.policies, id, toPolicyConfig(row as PolicyRow));
+    await audit(tx, actor, 'policy.delete', id, { before: { name: before.name } });
+  });
+}
+
 // ---------- pricing ----------
+
+export const toRateCard = (r: typeof rateCards.$inferSelect): RateCard => ({
+  pricing_version: r.pricingVersion,
+  effective_from: r.effectiveFrom.toISOString(),
+  fx_usd_inr: r.fxUsdInr,
+  markup: r.markup,
+  models: r.models,
+});
 
 export async function addRateCard(db: Db, card: RateCard, actor: Actor): Promise<void> {
   requireRole(actor, ['admin'], 'change prices');

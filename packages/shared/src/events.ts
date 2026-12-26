@@ -13,8 +13,10 @@ export const TOPICS = {
   keys: 'config.keys',
   pricing: 'config.pricing',
   budgetStatus: 'config.budget-status',
+  policies: 'config.policies',
+  providers: 'config.providers',
 } as const;
-export const CONFIG_TOPICS = [TOPICS.prompts, TOPICS.teams, TOPICS.keys, TOPICS.pricing, TOPICS.budgetStatus];
+export const CONFIG_TOPICS = [TOPICS.prompts, TOPICS.teams, TOPICS.keys, TOPICS.pricing, TOPICS.budgetStatus, TOPICS.policies, TOPICS.providers];
 
 const usageSchema = z.object({
   prompt_tokens: z.number(),
