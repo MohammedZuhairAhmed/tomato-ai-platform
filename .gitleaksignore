@@ -1,3 +1,6 @@
 # Checked by hand: a made-up key for the provider stand-in, and a key label in a sample trace.
 982fb94ec7fb8f5b66e9e5e7a4e37bb3888408fe:docs/DEBUGGING.md:generic-api-key:32
 1a54ec4185d22e79c6159eccac780681f9d789ce:.env.example:generic-api-key:12
+# The key pair for local use in .env.example. It locks nothing but made-up keys for the provider stand-in.
+.env.example:generic-api-key:21
+.env.example:generic-api-key:22

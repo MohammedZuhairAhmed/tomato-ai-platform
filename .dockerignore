@@ -15,3 +15,5 @@ docs
 infra
 tests
 *.md
+# Notes for the author only
+private
