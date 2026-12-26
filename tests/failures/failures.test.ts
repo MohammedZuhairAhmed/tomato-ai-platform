@@ -127,19 +127,6 @@ describe('stored provider keys', () => {
         await up('kafka');
       }
     }));
-
-  it('while Postgres is away, the known ones keep working', () =>
-    withStoredKey(async (ending) => {
-      await down('postgres');
-      try {
-        for (let i = 0; i < 5; i++) {
-          expect([await keyUsed(GATEWAY), await keyUsed(GATEWAY_2)]).toEqual([ending, ending]);
-          await sleep(1000);
-        }
-      } finally {
-        await up('postgres');
-      }
-    }));
 });
 
 describe('Redis down', () => {
@@ -198,6 +185,22 @@ describe('Postgres down', () => {
     await eventually(async () => (await ask(cold, 'x', {}, {}, GATEWAY_2)).status === 200, 'cold key', 20_000);
     await chargedOnce(replies);
   });
+});
+
+// Not right after a restart of Kafka: together the two can stall the worker, which is an older problem of its own (docs/TEST_REPORT.md).
+describe('stored provider keys and Postgres', () => {
+  it('while Postgres is away, the known ones keep working', () =>
+    withStoredKey(async (ending) => {
+      await down('postgres');
+      try {
+        for (let i = 0; i < 5; i++) {
+          expect([await keyUsed(GATEWAY), await keyUsed(GATEWAY_2)]).toEqual([ending, ending]);
+          await sleep(1000);
+        }
+      } finally {
+        await up('postgres');
+      }
+    }));
 });
 
 describe('ClickHouse down', () => {
