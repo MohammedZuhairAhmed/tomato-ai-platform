@@ -1,5 +1,5 @@
 import { type BreakerState, keys, type Redis } from '@tomato/redis';
-import { MODELS, periodKey } from '@tomato/shared';
+import { type Catalogue, periodKey } from '@tomato/shared';
 import type { BudgetGuard } from '../budget.ts';
 import { log } from '../logger.ts';
 import { metrics } from '../metrics.ts';
@@ -9,7 +9,6 @@ import type { Breakers } from './breaker.ts';
 const LATENCY_SAMPLES = 50;
 /** Old samples expire, so a provider that was slow this morning gets another chance. */
 const LATENCY_TTL_S = 600;
-const PROVIDERS = ['openai', 'anthropic'] as const;
 export type Mode = 'stream' | 'full';
 
 /**
@@ -26,7 +25,7 @@ export class SharedState {
 
   constructor(
     private readonly redis: Redis,
-    private readonly deps: { breakers: Breakers; credentials: ProviderCredentials; budget: BudgetGuard; instanceId: string; stats: () => { spool_depth: number; in_flight: number } },
+    private readonly deps: { breakers: Breakers; credentials: ProviderCredentials; budget: BudgetGuard; catalogue: () => Catalogue; instanceId: string; stats: () => { spool_depth: number; in_flight: number } },
   ) {}
 
   start(): void {
@@ -45,10 +44,14 @@ export class SharedState {
   async refresh(): Promise<void> {
     const { breakers, credentials, budget, instanceId, stats } = this.deps;
     const day = periodKey('daily', Date.now());
-    const models = MODELS.filter((m) => m.provider !== 'mock').flatMap((m) => (['stream', 'full'] as const).map((mode) => ({ m, mode })));
+    // One look at the list for the whole round: the answers below are read by position, and a provider
+    // that appears in the middle would give one breaker the state of another.
+    const catalogue = this.deps.catalogue();
+    const providers = catalogue.providers.map((p) => p.id);
+    const models = catalogue.policyModels.flatMap((m) => (['stream', 'full'] as const).map((mode) => ({ m, mode })));
     try {
       const p = this.redis.pipeline();
-      for (const name of PROVIDERS) {
+      for (const name of providers) {
         p.hmget(keys.breaker(name), 'state', 'opened_at');
         p.hgetall(keys.providerKeys(name));
         p.exists(keys.fault(name));
@@ -63,14 +66,14 @@ export class SharedState {
       });
 
       const states: SharedKeyStates = {};
-      PROVIDERS.forEach((name, i) => {
+      providers.forEach((name, i) => {
         const [state, openedAt] = rows[i * 3] as (string | null)[];
         breakers.setSeen(name, (state ?? 'closed') as BreakerState, Number(openedAt ?? 0));
         states[name] = Object.fromEntries(Object.entries(rows[i * 3 + 1] as Record<string, string>).map(([k, v]) => [k, JSON.parse(v) as KeyState]));
         this.faults.set(name, rows[i * 3 + 2] === 1);
       });
       credentials.setShared(states);
-      const rest = rows.slice(PROVIDERS.length * 3);
+      const rest = rows.slice(providers.length * 3);
       const [evalMc, seededMc] = rest[0] as (string | null)[];
       budget.setPools(day, Number(evalMc ?? 0), Number(seededMc ?? 0));
       this.countInstances(rest[2] as Record<string, string>);

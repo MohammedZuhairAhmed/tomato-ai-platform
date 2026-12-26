@@ -36,7 +36,7 @@ const credentials = new ProviderCredentials(redis);
 const breakers = new Breakers(scripts);
 const slots = new Slots();
 const shared = new SharedState(redis, {
-  breakers, credentials, budget, instanceId: settings.instanceId,
+  breakers, credentials, budget, catalogue: () => config.catalogue, instanceId: settings.instanceId,
   stats: () => ({ spool_depth: spool.depth, in_flight: slots.count('all') }),
 });
 const { retry } = settings;

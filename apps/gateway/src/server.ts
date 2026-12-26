@@ -1,13 +1,12 @@
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { ApiError, incomingTrace, MODELS, newUlid, POLICIES } from '@tomato/shared';
+import { ApiError, incomingTrace, newUlid, POLICIES } from '@tomato/shared';
 import { type RequestContext, Tracer } from './context.ts';
 import { createEvalTeam } from './hooks.ts';
 import { log } from './logger.ts';
 import { register } from './metrics.ts';
 import { spansFromOtlp } from './otlp.ts';
 import { chatCompletions } from './pipeline.ts';
-import { CHAOS_PROVIDERS } from './providers/registry.ts';
-import type { Services } from './services.ts';
+import { catalogueOf, type Services } from './services.ts';
 import { settings } from './settings.ts';
 import { authenticate } from './steps/auth.ts';
 
@@ -76,7 +75,7 @@ export function buildServer(s: Services, state: { loaded: boolean; ready: boolea
     const names = [
       { id: 'auto', owned_by: 'tomato' },
       ...[...POLICIES, ...Object.keys(team.routing.routes)].map((id) => ({ id, owned_by: 'tomato' })),
-      ...MODELS.filter((m) => m.provider !== 'mock' && s.credentials.configured(m.provider)).map((m) => ({ id: m.id, owned_by: m.provider })),
+      ...catalogueOf(s).policyModels.filter((m) => s.credentials.configured(m.provider)).map((m) => ({ id: m.id, owned_by: m.provider })),
     ];
     return { object: 'list', data: names.map((n) => ({ ...n, object: 'model', created: 0 })) };
   });
@@ -93,7 +92,7 @@ export function buildServer(s: Services, state: { loaded: boolean; ready: boolea
 
   if (settings.evalHooks) {
     app.post('/api/eval/team', (req) => createEvalTeam(s, req.body, req.ip));
-    app.get('/api/eval/providers', async () => ({ providers: CHAOS_PROVIDERS }));
+    app.get('/api/eval/providers', async () => ({ providers: catalogueOf(s).openProviders }));
   }
 
   app.get('/healthz', async () => ({ ok: true }));

@@ -3,7 +3,7 @@ import {
 } from '@tomato/db';
 import { BroadcastConsumer, type Incoming } from '@tomato/kafka';
 import {
-  ApiError, type BudgetStatus, budgetStatusSchema, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema,
+  ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema,
   type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type RateCard, rateCardSchema, selectCard, type TeamConfig, teamConfigSchema, TOPICS,
 } from '@tomato/shared';
 import { log } from './logger.ts';
@@ -36,6 +36,8 @@ export class ConfigStore {
   private readonly usedKeys = new Set<string>();
   private consumer: BroadcastConsumer | null = null;
   private timers: NodeJS.Timeout[] = [];
+  /** Replaced as a whole on a change, never edited. */
+  catalogue: Catalogue = BUILT_IN;
   /** Called when a newer budget state arrives, so local spend can start again from it. */
   onBudget: (b: BudgetStatus) => void = () => {};
 

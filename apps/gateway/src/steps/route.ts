@@ -1,7 +1,6 @@
-import { ApiError, blendedUsd, findModel, type ModelInfo, POLICIES, type Policy } from '@tomato/shared';
+import { ApiError, blendedUsd, type ModelInfo, POLICIES, type Policy } from '@tomato/shared';
 import type { Candidate, RequestContext } from '../context.ts';
-import { POLICY_MODELS } from '../providers/registry.ts';
-import type { Services } from '../services.ts';
+import { catalogueOf, type Services } from '../services.ts';
 
 const EXPLORE_RATE = 0.05;
 
@@ -15,7 +14,7 @@ const EXPLORE_RATE = 0.05;
 export function choosePolicy(ctx: RequestContext, s: Services): { policy: Policy; pinned: ModelInfo | null } {
   const { routing, name: team } = ctx.team;
   const asked = ctx.req.model;
-  const known = findModel(asked);
+  const known = catalogueOf(s).find(asked);
   const pinned = known && s.adapters.has(known.provider) ? known : null;
   const builtIn = POLICIES.find((p) => p === asked.replaceAll('-', '_'));
   const named = Object.hasOwn(routing.routes, asked) ? routing.routes[asked] : undefined;
@@ -27,9 +26,8 @@ export function choosePolicy(ctx: RequestContext, s: Services): { policy: Policy
 /** The ordered list of models to try: the best model of each provider first, then the others. */
 export function route(ctx: RequestContext, s: Services, choice: { policy: Policy; pinned: ModelInfo | null }): void {
   const span = ctx.tracer.start('route');
-  const allowed = POLICY_MODELS.filter(
-    (m) => s.credentials.configured(m.provider) && (ctx.team.allowed_providers?.includes(m.provider) ?? true),
-  );
+  const catalogue = catalogueOf(s);
+  const allowed = catalogue.policyModels.filter((m) => s.credentials.configured(m.provider) && catalogue.mayUse(ctx.team.allowed_providers, m.provider));
   let ordered = rank(allowed, choice.policy, ctx, s);
   if (choice.pinned) {
     if (choice.pinned.provider !== 'mock' && !allowed.includes(choice.pinned)) {
