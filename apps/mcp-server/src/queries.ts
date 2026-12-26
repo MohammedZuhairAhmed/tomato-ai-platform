@@ -1,5 +1,5 @@
 import { byModel, type ClickHouseClient, overview } from '@tomato/analytics';
-import { and, type Db, desc, eq, gte, loadPrompts, lt, schema, sql } from '@tomato/db';
+import { and, type Db, desc, eq, gte, inArray, loadPrompts, lt, schema, sql } from '@tomato/db';
 import { BREAKER, keys, listAlerts, type Redis } from '@tomato/redis';
 import { ApiError, formatInr, mcToInr, PERIODS } from '@tomato/shared';
 import { dayRange } from './days.ts';
@@ -35,18 +35,49 @@ export async function teamUsage({ db, ch }: Stores, name: string, day: string) {
   const [team] = await db.select().from(teams).where(eq(teams.name, name));
   if (!team) throw new ApiError('not_found', `There is no team called "${name}"`);
   const range = { from, to, teamId: team.id };
-  const [totals, models, budgetRows] = await Promise.all([overview(ch, range), byModel(ch, range), db.select().from(balances).where(eq(balances.teamId, team.id))]);
+  const [totals, models, budgets] = await Promise.all([overview(ch, range), byModel(ch, range), budgetsOn(db, team.id, date)]);
   return {
     team: name, day: date, requests: totals.requests, errors: totals.errors, refused_429: totals.limited, tokens_in: Number(totals.tokens_in), tokens_out: Number(totals.tokens_out),
     spent_provisional: money(Number(totals.cost_mc)), p50_ms: totals.p50_ms, p95_ms: totals.p95_ms, cache_hits: totals.cache_hits, fallbacks: totals.fallbacks,
     models: models.map((m) => ({ model: m.model, requests: m.requests, spent: money(Number(m.cost_mc)) })),
-    budgets: PERIODS.flatMap((p) => {
-      const b = budgetRows.find((r) => r.period === p);
-      if (!b || (b.limitMc === null && b.limitTokens === null)) return [];
-      return [{ period: p, period_key: b.periodKey, limit: b.limitMc === null ? null : money(b.limitMc), spent: money(b.spentMc), limit_tokens: b.limitTokens, spent_tokens: b.spentTokens }];
-    }),
+    budgets,
   };
 }
+
+/** What the worker writes into the ledger when a period ends (apps/worker/src/budget/balances.ts). */
+interface Closed {
+  limit_mc: number | null;
+  spent_mc: number;
+  spent_tokens: number;
+  /** Missing in lines written before 27 December 2026. */
+  limit_tokens?: number | null;
+}
+
+/**
+ * The budgets of the day that was asked for, and of the month around it. `balances` only knows the period
+ * that is open now, so an older one comes from its closing line in the ledger. `open` means that the spend
+ * can still grow: for a past day, its month is usually still open and shows the month so far.
+ */
+async function budgetsOn(db: Db, teamId: string, date: string) {
+  const wanted = { daily: date, monthly: date.slice(0, 7) };
+  const [open, closed] = await Promise.all([
+    db.select().from(balances).where(eq(balances.teamId, teamId)),
+    db.select({ id: ledgerEntries.eventId, detail: ledgerEntries.detail }).from(ledgerEntries).where(inArray(ledgerEntries.eventId, PERIODS.map((p) => closeId(teamId, p, wanted[p])))),
+  ]);
+  return PERIODS.flatMap((period) => {
+    const period_key = wanted[period];
+    const now = open.find((r) => r.period === period && r.periodKey === period_key);
+    const then = closed.find((r) => r.id === closeId(teamId, period, period_key))?.detail as Closed | undefined;
+    const b = now ? { limit_mc: now.limitMc, spent_mc: now.spentMc, limit_tokens: now.limitTokens, spent_tokens: now.spentTokens } : then;
+    if (!b || (b.limit_mc === null && (b.limit_tokens ?? null) === null)) return [];
+    return [{
+      period, period_key, open: now !== undefined, limit: b.limit_mc === null ? null : money(b.limit_mc), spent: money(b.spent_mc),
+      // Left out when it was not recorded. Null would say that there was no limit.
+      ...(b.limit_tokens === undefined ? {} : { limit_tokens: b.limit_tokens }), spent_tokens: b.spent_tokens,
+    }];
+  });
+}
+const closeId = (teamId: string, period: string, key: string): string => `close:${teamId}:${period}:${key}`;
 
 export async function providerHealth({ redis }: Stores) {
   const providers = await Promise.all(

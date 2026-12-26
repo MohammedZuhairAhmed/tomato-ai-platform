@@ -33,7 +33,7 @@ function buildMcp(stores: Stores): McpServer {
   );
   mcp.registerTool(
     'team_usage',
-    { ...readOnly, description: 'Requests, tokens, rupees, latency, errors and budgets of one team on a day.', inputSchema: { team: z.string().describe('Team name, e.g. refund-agent'), day } },
+    { ...readOnly, description: 'Requests, tokens, rupees, latency, errors and budgets of one team on a day. A budget with open: true is still running, so its spend is the amount so far.', inputSchema: { team: z.string().describe('Team name, e.g. refund-agent'), day } },
     (a) => reply('team_usage', teamUsage(stores, a.team, a.day)),
   );
   mcp.registerTool('provider_health', { ...readOnly, description: 'Circuit breaker state per provider, and open alerts.', inputSchema: {} }, () => reply('provider_health', providerHealth(stores)));

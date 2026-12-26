@@ -59,7 +59,7 @@ export async function rollTeam(tx: Tx, team: TeamBalance, now: number): Promise<
       // Closing moves no money. What the period ended with is in `detail`.
       amountMc: 0,
       detail: {
-        limit_mc: old.limitMc, top_up_mc: old.topUpMc, carried_mc: old.carriedMc, spent_mc: old.spentMc, spent_tokens: old.spentTokens,
+        limit_mc: old.limitMc, limit_tokens: old.limitTokens, top_up_mc: old.topUpMc, carried_mc: old.carriedMc, spent_mc: old.spentMc, spent_tokens: old.spentTokens,
         balance_mc: old.limitMc === null ? null : closed.balanceMc, debt_mc: closed.debtMc, debt_tokens: closed.debtTokens,
       },
     });

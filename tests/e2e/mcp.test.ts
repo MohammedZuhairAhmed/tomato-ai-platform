@@ -41,6 +41,26 @@ it('answers "which team spent the most yesterday?" from the ledger', async () =>
     await db.execute(sql`delete from ledger_entries where event_id = ${eventId}`);
   }
 });
+it('shows the budget of the day that was asked for, not the one of today', async () => {
+  const team = await adminTeam(await adminClient(), { budgets: [{ period: 'daily', limit_inr: 5, limit_tokens: null }] });
+  const yesterday = periodKey('daily', Date.now() - 86_400_000);
+  // What the worker writes when a day ends. The first form has no token limit, as before 27 December 2026.
+  const close = (day: string, detail: object) => ({ eventId: `close:${team.id}:daily:${day}`, teamId: team.id, kind: 'close_period' as const, period: 'daily' as const, periodKey: day, amountMc: 0, detail: { ...detail }, ts: new Date() });
+  await db.insert(schema.ledgerEntries).values([
+    close('2026-12-01', { limit_mc: 3_000_000, spent_mc: 1_000_000, spent_tokens: 10 }),
+    close(yesterday, { limit_mc: null, limit_tokens: 900, spent_mc: 2_500_000, spent_tokens: 700 }),
+  ]);
+  try {
+    const on = async (day: string) => (await call('team_usage', { team: team.name, day })).json.budgets;
+    expect(await on(yesterday)).toEqual([{ period: 'daily', period_key: yesterday, open: false, limit: null, spent: { inr: 2.5, text: '₹2.50' }, limit_tokens: 900, spent_tokens: 700 }]);
+    expect(await on('2026-12-01')).toEqual([{ period: 'daily', period_key: '2026-12-01', open: false, limit: { inr: 3, text: '₹3.00' }, spent: { inr: 1, text: '₹1.00' }, spent_tokens: 10 }]);
+    expect(await on('today')).toMatchObject([{ period_key: periodKey('daily', Date.now()), open: true, limit: { inr: 5 }, spent: { inr: 0 } }]);
+    // Before the team existed there was no budget, and today's must not take its place.
+    expect(await on('2026-11-30')).toEqual([]);
+  } finally {
+    await db.execute(sql`delete from ledger_entries where team_id = ${team.id} and kind = 'close_period'`);
+  }
+});
 it('knows today’s usage of a team, provider health and live prompts', async () => {
   const team = await adminTeam(await adminClient(), { budgets: [{ period: 'daily', limit_inr: 5, limit_tokens: null }] });
   await ask(team.key, `mcp ${uid()}`);

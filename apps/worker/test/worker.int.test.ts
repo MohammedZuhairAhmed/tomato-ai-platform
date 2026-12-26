@@ -267,7 +267,7 @@ describe('timers', () => {
     expect(await row(t)).toMatchObject({ periodKey: periodKey('daily', Date.now() + DAY), spentMc: 0, carriedMc: costMc });
     await until(() => expect(lastStatus(t)).toMatchObject({ status: 'allow', daily: { grant_mc: costMc, spent_mc: 0 } }));
     expect((await ledger(t, 'close_period')).find((l) => l.period === 'daily')).toMatchObject({
-      eventId: `close:${t}:daily:${today}`, detail: { debt_mc: costMc, spent_mc: 3 * costMc },
+      eventId: `close:${t}:daily:${today}`, detail: { limit_mc: 2 * costMc, limit_tokens: null, debt_mc: costMc, spent_mc: 3 * costMc },
     });
     expect((await ledger(t, 'carry_forward')).find((l) => l.period === 'daily')).toMatchObject({ amountMc: -costMc });
     const seq = (await row(t)).seq;
