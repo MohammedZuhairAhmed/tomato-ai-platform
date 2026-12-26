@@ -54,7 +54,9 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
   );
   const missingAbility = needs(ctx);
   const allowed = usable.filter((m) => !missingAbility(m));
-  const { pinned, custom } = choice;
+  const { custom } = choice;
+  // Looked up again: the catalogue can have been replaced since the choice, and its added models are new objects then.
+  const pinned = choice.pinned && (catalogue.find(choice.pinned.id) ?? null);
   if (pinned && pinned.provider !== 'mock' && !allowed.includes(pinned)) {
     span.end('error');
     const why = usable.includes(pinned) ? `${pinned.id} cannot answer this request: it does not support ${missingAbility(pinned)}` : `This team may not use ${pinned.id}`;

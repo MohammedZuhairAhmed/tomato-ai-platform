@@ -20,4 +20,11 @@ spec:
             - { name: GATEWAY_METRICS, value: 'false' }
             - { name: LEVELS, value: '20,150,150,20' }
             - { name: LEVEL_S, value: '60' }
+            # Only the gateways may have these, and every pod gets the whole secret.
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
+            - { name: INTERNAL_TOKEN, value: '' }
           resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 1Gi } }

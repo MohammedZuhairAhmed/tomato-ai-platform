@@ -33,6 +33,8 @@ export class ConfigStore {
   private readonly broken = new Set<string>();
   /** Providers with keys that could not be read yet. Their revision does not count as applied. */
   private readonly incomplete = new Set<string>();
+  /** Keys that are being read right now, by provider. Whoever needs them waits for the same read. */
+  private readonly reading = new Map<string, { revision: number; done: Promise<void> }>();
   private readonly promptIdByName = new Map<string, string>();
   private readonly versions = new Map<string, PromptVersion>();
   private readonly budgets = new Map<string, BudgetStatus>();
@@ -148,6 +150,9 @@ export class ConfigStore {
    * moment or fail. Until then the keys that still count go on.
    */
   private async applyProvider(p: ProviderConfig): Promise<void> {
+    const running = this.reading.get(p.id);
+    // The same state again, from Kafka and from Postgres at the same moment. A second read would make the first one give up.
+    if (running?.revision === p.revision) return running.done;
     const known = this.providers.get(p.id);
     if (known && (p.revision < known.revision || (p.revision === known.revision && !this.incomplete.has(p.id)))) return;
     this.providers.set(p.id, p);
@@ -156,13 +161,19 @@ export class ConfigStore {
     this.usePool(p);
     this.catalogue = catalogueFrom(all);
     for (const k of known?.keys ?? []) if (p.deleted || !p.keys.some((x) => x.id === k.id)) this.opened.delete(k.id);
-    await this.openKeys(p);
+    const done = this.openKeys(p).finally(() => {
+      if (this.reading.get(p.id)?.done === done) this.reading.delete(p.id);
+    });
+    this.reading.set(p.id, { revision: p.revision, done });
+    await done;
   }
 
   /** The newest state from Postgres, for a check that comes right after a change. */
   async freshProvider(id: string): Promise<ProviderConfig | undefined> {
     const p = (await loadProviders(this.db)).find((x) => x.id === id);
     if (p) await this.applyProvider(p);
+    // A newer state may have come from Kafka in between, with its keys still on the way.
+    await this.reading.get(id)?.done;
     return this.providers.get(id);
   }
 

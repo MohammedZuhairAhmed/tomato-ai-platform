@@ -90,6 +90,15 @@ describe('stored provider keys', () => {
     expect(keysOf(r)).toEqual(['cs-known-key', 'cs-new-key']);
   });
 
+  it('the same state from two sides at once: whoever waits gets a pool with its key', async () => {
+    await add('cs-shared-key');
+    const r = recorder();
+    const store = new ConfigStore(db, { credentials: r, privateKey: mine.priv });
+    // As when a check asks for the newest state while the message about it is being applied.
+    const seen = await Promise.all(Array.from({ length: 5 }, async () => { await store.freshProvider('anthropic'); return keysOf(r); }));
+    expect(seen).toEqual(Array(5).fill(['cs-shared-key']));
+  });
+
   it('a key that was locked for another server is reported once and never used', async () => {
     await add('cs-foreign-key', pair().pub);
     await add('cs-good-key');
