@@ -112,27 +112,30 @@ describe('nothing changes for the caller', () => {
   });
 });
 
+/** The candidate fails in one way, while real requests go to the same provider. */
+async function broken(mode: string, over: object): Promise<void> {
+  const t = await newTeam();
+  const id = await start(t.id);
+  await settled(t.key, true);
+  const latency = await redis.lrange(keys.latency('anthropic', `${CANDIDATE}:full`), 0, -1);
+  await fault({ provider: 'anthropic', mode, model: CANDIDATE, ...over });
+  const replies = await Promise.all(Array.from({ length: 12 }, (_, i) => real(t.key, 'fine', {}, {}, i % 2 ? GATEWAY : GATEWAY_2)));
+  expect(replies.map((r) => r.status)).toEqual(replies.map(() => 200));
+  expect(replies.every((r) => r.headers.get('x-tomato-provider') === 'openai')).toBe(true);
+  await sleep(mode === 'timeout' ? 300 : 1200);
+  await clearFaults();
+  expect((await redis.hget(keys.breaker('anthropic'), 'state')) ?? 'closed').toBe('closed');
+  expect(await redis.hgetall(keys.breaker('anthropic'))).not.toHaveProperty('opened_at');
+  expect(await redis.hgetall(keys.providerKeys('anthropic'))).toEqual({});
+  expect(await redis.lrange(keys.latency('anthropic', `${CANDIDATE}:full`), 0, -1)).toEqual(latency);
+  const direct = await ask(t.key, `direct ${uid()}`, { model: CANDIDATE });
+  expect(direct.headers.get('x-tomato-provider')).toBe('anthropic');
+  expect(direct.headers.get('x-tomato-fallback')).toBe('false');
+  await admin('DELETE', `/shadow/${id}`, {});
+}
+
 describe('a broken candidate harms nobody', () => {
-  it.each([['error', { status: 500 }], ['rate_limit', {}], ['bad_key', {}], ['timeout', {}]])('%s: real requests to that provider keep working, and its breaker, keys and times are untouched', async (mode, over) => {
-    const t = await newTeam();
-    const id = await start(t.id);
-    await settled(t.key, true);
-    const latency = await redis.lrange(keys.latency('anthropic', `${CANDIDATE}:full`), 0, -1);
-    await fault({ provider: 'anthropic', mode, model: CANDIDATE, ...over });
-    const replies = await Promise.all(Array.from({ length: 12 }, (_, i) => real(t.key, 'fine', {}, {}, i % 2 ? GATEWAY : GATEWAY_2)));
-    expect(replies.map((r) => r.status)).toEqual(replies.map(() => 200));
-    expect(replies.every((r) => r.headers.get('x-tomato-provider') === 'openai')).toBe(true);
-    await sleep(mode === 'timeout' ? 300 : 1200);
-    await clearFaults();
-    expect((await redis.hget(keys.breaker('anthropic'), 'state')) ?? 'closed').toBe('closed');
-    expect(await redis.hgetall(keys.breaker('anthropic'))).not.toHaveProperty('opened_at');
-    expect(await redis.hgetall(keys.providerKeys('anthropic'))).toEqual({});
-    expect(await redis.lrange(keys.latency('anthropic', `${CANDIDATE}:full`), 0, -1)).toEqual(latency);
-    const direct = await ask(t.key, `direct ${uid()}`, { model: CANDIDATE });
-    expect(direct.headers.get('x-tomato-provider')).toBe('anthropic');
-    expect(direct.headers.get('x-tomato-fallback')).toBe('false');
-    await admin('DELETE', `/shadow/${id}`, {});
-  });
+  it.each([['error', { status: 500 }], ['bad_key', {}], ['timeout', {}]])('%s: real requests to that provider keep working, and its breaker, keys and times are untouched', (mode, over) => broken(mode, over));
 });
 
 it('cache hits, chaos requests and pictures are never copied', async () => {
@@ -233,4 +236,16 @@ describe('answers', () => {
     const id = await start(t.id);
     expect((await editor('DELETE', `/shadow/${id}`, {})).status).toBe(403);
   });
+});
+
+// Last, because after a 429 a gateway makes no copies to that provider for a minute.
+it('a rate limit at the candidate harms nobody either, and ends the copies to it for a while', async () => {
+  await broken('rate_limit', {});
+  const t = await newTeam();
+  const id = await start(t.id);
+  await sleep(1500);
+  await forgetRequests();
+  for (const g of [GATEWAY, GATEWAY_2]) expect((await real(t.key, 'after the limit', {}, {}, g)).status).toBe(200);
+  await eventually(async () => (await outcomes(id))['provider rate limit'], 'the reason', 15_000);
+  expect(await copies()).toEqual([]);
 });
