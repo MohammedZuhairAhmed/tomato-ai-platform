@@ -393,10 +393,10 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 | M8 | Refund agent through the gateway, traces visible | Passed | `e2e/platform`; `agent.int`: pays once when called ten times at once |
 | G1 | Admin app | Passed | `admin.int`, 21 tests over its API and pages |
 | G2 | 50 streams, overhead p95 under 50 ms | Passed | Numbers below |
-| G3 | Shadow traffic | Not built | |
+| G3 | Shadow traffic | Built on 27 December, see the top of this page | |
 | Bonus | MCP server | Passed | `e2e/mcp`: answers "which team spent the most yesterday?" |
 | Bonus | Hindi personal data | Passed | `shared/test/pii`: Devanagari digits, dictated digit words |
-| Bonus | A/B routing with online metrics | Not built | |
+| Bonus | A/B routing with online metrics | Built on 27 December, see the top of this page | |
 | Engineering | Tests, docs, load test | Passed | |
 | Engineering | Deployment | Not built | Files exist, nothing is deployed |
 

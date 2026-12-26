@@ -91,14 +91,15 @@ describe('stored provider keys', () => {
   });
 
   it('a key that was locked for another server is reported once and never used', async () => {
-    await add('cs-foreign-key', pair().pub);
+    const foreign = await add('cs-foreign-key', pair().pub);
     await add('cs-good-key');
     const r = recorder();
     const store = new ConfigStore(db, { credentials: r, privateKey: mine.priv });
     await store.load();
     await store.load();
     expect(keysOf(r)).toEqual(['cs-good-key']);
-    expect(r.broken).toHaveLength(1);
+    // Other stored keys in the same database do not open with the key pair of this test either.
+    expect(r.broken.filter((label) => label.includes(foreign.slice(-6)))).toHaveLength(1);
   });
 
   it('without the private key everything else still works', async () => {

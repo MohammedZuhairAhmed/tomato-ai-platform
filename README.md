@@ -106,15 +106,17 @@ claude mcp add --transport http tomato http://localhost:8000/mcp --header "Autho
 
 Then ask "Which team spent the most yesterday?". Tools: `top_spending_teams`, `team_usage`, `provider_health`, `prompt_versions`.
 
-## Policies, keys and providers without a deploy
+## Policies, tests, keys and providers without a deploy
 
 In the admin app, and live on every gateway in about a second:
 
 - **Policies:** a fixed order of models, or a weighted mix of cost, speed and quality, with limits and a live preview. Choose one in the settings of a team.
+- **Policies → A/B test:** two models side by side for real callers, each caller always on the same side, with a comparison of speed, errors and cost. Send `X-Tomato-User` to keep a customer on one side over several turns.
+- **Policies → shadow tests:** after the answer, copies of some requests go to a second model and are only measured. Callers notice nothing, and the platform pays, up to a limit.
 - **Providers → keys:** add, order, pause and remove keys. They are locked in the admin app and only the gateways can open them. `.env.example` has a key pair for local use. For a server, make your own with `infra/aws/secrets.sh PROVIDER_KEYS`.
 - **Providers → add provider:** any company whose API speaks the OpenAI Chat Completions format. It stays off until its model has passed a check, and only teams that tick it can use it.
 
-With `USE_STANDIN=true` the stand-in plays every added provider, so this can be tried without an account. How it works: [ARCHITECTURE.md](ARCHITECTURE.md) sections 7.1, 8.4 and 8.5.
+With `USE_STANDIN=true` the stand-in plays every added provider, so this can be tried without an account. How it works: [ARCHITECTURE.md](ARCHITECTURE.md) sections 7.1 and 8.4 to 8.7.
 
 ## With real providers
 
@@ -147,10 +149,10 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 | M8 | Refund agent through the gateway | ✅ | |
 | G1 | Admin app | ✅ | |
 | G2 | Load test | ✅ | Numbers below |
-| G3 | Shadow traffic | ❌ | Not built |
+| G3 | Shadow traffic | ✅ | Copies to a second model with a comparison report. Tried with the provider stand-in |
 | Bonus | MCP server | ✅ | |
 | Bonus | Hindi personal data | ✅ | Devanagari digits and dictated digit words |
-| Bonus | A/B routing | ❌ | Not built |
+| Bonus | A/B routing | ✅ | Two models per policy, with online metrics. Tried with the provider stand-in |
 | | Live link | ✅ | https://13-206-0-240.sslip.io, with the provider stand-in. Setup: [infra/aws](infra/aws/README.md) |
 
 ✅ means built and covered by passing tests, on the setup described in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).

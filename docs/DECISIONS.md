@@ -1,6 +1,6 @@
 # Technical decisions made while building
 
-[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D28. This page records what changed while the code was written, and the facts about the providers that the code relies on.
+[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D30. This page records what changed while the code was written, and the facts about the providers that the code relies on.
 
 ## 1. Where the first design changed
 
@@ -40,6 +40,9 @@
 - **A gateway can answer `overloaded` with few requests open.** Then its one core is busy, for example with very long prompts. `gateway_loop_lag_ms` in `/metrics` shows it, `MAX_LOOP_LAG_MS` sets the limit and `0` switches it off.
 - **A new address of a provider deletes its keys.** They were typed in for the old one. The locked text would not open for the new one either.
 - **A check counts for exactly the settings it tested.** Another upstream name, ability, address or name of the output limit switches the model off until the next check.
+- **An A/B test counts only fair requests.** One with tools, when one of the two models cannot do tools, is answered and not counted.
+- **`fallback` does not say that the other side answered** when both models are at one provider. The comparison and the cache look at the model.
+- **A copy for a shadow test is made in `finalize`,** after everything the caller waits for, and it can only be skipped, never delayed.
 - **The name of a model is used once,** also after it is deleted. Old charges carry it.
 - **A gateway remembers for up to 3 seconds that it took a key out of use.** Switching it on in the very moment it failed therefore takes that long.
 - **An id is never cleaned.** A trace id with ten digits in a row looks like a phone number. The gateway's log changed about one id in fifty until 24 December, and that line could no longer be found.
@@ -51,6 +54,9 @@
 - **Names and postal addresses** are not detected as personal data.
 - **A burst of simultaneous requests** can pass a nearly empty budget by what those requests cost. It is carried over as debt.
 - **The semantic cache** rests on a 0.90 similarity plus guards for numbers, signs, negations, look-alikes and short questions. With real embeddings none of 130 different questions got a wrong answer, but no similarity can guarantee that. Raise the threshold per team where a wrong answer is expensive, or switch the cache off there.
+- **Small A/B tests.** The page warns below 200 measured requests on a side. Above that it still does not say how sure a difference is.
+- **Callers without `X-Tomato-User`** can change sides between two turns of a conversation, because each trace is placed on its own.
+- **The exact speed of a candidate.** A copy runs a moment after the real call and has no retries, so the comparison is close and not exact.
 - **An admin who means harm.** Whoever has an admin login can add a server of their own as a provider, choose teams for it, and read their prompts. The audit log shows it afterwards.
 - **A provider that counts wrong.** Charges rest on the token counts the provider reports. Impossible ones (negative, missing, not whole) are refused, too high ones are not noticed.
 - **An added provider that keeps or sells prompts.** Personal data is replaced before it is sent, everything else is not.
@@ -110,4 +116,4 @@ Sources: the pricing and model pages on `developers.openai.com`; pricing, models
 
 ## 7. Not built
 
-Rules by content or size of a request · keys that belong to one team · providers with a format of their own · prices in another currency than USD · changing the key pair on a schedule · shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage.
+Rules by content or size of a request · keys that belong to one team · providers with a format of their own · prices in another currency than USD · changing the key pair on a schedule · more than two sides or an automatic winner in an A/B test · a model as judge of shadow answers · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage.

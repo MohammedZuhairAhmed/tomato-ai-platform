@@ -125,6 +125,8 @@ Multi-region active-active · keys that belong to a single team (the provider ke
 | D26 | Custom policies | A policy is data: a fixed order of models, or whole-number weights for cost, speed and quality, with a hard price limit and a wish for speed. One pure function orders the models for the gateway and for the preview (§8.5) | Rules by content or size of a request; a small language for rules | Covers what teams ask for, can be explained in one sentence, and cannot widen what a team may use or replace breaker, retries and fallback |
 | D27 | Sealed key pools | Admins add keys in the admin app. They are locked there with a public key (X25519, AES-256-GCM) and only gateways can open them. Stored in Postgres only (§8.4) | One shared secret for both sides; a secrets manager | Someone who breaks into the admin app or copies the database cannot read a key. A cloud secrets manager would tie the platform to one cloud |
 | D28 | Providers as configuration | OpenAI and Anthropic stay built in. An admin can add providers that speak OpenAI Chat Completions: off until checked, for chosen teams only, at a public https address (§7.1) | An adapter in code for each provider; plugins | Most new providers speak this format. One with a format of its own needs a real translation, which is code |
+| D29 | A/B routing | A third kind of custom policy splits callers between two models. The side is a hash of policy and caller. Only requests that both models could serve count, and an outage does not change the side (§8.6) | A random choice per request; more than two sides; an automatic winner | A customer or an agent's tool loop never changes its model halfway, every gateway agrees without asking anybody, and the numbers compare like with like |
+| D30 | Shadow traffic | After the answer, a copy of some requests goes to a candidate model and is only measured. One try, no queue, no influence on breakers, keys, times, budgets or dashboards, paid by the platform with hard limits (§8.7) | Copying before the answer; a queue; a model as judge | A copy must never harm real traffic. With two providers in the comparison a judge model would grade its own family |
 
 ---
 
@@ -406,6 +408,33 @@ An editor or admin makes one, and any team can use it as its default or on a nam
 - The cache key holds the policy's id and revision, so an edited policy starts without old answers.
 - A policy in use cannot be deleted, and one that no model can satisfy cannot be saved.
 
+### 8.6 A/B routing
+
+A policy of the kind `split` has two models and two whole percentages. A team uses it like any other policy, and callers change nothing.
+
+- **The side** is `sha256(policy id, unit) % 10000`, compared with the share. `unit` is the `X-Tomato-User` header, else `user` in the body, else the trace id. So a caller stays on its side on every gateway, a new share moves callers one way only, and two tests split independently. The unit is used for this and never stored for it. **A team that wants a customer to keep one model over several turns has to send `X-Tomato-User`.** The refund agent sends its conversation id.
+- **The order:** the model of the side, then the other one, then all others if the policy says so. Retries, breaker, keys and fallback work as always.
+- **Only fair requests count.** Both models must be allowed for the team, have a key and a price, and be able to do what the request needs. Others are routed in the order of the list and are not part of the comparison. Otherwise all requests with tools could land on one side.
+- **An outage does not change the side.** The request counts on its side as answered by another model, or an unreliable model would look better than it is.
+- **The cache** keeps the sides apart, and only stores what the side's own model answered.
+- **The comparison** belongs to one version of the policy. A new share or model starts a new version, a new name does not. It shows requests, failures, fallbacks, cache hits, p50 and p95, tokens and cost. Speed, tokens and cost count only what the side's own model answered without the cache. It names no winner: whether the answers are good needs an eval run.
+- One button ends the test and turns the policy into a fixed order, with one model for everyone.
+
+### 8.7 Shadow traffic
+
+An admin starts a test for one team: a candidate model, a share, a daily limit and an end within 7 days. It travels in the team's own configuration message, so it is live in about a second. One running test per team, and never for teams of the test hook.
+
+**The rule above all others: a copy must never harm real traffic.**
+
+- **When:** after the caller has the whole answer. Copied are answers with status 200 from a provider, text only, under 256 KB, not from the cache, without the chaos header, and not by the candidate itself.
+- **What:** the request as the real provider got it, with placeholders in place of personal data. The copy has no way to the real values. A proposed tool call is compared by name and never run.
+- **How:** in the same mode as the real one, with one try. It reports to no breaker, retry budget, key state or latency sample. Otherwise a bad candidate would open the breaker for everyone and change the order of `fastest`.
+- **Left out and counted as skipped** when 10 copies are running on this gateway, its event loop is behind, it is stopping, Redis is away, or the candidate's provider has a breaker that is not closed, a simulated outage, no usable key, a rate limit in the last minute or half of its calls in use. There is no queue.
+- **Who pays:** the team `platform`, with a usage event of its own. Two limits: the daily limit of the test, and half of the daily cap that the platform shares with all normal teams. Without the second one, copies could use up that cap and real teams would be refused.
+- **Where data goes:** a team with an explicit list of allowed providers is only copied to those. This is checked when the test starts and again for every copy.
+- **Results** are a row of their own in `shadow_results`, never in `requests` and never a span. The report compares time, tokens, cost, valid JSON and called tools.
+- **Quality is judged by people.** "Compare answers" shows both answers without names, in an order the server picks for each pair and person. The names come after the vote.
+
 ---
 
 ## 9. Rate limiting
@@ -550,7 +579,7 @@ A request without a temperature counts as cacheable because most callers never s
 ### 12.2 Lookup
 
 ```
-scope = cache_epoch, prompt_id@version, system_hash, route (with the model or policy asked for),
+scope = cache_epoch, prompt_id@version, system_hash, route (with the model or policy asked for, and the side of an A/B test),
         context_hash (earlier turns), params_hash (temperature, max_tokens, response_format, stop, …)
 key   = sha256(team_id, scope, the question exactly as written)
 
@@ -833,7 +862,8 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | `prompts`, `prompt_versions`, `prompt_events` | Registry (§13) |
 | `providers`, `provider_models` | Added providers and their models with abilities and the last check (§7.1). The two built-in providers have a row too, for their keys |
 | `provider_keys` | Name, label, organisation, position, and the locked key. Null once it is removed |
-| `routing_policies` | Custom policies (§8.5) |
+| `routing_policies` | Custom policies (§8.5), with a `version` that counts changes of the definition |
+| `shadow_tests`, `shadow_votes` | Shadow tests, old ones included, and what people preferred (§8.7) |
 | `config_outbox` | Transactional outbox |
 | `eval_datasets`, `eval_cases`, `eval_runs`, `eval_results` | Evals (§14) |
 | `cache_entries` | Team, epoch, system hash, prompt version, route, key text, `embedding vector(1536)`, response, `hit_count`, `created_at`, `expires_at`; btree on the filter columns, no vector index (§12.3) |
@@ -841,9 +871,9 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | `platform_settings` | Values for all teams, such as the global cache epoch |
 | `demo_orders`, `demo_refunds`, `demo_escalations` | Synthetic data for the refund agent |
 
-**ClickHouse:** `spans` (partitioned by day, TTL 14 days), `payloads` (or S3 pointers), materialised rollups per team/provider/model/minute for the dashboard.
+**ClickHouse:** `requests` (one row per request, with policy, version and side of an A/B test), `shadow_results` (one row per copy, apart from the requests), `spans` (partitioned by day, TTL 14 days), `payloads` (or S3 pointers), materialised rollups per team/provider/model/minute for the dashboard.
 
-**Redis keys:** `rl:{t:<team>}:k:<key>` (rate limit) · `bg:{t:<team>}:<period>` (spend) · `pk:<provider>` (key states) · `pk:env` (labels of the keys in the settings) · `check:<minute>` (checks of providers) · `cache:x:{t:<team>}:<hash>` · `cb:<provider>` · `lat:<provider>:<model>` · `bull:*`.
+**Redis keys:** `rl:{t:<team>}:k:<key>` (rate limit) · `bg:{t:<team>}:<period>` (spend) · `pk:<provider>` (key states) · `pk:env` (labels of the keys in the settings) · `check:<minute>` (checks of providers) · `shadow:<test>:<day>` (what copies cost) · `cache:x:{t:<team>}:<hash>` · `cb:<provider>` · `lat:<provider>:<model>` · `bull:*`.
 
 ---
 
@@ -875,6 +905,7 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | All providers down | 503 with every attempt on the trace | Nothing left to try |
 | Redis down | Rate limits fall back to local per-instance limiters; exact cache skipped; budgets enforced from the pushed balance and each gateway's own count; breakers run per gateway | Never fail closed |
 | Kafka down | Requests continue; usage spools to disk; config stays at last known state; budgets enforced by the shared counter; config changes queue in the outbox and reach gateways with the 60 s read from Postgres | Replay on recovery. A gateway can start without Kafka |
+| The candidate of a shadow test fails | Only its copies fail. Real requests, breakers and keys do not notice | §8.7 |
 | Aggregator down | Usage waits in Kafka; flags stop changing; local accumulators bound overshoot | Catches up from offsets |
 | Trace sink / ClickHouse down | Traces wait in Kafka; no effect on latency | |
 | Postgres down | Warm requests continue (config in memory); semantic cache skipped; admin unavailable; ledger persistence waits | Keys this gateway has never seen can't be resolved |
@@ -1004,7 +1035,7 @@ scripts/smoke.sh
 - API key rotation with a grace window.
 - Cost-aware cache eviction; partitioned cache tables per team.
 - Write-ahead usage spool for every event.
-- Shadow traffic and A/B routing with online metrics.
+- More than two sides in an A/B test, and a statement about how sure a difference is.
 - Names and postal addresses as PII, which needs a model rather than patterns.
 - Schema registry for event schemas; multi-region.
 

@@ -44,6 +44,8 @@ Where things live and how one request travels. Read the files in this order and 
 | Locking and opening provider keys | `packages/shared/src/sealing.ts`: `seal` in the admin app, `open` in the gateway, nobody else |
 | Is this address allowed? | `packages/shared/src/address.ts` |
 | Adapters of added providers | `apps/gateway/src/providers/registry.ts` |
+| A/B tests: who is on which side | `packages/shared/src/split.ts`; chosen in `steps/route.ts` `choosePolicy`, compared in `packages/analytics/src/queries.ts` `splitReport` |
+| Shadow copies | `apps/gateway/src/shadow.ts`, called at the end of `finalize`. Reports and the blind comparison: `apps/admin/src/lib/shadow.ts` |
 | Test calls for the admin app | `apps/gateway/src/provider-check.ts` |
 | Error classes: whose fault is it? | `apps/gateway/src/providers/http.ts`, `types.ts` |
 | All numbers in one place | `apps/gateway/src/settings.ts` |
