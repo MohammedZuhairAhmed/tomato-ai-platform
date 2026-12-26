@@ -5,7 +5,7 @@
  */
 import {
   ApiError, blendedUsd, BUILT_IN, checkFingerprint, type CheckResult, EMBEDDING_MODEL, type ModelCaps, type ProviderSettings, type Catalogue, catalogueFrom, DEFAULT_CACHE, DEFAULT_PII, extractVariables, GLOBAL_KEY, type BudgetCommand, type GlobalConfig, inrToMc,
-  isPolicyId, type KeyConfig, newApiKey, newUlid, orderModels, type Period, PERIODS, periodKey, type PiiConfig, POLICIES, type PolicyConfig, type PolicyDefinition,
+  isPolicyId, type KeyConfig, newApiKey, newUlid, orderModels, type Period, PERIODS, periodKey, type PiiConfig, POLICIES, type PolicyConfig, type PolicyDefinition, policyModels,
   type PromptConfig, PiiDetector, type ProviderConfig, type RateCard, type Routing, selectCard, sha256, type TeamConfig, TOPICS,
 } from '@tomato/shared';
 import { cleanUrl } from '@tomato/shared/address';
@@ -77,7 +77,7 @@ async function toPromptConfig(db: Executor, p: PromptRow): Promise<PromptConfig>
   };
 }
 
-export const toPolicyConfig = (p: PolicyRow): PolicyConfig => ({ id: p.id, name: p.name, revision: p.revision, definition: p.definition, deleted: p.deletedAt !== null });
+export const toPolicyConfig = (p: PolicyRow): PolicyConfig => ({ id: p.id, name: p.name, revision: p.revision, version: p.version, definition: p.definition, deleted: p.deletedAt !== null });
 
 /** With its models and with the names of its keys. The sealed keys themselves are not read here. */
 export async function toProviderConfigs(db: Executor, rows: ProviderRow[]): Promise<ProviderConfig[]> {
@@ -1120,10 +1120,11 @@ async function checkDefinition(tx: Tx, definition: PolicyDefinition): Promise<vo
   const all = await loadProviders(tx);
   const catalogue = catalogueFrom(all);
   const known = new Set([...catalogue.policyModels.map((m) => m.id), ...all.filter((p) => !p.deleted).flatMap((p) => p.models.map((m) => m.id))]);
-  const unknown = definition.models?.find((id) => !known.has(id));
+  const unknown = policyModels(definition)?.find((id) => !known.has(id));
   if (unknown) throw new ApiError('invalid_request', `There is no model called "${unknown}"`, { param: 'definition' });
   const card = selectCard((await tx.select().from(rateCards)).map(toRateCard), Date.now());
   const { order } = orderModels({ ...definition, others: false }, catalogue.policyModels, { card, latencyMs: () => undefined });
+  if (definition.kind === 'split' && order.length < 2) throw new ApiError('invalid_request', 'Both models of an A/B test must be switched on and have a price', { param: 'definition' });
   if (order.length === 0) throw new ApiError('invalid_request', 'No model can be used with this policy. Choose other models or a higher price limit', { param: 'definition' });
 }
 
@@ -1152,23 +1153,42 @@ async function lockPolicy(tx: Tx, id: string): Promise<PolicyRow> {
 }
 const changedMeanwhile = (what: string, revision: number) => new ApiError('conflict', `Someone else changed this ${what}. Reload it and try again`, { extra: { revision } });
 
-export async function updatePolicy(db: Db, id: string, patch: Partial<PolicyInput>, expectedRevision: number, actor: Actor): Promise<PolicyConfig> {
+/** Postgres gives the fields of a JSON value back in an order of its own. */
+const sameJson = (a: unknown, b: unknown): boolean => {
+  const sorted = (_: string, v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
+};
+
+/** Ends an A/B test: everyone gets `model`, and the other one stays as the first spare. No team has to be changed. */
+export async function endSplit(db: Db, id: string, model: string, expectedRevision: number, actor: Actor): Promise<PolicyConfig> {
+  requireRole(actor, ['editor', 'admin'], 'end A/B tests');
+  const [p] = await db.select().from(routingPolicies).where(and(eq(routingPolicies.id, id), isNull(routingPolicies.deletedAt)));
+  if (!p) throw new ApiError('not_found', `No policy with id ${id}`);
+  const models = p.definition.kind === 'split' ? p.definition.arms.map((a) => a.model) : [];
+  if (!models.includes(model)) throw new ApiError('conflict', 'This policy is not an A/B test with that model');
+  const definition: PolicyDefinition = { kind: 'ordered', models: [model, ...models.filter((m) => m !== model)], others: p.definition.others, max_usd_per_m: null, max_first_byte_ms: null };
+  // The revision is compared under the lock, so nothing can have changed since the read above.
+  return updatePolicy(db, id, { definition }, expectedRevision, actor, 'policy.end_test');
+}
+
+export async function updatePolicy(db: Db, id: string, patch: Partial<PolicyInput>, expectedRevision: number, actor: Actor, action = 'policy.update'): Promise<PolicyConfig> {
   requireRole(actor, ['editor', 'admin'], 'change policies');
   if (patch.name !== undefined) checkPolicyName(patch.name);
   return db.transaction(async (tx) => {
     const before = await lockPolicy(tx, id);
     if (before.revision !== expectedRevision) throw changedMeanwhile('policy', before.revision);
     if (patch.definition) await checkDefinition(tx, patch.definition);
+    const version = before.version + (patch.definition && !sameJson(patch.definition, before.definition) ? 1 : 0);
     const [row] = await tx
       .update(routingPolicies)
-      .set({ ...patch, revision: before.revision + 1, updatedAt: new Date() })
+      .set({ ...patch, version, revision: before.revision + 1, updatedAt: new Date() })
       .where(eq(routingPolicies.id, id))
       .returning()
       .catch(policyNameTaken(patch.name ?? before.name));
     const config = toPolicyConfig(row as PolicyRow);
     await outbox(tx, TOPICS.policies, id, config);
     const fields = Object.keys(patch) as (keyof PolicyInput)[];
-    await audit(tx, actor, 'policy.update', id, { before: Object.fromEntries(fields.map((k) => [k, before[k]])), after: patch });
+    await audit(tx, actor, action, id, { before: Object.fromEntries(fields.map((k) => [k, before[k]])), after: patch });
     return config;
   });
 }

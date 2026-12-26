@@ -117,6 +117,7 @@ function summarize(ctx: RequestContext, s: Services, latency: number, overhead: 
     latency_ms: latency, ttfb_ms: ctx.ttfbMs || latency, overhead_ms: overhead,
     prompt_id: ctx.prompt?.id ?? '', prompt_version: ctx.prompt?.version ?? 0, prompt_redirected: ctx.prompt?.redirected ?? false,
     redactions: ctx.redaction?.counts ?? {}, usage_estimated: ctx.attempts.some((a) => a.estimated), user: ctx.userTag,
+    policy_id: ctx.policy?.id ?? '', policy_version: ctx.policy?.version ?? 0, arm: ctx.policy?.arm ?? '',
   };
 }
 
@@ -134,6 +135,8 @@ const rootAttributes = (ctx: RequestContext, r: RequestSummary, aborted: boolean
   'tomato.redactions': JSON.stringify(r.redactions), 'tomato.cost_inr': mcToInr(r.cost_mc), 'tomato.cost_credits': mcToCredits(r.cost_mc),
   'tomato.pricing_version': r.pricing_version, 'tomato.usage_estimated': r.usage_estimated, 'tomato.repaired': ctx.repaired, 'tomato.schema_valid': ctx.outputValid,
   'tomato.client_aborted': aborted,
+  ...(ctx.policy ? { 'tomato.policy_id': ctx.policy.id, 'tomato.policy_version': ctx.policy.version } : {}),
+  ...(ctx.policy?.arm ? { 'tomato.arm': ctx.policy.arm } : {}),
   'tomato.dropped_params': droppedParams(ctx),
 });
 

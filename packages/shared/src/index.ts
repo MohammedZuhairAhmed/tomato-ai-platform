@@ -13,5 +13,6 @@ export * from './pii/verhoeff.ts';
 export * from './policy.ts';
 export * from './provider-config.ts';
 export * from './rating.ts';
+export * from './split.ts';
 export * from './template.ts';
 export * from './topics.ts';

@@ -112,6 +112,10 @@ export interface TraceRow {
   usage_estimated: boolean;
   key_prefix: string;
   user: string;
+  /** Missing in rows that a worker has not upgraded yet. */
+  policy_id?: string;
+  policy_version?: number;
+  arm?: string;
 }
 
 export const listTraces = (
@@ -126,6 +130,46 @@ export const listTraces = (
      ORDER BY ts DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
     { ...params(r), provider: r.provider ?? '', limit: Math.min(r.limit ?? 50, 500), offset: r.offset ?? 0 },
   );
+
+// ---------- A/B tests ----------
+
+/** One side of a test. Speed, tokens and cost count only what the side's own model answered without the cache. */
+export interface SplitSide {
+  arm: string;
+  requests: number;
+  /** Answered by the side's own model, cache hits included. */
+  own: number;
+  errors: number;
+  fallbacks: number;
+  cache_hits: number;
+  /** The requests that the numbers below are made of. */
+  measured: number;
+  stream_p50_ms: number | null;
+  stream_p95_ms: number | null;
+  full_p50_ms: number | null;
+  full_p95_ms: number | null;
+  tokens_out: number | null;
+  cost_mc: number | null;
+}
+const OF_TEST = `policy_id = {policy:String} AND arm != '' AND NOT chaos`;
+const OWN = 'model = arm AND status < 400';
+const MEASURED = `${OWN} AND cache != 'hit'`;
+
+export const splitReport = (ch: ClickHouseClient, r: Range & { policyId: string; version: number }): Promise<SplitSide[]> =>
+  rows(
+    ch,
+    `SELECT arm, count() AS requests, countIf(${OWN}) AS own, countIf(${IS_ERROR}) AS errors, countIf(fallback) AS fallbacks, countIf(cache = 'hit') AS cache_hits,
+       countIf(${MEASURED}) AS measured,
+       quantileExactIf(0.5)(ttfb_ms, stream AND ${MEASURED}) AS stream_p50_ms, quantileExactIf(0.95)(ttfb_ms, stream AND ${MEASURED}) AS stream_p95_ms,
+       quantileExactIf(0.5)(latency_ms, NOT stream AND ${MEASURED}) AS full_p50_ms, quantileExactIf(0.95)(latency_ms, NOT stream AND ${MEASURED}) AS full_p95_ms,
+       avgIf(tokens_out, ${MEASURED}) AS tokens_out, avgIf(cost_mc, ${MEASURED}) AS cost_mc
+     FROM requests FINAL WHERE ${WHERE} AND ${OF_TEST} AND policy_version = {version:UInt32} GROUP BY arm ORDER BY arm`,
+    { ...params(r), policy: r.policyId, version: r.version },
+  );
+
+/** Every version of a policy that had a test, newest first. */
+export const splitVersions = (ch: ClickHouseClient, policyId: string): Promise<{ version: number; arms: string[]; requests: number; first: string; last: string }[]> =>
+  rows(ch, `SELECT policy_version AS version, arraySort(groupUniqArray(arm)) AS arms, count() AS requests, toString(min(ts)) AS first, toString(max(ts)) AS last FROM requests FINAL WHERE ${OF_TEST} GROUP BY version ORDER BY version DESC LIMIT 50`, { policy: policyId });
 
 export interface TraceSpan {
   span_id: string;

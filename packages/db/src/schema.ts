@@ -213,6 +213,8 @@ export const routingPolicies = pgTable(
     description: text('description').notNull().default(''),
     definition: jsonb('definition').$type<PolicyDefinition>().notNull(),
     revision: big('revision').notNull().default(1),
+    /** Of the definition alone. */
+    version: integer('version').notNull().default(1),
     createdBy: text('created_by').notNull(),
     updatedAt: at('updated_at').notNull().defaultNow(),
     deletedAt: at('deleted_at'),

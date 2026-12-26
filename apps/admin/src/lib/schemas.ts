@@ -98,6 +98,7 @@ export const createPolicyBody = z.strictObject({ ...policyFields, description: p
 export const patchPolicyBody = z
   .strictObject({ name: policyFields.name.optional(), description: policyFields.description.optional(), definition: policyFields.definition.optional(), expected_revision: z.number().int() })
   .refine((b) => b.name !== undefined || b.description !== undefined || b.definition !== undefined, 'Nothing to change');
+export const endSplitBody = z.strictObject({ model: z.string().min(1).max(100), expected_revision: z.number().int() });
 export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSchema, team_id: z.string().max(100).nullable().default(null) });
 
 /** The value is never repeated in an error message, so every rule about it has a text of its own. */

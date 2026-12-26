@@ -15,6 +15,7 @@ export const DDL = (days: number): string[] => [
      latency_ms Float64, ttfb_ms Float64, overhead_ms Float64,
      prompt_id LowCardinality(String), prompt_version UInt32, prompt_redirected Bool,
      redactions Map(LowCardinality(String), UInt32), usage_estimated Bool, user String,
+     policy_id LowCardinality(String) DEFAULT '', policy_version UInt32 DEFAULT 0, arm LowCardinality(String) DEFAULT '',
      INDEX trace_idx trace_id TYPE bloom_filter GRANULARITY 4
    ) ENGINE = ReplacingMergeTree PARTITION BY toDate(ts) ORDER BY (team_id, ts, request_id)
    TTL toDateTime(ts) + INTERVAL ${days} DAY`,
@@ -31,7 +32,14 @@ export const DDL = (days: number): string[] => [
    TTL toDateTime(ts) + INTERVAL ${days} DAY`,
 ];
 
+/** `IF NOT EXISTS` above does nothing for a table that an older version made, so new columns are added here as well. */
+const NEW_COLUMNS = [
+  `ALTER TABLE requests ADD COLUMN IF NOT EXISTS policy_id LowCardinality(String) DEFAULT ''`,
+  'ALTER TABLE requests ADD COLUMN IF NOT EXISTS policy_version UInt32 DEFAULT 0',
+  `ALTER TABLE requests ADD COLUMN IF NOT EXISTS arm LowCardinality(String) DEFAULT ''`,
+];
+
 /** Creates the tables. Hot retention is 14 days unless TRACE_RETENTION_DAYS says otherwise. */
 export async function ensureSchema(ch: ClickHouseClient): Promise<void> {
-  for (const query of DDL(envNum('TRACE_RETENTION_DAYS', 14))) await ch.command({ query });
+  for (const query of [...DDL(envNum('TRACE_RETENTION_DAYS', 14)), ...NEW_COLUMNS]) await ch.command({ query });
 }

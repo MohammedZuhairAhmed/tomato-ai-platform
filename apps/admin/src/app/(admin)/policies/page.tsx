@@ -45,7 +45,7 @@ export default async function PoliciesPage() {
                       <div className="muted small wrap">{p.description}</div>
                     </th>
                     <td>
-                      <Badge>{p.definition.kind === 'ordered' ? 'Fixed order' : 'Weighted'}</Badge>
+                      {p.definition.kind === 'split' ? <Badge tone="info">A/B test</Badge> : <Badge>{p.definition.kind === 'ordered' ? 'Fixed order' : 'Weighted'}</Badge>}
                     </td>
                     <td>
                       {p.teams.length === 0 && <span className="muted">no team</span>}

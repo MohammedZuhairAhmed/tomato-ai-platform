@@ -157,6 +157,7 @@ function RequestCard({ r, isPublic }: { r: TraceRow; isPublic: boolean }) {
     ['Redacted', redactions.length ? redactions.join(', ') : 'nothing'],
     ['Pricing version', r.pricing_version || '–'],
   ];
+  if (!isPublic && r.policy_id) facts.push(['Policy', <Link key="p" href={`/policies/${r.policy_id}`}>{`version ${r.policy_version}`}</Link>], ...(r.arm ? ([['Side of the A/B test', r.arm]] as [string, React.ReactNode][]) : []));
   if (!isPublic) facts.push(['Key', `${r.key_prefix}…`], ['End user', r.user || '–']);
   return (
     <Card

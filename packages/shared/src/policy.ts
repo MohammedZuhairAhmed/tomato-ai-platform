@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ModelInfo } from './catalogue.ts';
 import { blendedUsd, type RateCard } from './rating.ts';
+import type { SplitArm } from './split.ts';
 
 /**
  * Custom routing policies: a fixed order of models, or a weighted mix of cost, speed and quality.
@@ -17,6 +18,7 @@ const limits = {
 };
 const modelIds = (max: number) =>
   z.array(z.string().min(1).max(100)).min(1, 'Choose at least one model').max(max, `At most ${max} models`).refine((a) => new Set(a).size === a.length, 'A model is listed twice');
+const arm = z.strictObject({ model: z.string().min(1).max(100), percent: z.number().int('Shares are whole percentages').min(1).max(99) });
 const weight = z.number().int('Weights are whole numbers').min(0).max(100);
 
 export const policyDefinitionSchema = z.discriminatedUnion('kind', [
@@ -28,13 +30,35 @@ export const policyDefinitionSchema = z.discriminatedUnion('kind', [
     models: modelIds(50).nullable(),
     ...limits,
   }),
+  /** An A/B test: each caller stays on one of two models. */
+  z.strictObject({
+    kind: z.literal('split'),
+    arms: z
+      .tuple([arm, arm])
+      .refine(([a, b]) => a.model !== b.model, 'The two models must differ')
+      .refine(([a, b]) => a.percent + b.percent === 100, 'The two shares must add up to 100'),
+    others: z.boolean(),
+  }),
 ]);
 export type PolicyDefinition = z.infer<typeof policyDefinitionSchema>;
+
+export type SplitDefinition = Extract<PolicyDefinition, { kind: 'split' }>;
+/** The models a policy names, or null when it takes every model the team may use. */
+export const policyModels = (d: PolicyDefinition): string[] | null => (d.kind === 'split' ? d.arms.map((a) => a.model) : d.models);
+
+/** A test is an ordered list that starts with the caller's side. */
+function plain(d: PolicyDefinition, side: 0 | 1): Exclude<PolicyDefinition, SplitDefinition> {
+  if (d.kind !== 'split') return d;
+  const [a, b]: [SplitArm, SplitArm] = d.arms;
+  return { kind: 'ordered', models: side === 0 ? [a.model, b.model] : [b.model, a.model], others: d.others, max_usd_per_m: null, max_first_byte_ms: null };
+}
 
 export const policyConfigSchema = z.object({
   id: z.string(),
   name: z.string(),
   revision: z.number(),
+  /** Grows only when the definition changes, not with a new name. A comparison belongs to one version. */
+  version: z.number().default(1),
   definition: policyDefinitionSchema,
   deleted: z.boolean(),
 });
@@ -69,10 +93,12 @@ const round = (x: number): number => Math.round(x * 1e9) / 1e9;
  * routes with it and the admin app shows it as a preview, so the two cannot disagree.
  */
 export function orderModels(
-  definition: PolicyDefinition,
+  policy: PolicyDefinition,
   models: readonly ModelInfo[],
-  { card, latencyMs }: { card: RateCard; latencyMs: (m: ModelInfo) => number | undefined },
+  /** `arm`: the caller's side of an A/B test. */
+  { card, latencyMs, arm = 0 }: { card: RateCard; latencyMs: (m: ModelInfo) => number | undefined; arm?: 0 | 1 },
 ): PolicyOrder {
+  const definition = plain(policy, arm);
   const left_out: PolicyOrder['left_out'] = [];
   const rows: OrderedModel[] = models.flatMap((model) => {
     const usd = blendedUsd(model.id, card);

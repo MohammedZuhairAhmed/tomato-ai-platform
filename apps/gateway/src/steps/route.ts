@@ -1,4 +1,4 @@
-import { ApiError, blendedUsd, isPolicyId, type ModelInfo, orderModels, POLICIES, type Policy, type PolicyConfig } from '@tomato/shared';
+import { ApiError, armOf, blendedUsd, isPolicyId, type ModelInfo, orderModels, POLICIES, type Policy, type PolicyConfig } from '@tomato/shared';
 import type { Candidate, OpenSpan, RequestContext } from '../context.ts';
 import { catalogueOf, type Services } from '../services.ts';
 
@@ -11,6 +11,8 @@ export interface RouteChoice {
   /** A custom policy the team points to and this gateway does not have. */
   missing: string | null;
   pinned: ModelInfo | null;
+  /** The caller's side of an A/B test, or null when this request is not part of one. */
+  arm: 0 | 1 | null;
 }
 
 /**
@@ -34,10 +36,20 @@ export function choosePolicy(ctx: RequestContext, s: Services): RouteChoice {
   const policy = isPolicyId(chosen) ? 'cheapest' : chosen;
   // A new team can arrive a moment before its new policy. That must never fail a request.
   if (missing) ctx.log.warn({ policy: missing }, 'unknown routing policy, using cheapest');
-  if (custom) ctx.policyRef = `${custom.id}@${custom.revision}`;
+  let arm: 0 | 1 | null = null;
+  if (custom) {
+    const d = custom.definition;
+    // Only a request that both models could serve is a fair comparison. Otherwise all requests with tools
+    // could land on one side. An open breaker is no reason to change sides: that would hide a weak model.
+    if (d.kind === 'split' && !pinned && d.arms.every((a) => usableModels(ctx, s).some((m) => m.id === a.model))) {
+      arm = armOf(d.arms, custom.id, ctx.userTag || (typeof ctx.req.user === 'string' && ctx.req.user) || ctx.traceId);
+      ctx.policy = { id: custom.id, version: custom.version, arm: d.arms[arm].model };
+    } else ctx.policy = { id: custom.id, version: custom.version, arm: '' };
+    ctx.policyRef = `${custom.id}@${custom.revision}${arm === null ? '' : `:${arm}`}`;
+  }
   const shown = custom?.name ?? policy;
   ctx.route = pinned ? `${pinned.id}/${shown}` : `${named ? asked : team}/${shown}`;
-  return { policy, custom, missing, pinned };
+  return { policy, custom, missing, pinned, arm };
 }
 
 /**
@@ -46,18 +58,13 @@ export function choosePolicy(ctx: RequestContext, s: Services): RouteChoice {
  */
 export function route(ctx: RequestContext, s: Services, choice: RouteChoice): void {
   const span = ctx.tracer.start('route');
-  const catalogue = catalogueOf(s);
-  // The same card that will rate this request. A model without a price in it would be missing from the ledger.
   const card = s.config.card(ctx.startMs);
-  const usable = catalogue.policyModels.filter(
-    (m) => s.credentials.configured(m.provider) && s.adapters.has(m.provider) && catalogue.mayUse(ctx.team.allowed_providers, m.provider) && card.models[m.id] !== undefined,
-  );
-  const missingAbility = needs(ctx);
-  const allowed = usable.filter((m) => !missingAbility(m));
+  const allowed = usableModels(ctx, s);
   const { pinned, custom } = choice;
   if (pinned && pinned.provider !== 'mock' && !allowed.includes(pinned)) {
     span.end('error');
-    const why = usable.includes(pinned) ? `${pinned.id} cannot answer this request: it does not support ${missingAbility(pinned)}` : `This team may not use ${pinned.id}`;
+    const missing = reachable(ctx, s, pinned) ? needs(ctx)(pinned) : null;
+    const why = missing ? `${pinned.id} cannot answer this request: it does not support ${missing}` : `This team may not use ${pinned.id}`;
     throw new ApiError('invalid_request', why, { param: 'model' });
   }
   const pinnedFirst = (list: ModelInfo[]): ModelInfo[] => (pinned ? [pinned, ...list.filter((m) => m !== pinned)] : list);
@@ -65,7 +72,7 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
   let speedIgnored = false;
   let models: ModelInfo[];
   if (custom) {
-    const r = orderModels(custom.definition, allowed, { card, latencyMs: ms });
+    const r = orderModels(custom.definition, allowed, { card, latencyMs: ms, arm: choice.arm ?? 0 });
     speedIgnored = r.speed_ignored;
     models = pinnedFirst(r.order.map((o) => o.model));
     if (models.length === 0) throw noModel(span, custom);
@@ -78,9 +85,20 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
   span.end('ok', {
     'tomato.policy': custom?.name ?? choice.policy, 'tomato.route': ctx.route, 'tomato.candidates': models.map((m) => m.id).join(','),
     ...(custom ? { 'tomato.policy_ref': ctx.policyRef } : {}),
+    ...(ctx.policy?.arm ? { 'tomato.arm': ctx.policy.arm } : {}),
     ...(speedIgnored ? { 'tomato.policy_speed_ignored': true } : {}),
     ...(choice.missing ? { 'tomato.policy_unknown': choice.missing } : {}),
   });
+}
+
+/** This team may use the model, there is a key for it, and it has a price in the card that will rate this request. Without a price it would be missing from the ledger. */
+const reachable = (ctx: RequestContext, s: Services, m: ModelInfo): boolean =>
+  s.credentials.configured(m.provider) && s.adapters.has(m.provider) && catalogueOf(s).mayUse(ctx.team.allowed_providers, m.provider) && s.config.card(ctx.startMs).models[m.id] !== undefined;
+
+/** Every model that could serve this request. */
+export function usableModels(ctx: RequestContext, s: Services): ModelInfo[] {
+  const missingAbility = needs(ctx);
+  return catalogueOf(s).policyModels.filter((m) => reachable(ctx, s, m) && !missingAbility(m));
 }
 
 /** What this request needs and a model does not have, in words, or null. */

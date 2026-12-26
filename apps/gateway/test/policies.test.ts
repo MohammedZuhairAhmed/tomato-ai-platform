@@ -7,7 +7,7 @@ import { chat, context, team } from './helpers.ts';
 
 const ID = 'policy_01ARZ3NDEKTSV4RRFFQ69G5FAV' as const;
 const policy = (definition: Partial<PolicyDefinition>, over: Partial<PolicyConfig> = {}): PolicyConfig => ({
-  id: ID, name: 'support', revision: 3, deleted: false, ...over,
+  id: ID, name: 'support', revision: 3, version: 1, deleted: false, ...over,
   definition: { kind: 'ordered', models: ['gpt-6-sol'], others: false, max_usd_per_m: null, max_first_byte_ms: null, ...definition } as PolicyDefinition,
 });
 const services = (p: PolicyConfig | undefined, over: object = {}): Services =>

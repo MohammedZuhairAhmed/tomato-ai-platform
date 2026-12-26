@@ -29,6 +29,13 @@
       "when": 1798313296682,
       "tag": "0003_providers_and_policies",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798320133020,
+      "tag": "0004_policy_version",
+      "breakpoints": true
     }
   ]
 }

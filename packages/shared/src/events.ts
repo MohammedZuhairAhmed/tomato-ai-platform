@@ -149,8 +149,13 @@ export const requestSummarySchema = z.object({
   redactions: z.record(z.string(), z.number()),
   usage_estimated: z.boolean(),
   user: z.string(),
+  // With defaults, because during a deploy an old gateway writes to a new worker.
+  policy_id: z.string().default(''),
+  policy_version: z.number().default(0),
+  /** The model of the caller's side in an A/B test. Empty when the request is not part of one. */
+  arm: z.string().default(''),
 });
-export type RequestSummary = z.infer<typeof requestSummarySchema>;
+export type RequestSummary = z.input<typeof requestSummarySchema>;
 
 export const traceEventSchema = z.object({
   schema_version: z.literal(1),
@@ -158,4 +163,4 @@ export const traceEventSchema = z.object({
   summary: requestSummarySchema.nullable(),
   spans: z.array(spanSchema),
 });
-export type TraceEvent = z.infer<typeof traceEventSchema>;
+export type TraceEvent = z.input<typeof traceEventSchema>;

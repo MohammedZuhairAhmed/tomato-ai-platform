@@ -2,7 +2,7 @@
 import { newUlid, type PolicyDefinition, TOPICS } from '@tomato/shared';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  type Actor, and, createDb, createPolicy, createTeam, deletePolicy, deleteTeam, desc, eq, inArray, loadSnapshot, policyUsers, schema, updatePolicy, updateTeam,
+  type Actor, and, createDb, createPolicy, createTeam, deletePolicy, deleteTeam, desc, endSplit, eq, inArray, loadSnapshot, policyUsers, schema, updatePolicy, updateTeam,
 } from '../src/index.ts';
 
 const { db, pool } = createDb();
@@ -96,4 +96,31 @@ it('the audit log keeps what a policy was before', async () => {
   await updatePolicy(db, p.id, { description: 'second' }, 1, editor);
   const [log] = await db.select().from(schema.auditLog).where(inArray(schema.auditLog.target, [p.id])).orderBy(desc(schema.auditLog.id)).limit(1);
   expect(log).toMatchObject({ action: 'policy.update', before: { description: 'first' }, after: { description: 'second' } });
+});
+
+describe('A/B tests', () => {
+  const arms = (percent = 80) => ({ kind: 'split' as const, others: true, arms: [{ model: 'gpt-6-luna', percent }, { model: 'claude-haiku-5-5', percent: 100 - percent }] }) as PolicyDefinition;
+  it('a changed share or model starts a new version, a new name or the same definition does not', async () => {
+    let p = await policy({ definition: arms() });
+    expect(p.version).toBe(1);
+    p = await updatePolicy(db, p.id, { name: `renamed-${newUlid().toLowerCase()}` }, p.revision, editor);
+    expect([p.version, p.revision]).toEqual([1, 2]);
+    p = await updatePolicy(db, p.id, { definition: arms() }, p.revision, editor);
+    expect([p.version, p.revision]).toEqual([1, 3]);
+    p = await updatePolicy(db, p.id, { definition: arms(50) }, p.revision, editor);
+    expect([p.version, p.revision]).toEqual([2, 4]);
+  });
+  it('is ended in one audited change, with the other model as the spare', async () => {
+    const p = await policy({ definition: arms() });
+    await expect(endSplit(db, p.id, 'claude-haiku-5-5', p.revision, viewer)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(endSplit(db, p.id, 'gpt-6-sol', p.revision, editor)).rejects.toMatchObject({ code: 'conflict' });
+    const ended = await endSplit(db, p.id, 'claude-haiku-5-5', p.revision, editor);
+    expect(ended).toMatchObject({ version: 2, definition: { kind: 'ordered', models: ['claude-haiku-5-5', 'gpt-6-luna'], others: true } });
+    const [log] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.target, p.id)).orderBy(desc(schema.auditLog.id)).limit(1);
+    expect(log?.action).toBe('policy.end_test');
+    await expect(endSplit(db, p.id, 'gpt-6-luna', ended.revision, editor)).rejects.toMatchObject({ code: 'conflict' });
+  });
+  it('needs two models that exist', async () => {
+    await expect(createPolicy(db, input({ definition: { kind: 'split', others: true, arms: [{ model: 'gpt-6-luna', percent: 50 }, { model: 'made-up', percent: 50 }] } }), editor)).rejects.toThrow(/no model called/);
+  });
 });
