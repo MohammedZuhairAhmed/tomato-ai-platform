@@ -546,7 +546,7 @@ Streaming hits are replayed as SSE chunks. `system_hash` covers the final system
 | Prompt version | Automatic miss (version in the key); old entries become valid again on rollback |
 | System prompt text / variables | Automatic miss (hash in the key) |
 | Model or route | Automatic miss. Answers from a fallback are never stored |
-| Admin purge | Bump the team's `cache_epoch` (O(1), instant on every gateway, no race with in-flight writes); a global epoch exists for incidents |
+| Admin purge | Bump the team's `cache_epoch` (O(1), instant on every gateway, no race with in-flight writes); for incidents, "Purge all caches" bumps the global epoch, with a required reason |
 | Real-world facts changed | Only TTL can catch this |
 
 - **TTL:** absolute from creation; default 1 hour, per team 0 (off) to 7 days. Sliding TTL is rejected because it would keep the most popular answers alive forever.

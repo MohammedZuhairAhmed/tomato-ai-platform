@@ -117,6 +117,22 @@ it('threshold, TTL, switching off and purging work without a restart', async () 
   expect(cache(await ask(t.key, y))).toBe('miss');
 });
 
+it('purging every cache reaches all teams on both gateways, and the caches fill again', async () => {
+  const admin = await adminClient();
+  const teams = [await hookTeam(), await hookTeam()];
+  const q = `How long do fresh curry leaves keep in the fridge? ${uid()}`;
+  for (const k of teams) {
+    await ask(k, q);
+    expect(cache(await ask(k, q))).toBe('hit');
+    expect(cache(await ask(k, q, {}, {}, GATEWAY_2))).toBe('hit');
+  }
+  expect((await admin('POST', '/cache/purge-all', { reason: 'test' })).status).toBe(200);
+  // One team per gateway: the first miss stores the answer again, and both gateways share that store.
+  await eventually(async () => cache(await ask(teams[0] as string, q)) === 'miss', 'purge on gateway 1');
+  await eventually(async () => cache(await ask(teams[1] as string, q, {}, {}, GATEWAY_2)) === 'miss', 'purge on gateway 2');
+  for (const k of teams) expect(cache(await ask(k, q))).toBe('hit');
+});
+
 it("a stand-in model's answer is not kept under the name of the model that was asked for", async () => {
   const key = await hookTeam();
   const q = `Which spices belong in a good sambar powder? ${uid()}`;
