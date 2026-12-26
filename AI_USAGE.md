@@ -12,6 +12,7 @@
 | Technical choices during the build | AI, listed in `docs/DECISIONS.md` |
 | Review of the finished code | Two more AI reviewers, 18 findings. 17 were fixed, most with a test, and 1 is written down as a known limit |
 | Test runs | By AI: first on its own machine, without Docker and without real provider keys, then on the author's Mac with Docker, Kubernetes and the real OpenAI and Anthropic, started by the author. Results and gaps are in `docs/TEST_REPORT.md` |
+| Custom policies, key pools and providers in the admin app | 27 December. The author wrote the requirements and decided what may be built, AI wrote the code and the tests, see D26 to D28 |
 | Fixes after those runs | AI, 24 December. Each is listed in `docs/TEST_REPORT.md` with its cause |
 
 ## What the author changed

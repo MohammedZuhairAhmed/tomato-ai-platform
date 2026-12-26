@@ -10,6 +10,7 @@ import { requireUser } from '@/lib/auth.ts';
 import { ch } from '@/lib/clients.ts';
 import { listTeams } from '@/lib/data.ts';
 import { RANGES } from '@/lib/ranges.ts';
+import { refreshKnown } from '@/lib/providers.ts';
 import { providers } from '@/lib/schemas.ts';
 import { PAGE_SIZE, parseTraceFilter } from '@/lib/trace-filter.ts';
 
@@ -22,6 +23,8 @@ export default async function TracesPage({ searchParams }: { searchParams: Promi
   const [rows, teams] = await Promise.all([listTraces(ch(), query).catch(() => null), listTeams()]);
   const teamOptions = teams.map((t) => ({ value: t.id, label: t.name }));
   if (query.teamId && !teams.some((t) => t.id === query.teamId)) teamOptions.unshift({ value: query.teamId, label: query.teamId });
+  // For the provider filter.
+  await refreshKnown();
   const pageLink = (n: number) => {
     const next = new URLSearchParams(Object.entries(q).flatMap(([k, v]) => (typeof v === 'string' ? [[k, v]] : [])));
     next.set('page', String(n));

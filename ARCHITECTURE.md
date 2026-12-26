@@ -89,7 +89,7 @@ Tomato has 40 product teams calling 5 LLM providers directly:
 
 ### 2.3 Out of scope (documented, not built)
 
-Multi-region active-active · bring-your-own-key (the provider key pool of §8.4 belongs to the platform) · fine-tuning or model hosting · RAG (the only vectors are the semantic cache) · per-end-user limits inside a team (teams may pass `x-tomato-user` for trace attribution only) · invoicing.
+Multi-region active-active · keys that belong to a single team (the provider key pools of §8.4 belong to the platform) · fine-tuning or model hosting · RAG (the only vectors are the semantic cache) · per-end-user limits inside a team (teams may pass `x-tomato-user` for trace attribution only) · invoicing.
 
 ---
 
@@ -122,6 +122,9 @@ Multi-region active-active · bring-your-own-key (the provider key pool of §8.4
 | D23 | Hosting | AWS EC2 + Docker Compose for the demo; ECS/MSK/RDS/ElastiCache as the documented production topology | PaaS; managed services in the demo | Real deployment practices within free credits; managed services would cost several times the budget |
 | D24 | Provider keys | A small pool per provider, in configured order; a failing key is switched off or paused and the next one takes over (§8.4) | One key per provider; spreading load over keys | Survives a revoked key or an empty account without a fallback to another provider. It does not raise rate limits: providers count those per organisation |
 | D25 | Autoscaling | Kubernetes files next to Compose (`infra/k8s`): gateways as a StatefulSet that scales on CPU, workers that scale on CPU, our own Caddy as the edge that spreads requests over ready pods (§21.3) | ECS autoscaling; a Deployment behind a Service; scaling on Kafka lag | Runs the same on a laptop and in any cloud. Each gateway keeps a disk for unsent usage events, a Service would send no work to new pods, and the workers' position is in Postgres, not in Kafka. The demo stays on D23 |
+| D26 | Custom policies | A policy is data: a fixed order of models, or whole-number weights for cost, speed and quality, with a hard price limit and a wish for speed. One pure function orders the models for the gateway and for the preview (§8.5) | Rules by content or size of a request; a small language for rules | Covers what teams ask for, can be explained in one sentence, and cannot widen what a team may use or replace breaker, retries and fallback |
+| D27 | Sealed key pools | Admins add keys in the admin app. They are locked there with a public key (X25519, AES-256-GCM) and only gateways can open them. Stored in Postgres only (§8.4) | One shared secret for both sides; a secrets manager | Someone who breaks into the admin app or copies the database cannot read a key. A cloud secrets manager would tie the platform to one cloud |
+| D28 | Providers as configuration | OpenAI and Anthropic stay built in. An admin can add providers that speak OpenAI Chat Completions: off until checked, for chosen teams only, at a public https address (§7.1) | An adapter in code for each provider; plugins | Most new providers speak this format. One with a format of its own needs a real translation, which is code |
 
 ---
 
@@ -295,7 +298,7 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 
 ```ts
 interface ProviderAdapter {
-  name: 'openai' | 'anthropic' | 'mock';
+  name: string; // openai, anthropic, mock or an added provider
   chat(req: ChatRequest, opts: { signal: AbortSignal }): Promise<ChatResult>;
   chatStream(req: ChatRequest, opts: { signal: AbortSignal }): AsyncIterable<ChatChunk>;
 }
@@ -315,6 +318,20 @@ The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close 
 
 **Provider stand-in** (`apps/provider-standin`, on with `USE_STANDIN=true`): a separate server that speaks both wire formats, rejects what the real APIs reject, fails on command and keeps the requests it received, which is the proof for redaction. It was written from the providers' documentation, not from the adapters, so that it finds their mistakes. A small `mock` adapter inside the gateway remains for load tests; it is never listed by `/api/eval/providers`.
 
+### 7.1 Providers from the admin app
+
+Every list of providers and models comes from one `Catalogue` object: the built-in models plus those from the configuration. A change makes a new object, so a request sees one consistent list from start to end.
+
+**From nothing to traffic:** name and address (saved as off) → a key, which has to work → a model with abilities and price (saved as off) → a check → switch on → choose who may use it.
+
+- **The check** is a few tiny real calls by a gateway: a plain answer, a stream, a tool call, a JSON schema. An answer without token counts fails it, because it could not be charged. The result carries a fingerprint of what was tested. A model can only be switched on while that still matches its settings. At most 10 a minute, 16 tokens each, 15 seconds in all, paid by the team `platform`. It leaves breakers, key states and measured times alone.
+- **Who may use it:** a team without a list of its own gets the built-in providers and those that are open to all teams. A list means exactly that list. New providers start with chosen teams only. Otherwise a cheap new one would at once receive the prompts of every team on `cheapest`.
+- **Prices** are rows in the rate card. A new price makes a new card in the same transaction, with every model of the last one, deleted ones too. A model without a price in the card of the request is never routed to.
+- **Abilities:** a request with tools or a JSON schema only goes to models that can do it.
+- **What is sent** leaves out what only OpenAI's own models understand. `max_tokens` or `max_completion_tokens` is a setting of the provider.
+- **The address is hostile input.** An admin types it and the gateway then sends secrets there: https on port 443 only, no login or query, public addresses only. Checked when saved, before a connection pool is made, and at every new connection, because a name can change what it points to. Redirects are not followed. Errors, answers and stream lines have a size limit. A new address switches the provider off and deletes its keys.
+- **Nothing is deleted for good,** because charges, traces and the audit log point to it. The name of a model is never used again.
+
 ---
 
 ## 8. Routing and resilience
@@ -328,6 +345,8 @@ Each team has a default policy and may add named routes, stored as JSON (`{"defa
 | `cheapest` | Blended price from the rate card |
 | `fastest` | Rolling p50 TTFB per provider/model (Redis samples of the last 10 minutes, streams and full answers apart; table default until samples exist; 5% of requests try a model nobody measured lately) |
 | `best_quality` | `quality_rank` from the model table |
+
+A team can also choose a custom policy (§8.5).
 
 The output is an ordered list of `(provider, model)`: the best model of each provider first, then the others, so that one provider alone still has a second model to offer. Teams may restrict allowed providers (data residency).
 
@@ -354,7 +373,12 @@ State in Redis (`cb:{provider}`), read through a 1 s in-memory snapshot:
 
 ### 8.4 Provider key pool
 
-Each provider has one or more platform keys, in order: `OPENAI_API_KEYS="key-1|org-a,key-2|org-b"`. The first usable key is always taken; the others are spares.
+Each provider has one or more platform keys, in order. The first usable key is always taken; the others are spares. They come from two places:
+
+1. **The admin app,** in the order the admin chose. Tried first.
+2. **The server's settings:** `OPENAI_API_KEYS="key-1|org-a,key-2|org-b"`. The last spares. The admin app shows their labels and cannot change them.
+
+**How a key gets there.** The admin app has a public key and locks what is typed in. The locked text is bound to the provider, the row and the address, so it does not open anywhere else. It is stored in Postgres and nowhere else: Kafka carries only id, label, organisation, position and state. A gateway that hears of a key it does not have reads the locked text from Postgres and opens it with the private key. If that read fails, the known keys go on and the next reconcile tries again. A key that is paused or removed is dropped at once, and removing it overwrites the locked text. Without a key pair (`PROVIDER_KEYS_PUBLIC`, `PROVIDER_KEYS_PRIVATE`) only the settings are used, as before.
 
 | The provider says | What happens |
 |---|---|
@@ -362,9 +386,25 @@ Each provider has one or more platform keys, in order: `OPENAI_API_KEYS="key-1|o
 | No credit, spend cap reached | All keys of that organisation pause for 5 minutes |
 | 429 | All keys of that organisation pause for the `Retry-After` time (at most 60 s) |
 
-The next usable key takes over within the same request, without a new attempt on another provider. The state lives in Redis, so all gateways agree within about a second, and it raises an alert on the dashboard. Only when no key is left does the provider count as failing, which feeds the breaker and starts the fallback. Keys never appear in logs, traces or Redis: they go by a label like `openai-1-3f9a`.
+The next usable key takes over within the same request, without a new attempt on another provider. The state lives in Redis, so all gateways agree within about a second, and it raises an alert on the dashboard. Only when no key is left does the provider count as failing, which feeds the breaker and starts the fallback. Keys never appear in logs, traces or Redis: they go by a label like `openai-1-3f9a` (settings) or `openai-9G5FAV-3f9a` (admin app). Some providers repeat the key in an error, so the key and every part of it with 8 or more characters are cut out of provider errors before anything else sees them.
 
 **What this does not do:** providers count rate limits per organisation. Two keys of one organisation share the same limit, so a pool adds safety, not throughput. More throughput needs a second organisation or a higher tier.
+
+### 8.5 Custom policies
+
+An editor or admin makes one, and any team can use it as its default or on a named route. A caller cannot name one: `model: "auto"` and every unknown name keep their meaning.
+
+| Kind | Order |
+|---|---|
+| Fixed order | Exactly as written, 1 to 10 models |
+| Weighted | `cost = cheapest price / price`, `speed = fastest time / time`, `quality = rank / best rank`, each 0 to 1 among the models left after the limits. The weights add up to 100. Ties go to the higher rank, then to the name, so every gateway gets the same order |
+
+- **`max_usd_per_m`** is hard, for 3 input tokens to 1 output token. **`max_first_byte_ms`** is a wish: if no model meets it, it is ignored for that request and the `route` span says so.
+- **`others`** (on by default) adds every other model the team may use, cheapest first, after the policy's own. Without it a policy can be tied to one provider, and the preview warns about that.
+- The best-of-each-provider rule of §8.1 does not apply: the written order is kept.
+- A policy that a gateway does not know yet never fails a request. It uses `cheapest` and says so in the log and on the span.
+- The cache key holds the policy's id and revision, so an edited policy starts without old answers.
+- A policy in use cannot be deleted, and one that no model can satisfy cannot be saved.
 
 ---
 
@@ -411,7 +451,7 @@ millicredits = ceil((input × r_in + output × r_out + cached × r_cached + cach
 r = provider USD per 1M tokens × FX (frozen in the version) × 1,000,000 × (1 + markup)
 ```
 
-Pricing versions carry `effective_from`; the event timestamp selects the version, so repricing is a deterministic replay. Markup defaults to 0.
+Pricing versions carry `effective_from`; the event timestamp selects the version, so repricing is a deterministic replay. Markup defaults to 0. A price from the admin app copies the newest card with all its models, under a lock, so that two changes at the same moment both survive.
 
 ### 10.3 Metering → rating → charging
 
@@ -688,6 +728,8 @@ Client: `@confluentinc/kafka-javascript`. Event payloads carry a `schema_version
 | `config.keys` | `key_hash` | compacted | outbox relay → all gateways |
 | `config.pricing` | `pricing_version` | compacted | outbox relay → gateways, aggregator |
 | `config.budget-status` | `team_id` | compacted | aggregator → all gateways |
+| `config.policies` | `policy_id` | compacted | outbox relay → all gateways |
+| `config.providers` | `provider_id` | compacted | outbox relay → all gateways. The provider, its models and the names of its keys, never a key |
 
 **Partitioning:** `hash(team_id) % N` for the event topics (12 partitions in the demo, 48–96 in production, chosen up front because adding partitions remaps keys). Config topics have one partition: they are small, and every gateway reads all of them. Retention is limited by size as well as by age, so a small disk cannot fill up. Many teams share a partition; each team's events stay ordered and are owned by one consumer.
 
@@ -718,6 +760,8 @@ erDiagram
   teams ||--o{ balances : has
   teams ||--o{ ledger_entries : "is charged by"
   teams ||--o{ cache_entries : owns
+  providers ||--o{ provider_models : has
+  providers ||--o{ provider_keys : has
   prompts ||--o{ prompt_versions : has
   prompts ||--o{ prompt_events : records
   prompts ||--o{ eval_runs : "is tested by"
@@ -775,7 +819,7 @@ erDiagram
   }
 ```
 
-Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `platform_settings`, `audit_log`. `ledger_entries` and `cache_entries` keep the team id without a foreign key, because they are written in bulk and off the request path.
+Tables without a relation: `routing_policies` (teams name one by its id inside their routing JSON), `config_outbox`, `consumer_offsets`, `rate_cards`, `platform_settings`, `audit_log`. `ledger_entries` and `cache_entries` keep the team id without a foreign key, because they are written in bulk and off the request path.
 
 | Table | Purpose |
 |---|---|
@@ -787,6 +831,9 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 | `consumer_offsets` | Kafka offsets committed with the ledger |
 | `rate_cards` | `pricing_version`, `effective_from`, per-model rates, FX, markup |
 | `prompts`, `prompt_versions`, `prompt_events` | Registry (§13) |
+| `providers`, `provider_models` | Added providers and their models with abilities and the last check (§7.1). The two built-in providers have a row too, for their keys |
+| `provider_keys` | Name, label, organisation, position, and the locked key. Null once it is removed |
+| `routing_policies` | Custom policies (§8.5) |
 | `config_outbox` | Transactional outbox |
 | `eval_datasets`, `eval_cases`, `eval_runs`, `eval_results` | Evals (§14) |
 | `cache_entries` | Team, epoch, system hash, prompt version, route, key text, `embedding vector(1536)`, response, `hit_count`, `created_at`, `expires_at`; btree on the filter columns, no vector index (§12.3) |
@@ -796,7 +843,7 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 
 **ClickHouse:** `spans` (partitioned by day, TTL 14 days), `payloads` (or S3 pointers), materialised rollups per team/provider/model/minute for the dashboard.
 
-**Redis keys:** `rl:{t:<team>}:k:<key>` (rate limit) · `bg:{t:<team>}:<period>` (spend) · `pk:<provider>` (key states) · `cache:x:{t:<team>}:<hash>` · `cb:<provider>` · `lat:<provider>:<model>` · `bull:*`.
+**Redis keys:** `rl:{t:<team>}:k:<key>` (rate limit) · `bg:{t:<team>}:<period>` (spend) · `pk:<provider>` (key states) · `pk:env` (labels of the keys in the settings) · `check:<minute>` (checks of providers) · `cache:x:{t:<team>}:<hash>` · `cb:<provider>` · `lat:<provider>:<model>` · `bull:*`.
 
 ---
 
@@ -808,8 +855,8 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 | Role | Can |
 |---|---|
 | viewer | Read dashboards, traces, prompts, evals |
-| editor | Manage prompts (add versions, run evals, promote non-critical prompts or with a passing gate), team policies, custom PII detectors, allow-lists, cache settings |
-| admin | Everything, plus keys, limits, top-ups, disabling default PII detectors, revoking prompt versions, overriding the eval gate, purging caches, creating teams |
+| editor | Manage prompts (add versions, run evals, promote non-critical prompts or with a passing gate), team policies, custom routing policies, custom PII detectors, allow-lists, cache settings |
+| admin | Everything, plus providers, models, prices and provider keys, keys, limits, top-ups, disabling default PII detectors, revoking prompt versions, overriding the eval gate, purging caches, creating teams |
 
 - Every control-plane change writes an `audit_log` row (actor, action, target, before/after, reason) and, where it affects gateways, an outbox event.
 - API keys are shown once at creation; only the hash and a display prefix are stored.
@@ -822,6 +869,9 @@ Tables without a relation: `config_outbox`, `consumer_offsets`, `rate_cards`, `p
 |---|---|---|
 | One provider down or slow | Breaker opens; bulkhead contains slowness; traffic falls back | Core requirement |
 | A provider key revoked or out of credit | The next key takes over in the same request; alert on the dashboard | §8.4 |
+| A key cannot be read while Postgres is away | The known keys go on; the new one arrives with the next reconcile | §8.4 |
+| The private key does not fit | Those keys are not used and raise an alert; the keys in the settings go on | §8.4 |
+| An added provider starts to redirect, or its name points to a private address | The call fails like an outage: breaker, then the next provider | §7.1 |
 | All providers down | 503 with every attempt on the trace | Nothing left to try |
 | Redis down | Rate limits fall back to local per-instance limiters; exact cache skipped; budgets enforced from the pushed balance and each gateway's own count; breakers run per gateway | Never fail closed |
 | Kafka down | Requests continue; usage spools to disk; config stays at last known state; budgets enforced by the shared counter; config changes queue in the outbox and reach gateways with the 60 s read from Postgres | Replay on recovery. A gateway can start without Kafka |
@@ -914,6 +964,11 @@ scripts/smoke.sh
 - API keys: random, shown once, stored as sha256 + display prefix; revocation propagates in ~1 s.
 - Tenant isolation: `team_id` in every cache key, every query and a code-level post-check.
 - PII: redaction before providers, traces, payloads and logs; mapping only in memory.
+- Provider keys from the admin app: locked with a public key, opened by gateways only (§8.4). Every other container gets empty values for the private key and for the keys in the settings, because Compose and Kubernetes hand out the whole file.
+- Addresses of added providers: https and public addresses only, checked three times (§7.1).
+- `/internal/provider-check` needs a token and is not passed on by Caddy.
+- **What this does not cover:** an admin with a login can add a server of their own, choose teams for it and so read their prompts. The audit log shows it, nothing prevents it. The admin login must stay private.
+- **Losing the private key** means entering every stored key again.
 - Secrets: `.env` (gitignored) locally, SSM Parameter Store in AWS; `gitleaks` in a pre-commit hook and CI.
 - Admin: hashed passwords, roles, audit log; risky actions admin-only with reasons.
 - Custom regex runs on RE2 to prevent ReDoS.

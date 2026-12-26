@@ -1,13 +1,15 @@
 import {
-  type Db, eq, inArray, loadByKeyHash, loadPrompts, loadPromptVersion, loadSnapshot, loadTeams, schema, sql, type TeamBundle,
+  type Db, eq, inArray, loadByKeyHash, loadPrompts, loadPromptVersion, loadProviders, loadSealedKeys, loadSnapshot, loadTeams, schema, sql, type TeamBundle,
 } from '@tomato/db';
 import { BroadcastConsumer, type Incoming } from '@tomato/kafka';
 import {
-  ApiError, type BudgetStatus, budgetStatusSchema, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema,
-  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type RateCard, rateCardSchema, selectCard, type TeamConfig, teamConfigSchema, TOPICS,
+  ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, catalogueFrom, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema, type PolicyConfig, policyConfigSchema,
+  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type ProviderConfig, providerConfigSchema, type RateCard, rateCardSchema, type TeamConfig, teamConfigSchema, TOPICS,
 } from '@tomato/shared';
+import { open, sealContext } from '@tomato/shared/sealing';
 import { log } from './logger.ts';
 import { metrics } from './metrics.ts';
+import type { Credential, ProviderCredentials } from './providers/credentials.ts';
 
 const NEGATIVE_TTL_MS = 5000;
 const EVAL_TEAM_IDLE_MS = 3600_000;
@@ -24,11 +26,19 @@ export class ConfigStore {
   private readonly teams = new Map<string, TeamConfig>();
   private readonly keys = new Map<string, KeyConfig>();
   private readonly prompts = new Map<string, PromptConfig>();
+  private readonly policies = new Map<string, PolicyConfig>();
+  private readonly providers = new Map<string, ProviderConfig>();
+  /** Keys of the admin app that this gateway has opened, by id. Only here and in the pool, never on disk. */
+  private readonly opened = new Map<string, { key: string; address: string | null }>();
+  private readonly broken = new Set<string>();
+  /** Providers with keys that could not be read yet. Their revision does not count as applied. */
+  private readonly incomplete = new Set<string>();
   private readonly promptIdByName = new Map<string, string>();
   private readonly versions = new Map<string, PromptVersion>();
   private readonly budgets = new Map<string, BudgetStatus>();
   private readonly detectors = new Map<string, { revision: number; detector: PiiDetector }>();
-  private cards: RateCard[] = [];
+  /** Newest first, with the time ready to compare: a price change adds a card, and every request looks one up. */
+  private cards: { at: number; card: RateCard }[] = [];
   private globalConfig = { revision: 0, cache_epoch: 1 };
   private readonly unknown = new Map<string, number>();
   private readonly loading = new Map<string, Promise<unknown>>();
@@ -36,10 +46,18 @@ export class ConfigStore {
   private readonly usedKeys = new Set<string>();
   private consumer: BroadcastConsumer | null = null;
   private timers: NodeJS.Timeout[] = [];
+  /** Replaced as a whole on a change, never edited. */
+  catalogue: Catalogue = BUILT_IN;
   /** Called when a newer budget state arrives, so local spend can start again from it. */
   onBudget: (b: BudgetStatus) => void = () => {};
+  /** Called before a changed provider can be chosen, so that its adapter is there first. */
+  onProviders: (all: readonly ProviderConfig[]) => void = () => {};
 
-  constructor(private readonly db: Db) {}
+  /** Without `credentials` the keys of providers are ignored. */
+  constructor(
+    private readonly db: Db,
+    private readonly secrets: { credentials?: Pick<ProviderCredentials, 'setPool' | 'notOpened'>; privateKey?: string | undefined } = {},
+  ) {}
 
   // ---------- life cycle ----------
 
@@ -49,6 +67,7 @@ export class ConfigStore {
     for (const k of s.keys) this.applyKey(k);
     for (const p of s.prompts) this.applyPrompt(p);
     for (const c of s.pricing) this.applyCard(c);
+    for (const p of s.policies) this.applyPolicy(p);
     for (const b of s.budgets) this.applyBudget(b);
     if (s.global.revision > this.globalConfig.revision) this.globalConfig = s.global;
     // Teams that the snapshot leaves out: made by the eval hook, or deleted since.
@@ -57,6 +76,8 @@ export class ConfigStore {
     for (const t of rest.teams) this.applyTeam(t);
     for (const k of rest.keys) this.applyKey(k);
     for (const b of rest.budgets) this.applyBudget(b);
+    // Last, because reading the keys can fail when everything else is fine. At the start that means: try again.
+    await Promise.all(s.providers.map((p) => this.applyProvider(p)));
   }
 
   follow(reconcileMs: number): void {
@@ -80,7 +101,10 @@ export class ConfigStore {
     const value: unknown = JSON.parse(m.value);
     if (m.topic === TOPICS.prompts) this.applyPrompt(promptConfigSchema.parse(value));
     else if (m.topic === TOPICS.pricing) this.applyCard(rateCardSchema.parse(value));
-    else if (m.topic === TOPICS.teams && m.key === GLOBAL_KEY) {
+    else if (m.topic === TOPICS.policies) this.applyPolicy(policyConfigSchema.parse(value));
+    else if (m.topic === TOPICS.providers) {
+      this.applyProvider(providerConfigSchema.parse(value)).catch((err: unknown) => log.warn({ err, provider: m.key }, 'provider keys could not be read, trying again with the next reconcile'));
+    } else if (m.topic === TOPICS.teams && m.key === GLOBAL_KEY) {
       const g = globalConfigSchema.parse(value);
       if (g.revision > this.globalConfig.revision) this.globalConfig = g;
     } else if (m.topic === TOPICS.teams) {
@@ -116,8 +140,81 @@ export class ConfigStore {
     this.unknown.delete(`prompt:${p.name}`);
     if (p.live) this.versions.set(`${p.prompt_id}@${p.live.version}`, p.live);
   }
+  private applyPolicy(p: PolicyConfig): void {
+    if (p.revision > (this.policies.get(p.id)?.revision ?? 0)) this.policies.set(p.id, p);
+  }
+  /**
+   * What is gone or paused stops at once. A key that is new here is read from Postgres, which can take a
+   * moment or fail. Until then the keys that still count go on.
+   */
+  private async applyProvider(p: ProviderConfig): Promise<void> {
+    const known = this.providers.get(p.id);
+    if (known && (p.revision < known.revision || (p.revision === known.revision && !this.incomplete.has(p.id)))) return;
+    this.providers.set(p.id, p);
+    const all = [...this.providers.values()];
+    this.onProviders(all);
+    this.usePool(p);
+    this.catalogue = catalogueFrom(all);
+    for (const k of known?.keys ?? []) if (p.deleted || !p.keys.some((x) => x.id === k.id)) this.opened.delete(k.id);
+    await this.openKeys(p);
+  }
+
+  /** The newest state from Postgres, for a check that comes right after a change. */
+  async freshProvider(id: string): Promise<ProviderConfig | undefined> {
+    const p = (await loadProviders(this.db)).find((x) => x.id === id);
+    if (p) await this.applyProvider(p);
+    return this.providers.get(id);
+  }
+
+  /** Opens a key that is not saved yet. Null when this gateway cannot. */
+  openKey(p: ProviderConfig, key: { id: string; sealed: string }): string | null {
+    try {
+      return open(key.sealed, this.secrets.privateKey ?? '', sealContext(p.id, key.id, p.base_url));
+    } catch {
+      return null;
+    }
+  }
+
+  private isOpen = (p: ProviderConfig, id: string): boolean => this.opened.get(id)?.address === p.base_url;
+
+  private async openKeys(p: ProviderConfig): Promise<void> {
+    const { credentials, privateKey } = this.secrets;
+    const missing = p.keys.filter((k) => !p.deleted && k.enabled && !this.isOpen(p, k.id) && !this.broken.has(k.id));
+    if (!credentials || missing.length === 0) {
+      this.incomplete.delete(p.id);
+      return;
+    }
+    if (!privateKey) {
+      log.error({ provider: p.id }, 'PROVIDER_KEYS_PRIVATE is not set, so the keys from the admin app cannot be used');
+      return;
+    }
+    this.incomplete.add(p.id);
+    const sealed = await loadSealedKeys(this.db, missing.map((k) => k.id));
+    // A newer state may have arrived while Postgres answered. It looks after its own keys.
+    if (this.providers.get(p.id) !== p) return;
+    for (const k of missing) {
+      const text = sealed.get(k.id);
+      // Removed in the meantime. The message about that is on its way.
+      if (!text) continue;
+      try {
+        this.opened.set(k.id, { key: open(text, privateKey, sealContext(p.id, k.id, p.base_url)), address: p.base_url });
+      } catch {
+        // It will not open next time either, so it is reported once. The error itself could quote the text.
+        this.broken.add(k.id);
+        credentials.notOpened(p.id, k.label);
+      }
+    }
+    this.incomplete.delete(p.id);
+    this.usePool(p);
+  }
+
+  private usePool(p: ProviderConfig): void {
+    const usable = p.deleted ? [] : p.keys.filter((k) => k.enabled && this.isOpen(p, k.id)).sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1));
+    this.secrets.credentials?.setPool(p.id, usable.map((k): Credential => ({ label: k.label, org: k.org, key: this.opened.get(k.id)?.key as string })));
+  }
+
   private applyCard(c: RateCard): void {
-    this.cards = [...this.cards.filter((x) => x.pricing_version !== c.pricing_version), c];
+    this.cards = [...this.cards.filter((x) => x.card.pricing_version !== c.pricing_version), { at: Date.parse(c.effective_from), card: c }].sort((a, b) => b.at - a.at);
   }
   private applyBudget(b: BudgetStatus): void {
     if (b.seq <= (this.budgets.get(b.team_id)?.seq ?? 0)) return;
@@ -199,8 +296,19 @@ export class ConfigStore {
   }
 
   team = (id: string): TeamConfig | undefined => this.teams.get(id);
+  /** Undefined for a policy that is deleted, or that this gateway has not heard of yet. */
+  policy(id: string): PolicyConfig | undefined {
+    const p = this.policies.get(id);
+    return p?.deleted ? undefined : p;
+  }
   budget = (teamId: string): BudgetStatus | undefined => this.budgets.get(teamId);
-  card = (at = Date.now()): RateCard => selectCard(this.cards, at);
+  /** The same choice as `selectCard`, which the worker uses. */
+  card = (at = Date.now()): RateCard => {
+    const card = (this.cards.find((c) => c.at <= at) ?? this.cards.at(-1))?.card;
+    if (!card) throw new Error('no rate card loaded');
+    return card;
+  };
+  provider = (id: string): ProviderConfig | undefined => this.providers.get(id);
   cacheEpoch = (t: TeamConfig): string => `${this.globalConfig.cache_epoch}.${t.cache_epoch}`;
 
   /** Compiling patterns costs milliseconds, so it happens once per team revision. */

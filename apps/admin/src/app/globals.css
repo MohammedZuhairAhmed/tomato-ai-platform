@@ -117,8 +117,8 @@ td.nw { white-space: nowrap; }
 /* ---------- controls ---------- */
 button, .button { font: inherit; font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); border-radius: 6px; padding: 5px 12px; cursor: pointer; display: inline-block; }
 button:hover, .button:hover { background: var(--sunken); text-decoration: none; }
-button.primary { background: var(--button); border-color: var(--button); color: var(--button-text); }
-button.primary:hover { opacity: 0.88; }
+button.primary, .button.primary { background: var(--button); border-color: var(--button); color: var(--button-text); }
+button.primary:hover, .button.primary:hover { opacity: 0.88; }
 button.danger { color: var(--bad-ink); border-color: currentColor; }
 button.link { border: 0; background: none; padding: 0; color: var(--link); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -235,3 +235,13 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .scores { list-style: none; margin: 0; padding: 0; }
 .scores .ok { color: var(--good-ink); }
 .scores .no { color: var(--bad-ink); }
+
+/* ---------- a list of models that can be put in order ---------- */
+.models { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 6px; }
+.models li { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.models li:last-child { border-bottom: 0; }
+
+/* ---------- steps of a longer task ---------- */
+.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--muted); }
+.steps li > span:first-child { display: inline-block; min-width: 1.2em; text-align: center; }
+.steps li[aria-current="step"] { color: var(--text); font-weight: 600; }

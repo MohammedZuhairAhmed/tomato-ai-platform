@@ -6,18 +6,19 @@ import { CreateTeam } from '@/components/team-create.tsx';
 import { Badge, Card, Empty, fmtInt } from '@/components/ui.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { listTeams } from '@/lib/data.ts';
+import { policyNames, policyOptions } from '@/lib/policies.ts';
 
 export const metadata: Metadata = { title: 'Teams' };
 
 export default async function TeamsPage({ searchParams }: { searchParams: Promise<{ hook?: string }> }) {
   const user = await requireUser();
   const withHook = (await searchParams).hook === '1';
-  const teams = await listTeams(withHook);
+  const [teams, policies, nameOf] = await Promise.all([listTeams(withHook), policyOptions(), policyNames()]);
   return (
     <>
       <div className="head">
         <h1>Teams</h1>
-        <CreateTeam disabled={user.role !== 'admin'} />
+        <CreateTeam disabled={user.role !== 'admin'} policies={policies} />
       </div>
       <Card
         title={`${teams.length} teams`}
@@ -52,7 +53,7 @@ export default async function TeamsPage({ searchParams }: { searchParams: Promis
                       {t.created_via_eval_hook && <Badge>test hook</Badge>}
                     </th>
                     <td className="nw">
-                      {t.routing.default.replace('_', ' ')}
+                      {nameOf(t.routing.default).replace('_', ' ')}
                       {Object.keys(t.routing.routes).length > 0 && <span className="muted small"> + {Object.keys(t.routing.routes).length} routes</span>}
                     </td>
                     <td className="r">{fmtInt(t.rpm)}</td>

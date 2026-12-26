@@ -1,5 +1,5 @@
 import { byModel, type ClickHouseClient, overview } from '@tomato/analytics';
-import { and, type Db, desc, eq, gte, inArray, loadPrompts, lt, schema, sql } from '@tomato/db';
+import { and, type Db, desc, eq, gte, inArray, loadCatalogue, loadPrompts, lt, schema, sql } from '@tomato/db';
 import { BREAKER, keys, listAlerts, type Redis } from '@tomato/redis';
 import { ApiError, formatInr, mcToInr, PERIODS } from '@tomato/shared';
 import { dayRange } from './days.ts';
@@ -79,9 +79,9 @@ async function budgetsOn(db: Db, teamId: string, date: string) {
 }
 const closeId = (teamId: string, period: string, key: string): string => `close:${teamId}:${period}:${key}`;
 
-export async function providerHealth({ redis }: Stores) {
+export async function providerHealth({ db, redis }: Stores) {
   const providers = await Promise.all(
-    ['openai', 'anthropic'].map(async (provider) => {
+    (await loadCatalogue(db)).providers.map(async ({ id: provider }) => {
       const [state, openedAt] = await redis.hmget(keys.breaker(provider), 'state', 'opened_at');
       return { provider, breaker: state ?? 'closed', opened_at: state === 'open' ? new Date(Number(openedAt) * 1000).toISOString() : null };
     }),

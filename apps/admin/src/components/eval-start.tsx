@@ -11,12 +11,14 @@ interface Props {
   versions: { version: number; live: boolean }[];
   datasets: { id: string; name: string; cases: number }[];
   models: string[];
+  /** Switched on, but the eval-runner team may not use them. */
+  blocked: string[];
   disabled: boolean;
 }
 
 const toggle = <T,>(list: T[], item: T): T[] => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
-export function StartRun({ prompts, promptId, versions, datasets, models, disabled }: Props) {
+export function StartRun({ prompts, promptId, versions, datasets, models, blocked, disabled }: Props) {
   const { send, busy, error } = useSend();
   const router = useRouter();
   const [dataset, setDataset] = useState(datasets[0]?.id ?? '');
@@ -73,6 +75,7 @@ export function StartRun({ prompts, promptId, versions, datasets, models, disabl
                 <span>{m}</span>
               </label>
             ))}
+            {blocked.length > 0 && <span className="muted small">Not here because the eval-runner team may not use them: {blocked.join(', ')}. Allow their provider in the settings of that team.</span>}
           </div>
         </fieldset>
         <FormError error={error} />

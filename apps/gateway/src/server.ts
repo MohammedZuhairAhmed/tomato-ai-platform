@@ -1,13 +1,13 @@
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { ApiError, incomingTrace, MODELS, newUlid, POLICIES } from '@tomato/shared';
+import { ApiError, incomingTrace, newUlid, POLICIES } from '@tomato/shared';
 import { type RequestContext, Tracer } from './context.ts';
 import { createEvalTeam } from './hooks.ts';
 import { log } from './logger.ts';
 import { register } from './metrics.ts';
 import { spansFromOtlp } from './otlp.ts';
 import { chatCompletions } from './pipeline.ts';
-import { CHAOS_PROVIDERS } from './providers/registry.ts';
-import type { Services } from './services.ts';
+import { checkProvider } from './provider-check.ts';
+import { catalogueOf, type Services } from './services.ts';
 import { settings } from './settings.ts';
 import { authenticate } from './steps/auth.ts';
 
@@ -73,10 +73,12 @@ export function buildServer(s: Services, state: { loaded: boolean; ready: boolea
 
   app.get('/v1/models', async (req) => {
     const { team } = await teamOf(req);
+    const catalogue = catalogueOf(s);
+    const card = s.config.card();
     const names = [
       { id: 'auto', owned_by: 'tomato' },
       ...[...POLICIES, ...Object.keys(team.routing.routes)].map((id) => ({ id, owned_by: 'tomato' })),
-      ...MODELS.filter((m) => m.provider !== 'mock' && s.credentials.configured(m.provider)).map((m) => ({ id: m.id, owned_by: m.provider })),
+      ...catalogue.policyModels.filter((m) => s.credentials.configured(m.provider) && catalogue.mayUse(team.allowed_providers, m.provider) && card.models[m.id]).map((m) => ({ id: m.id, owned_by: m.provider })),
     ];
     return { object: 'list', data: names.map((n) => ({ ...n, object: 'model', created: 0 })) };
   });
@@ -93,8 +95,11 @@ export function buildServer(s: Services, state: { loaded: boolean; ready: boolea
 
   if (settings.evalHooks) {
     app.post('/api/eval/team', (req) => createEvalTeam(s, req.body, req.ip));
-    app.get('/api/eval/providers', async () => ({ providers: CHAOS_PROVIDERS }));
+    app.get('/api/eval/providers', async () => ({ providers: catalogueOf(s).openProviders }));
   }
+
+  // Not reachable from outside: Caddy passes on /v1, /api/eval and /healthz only.
+  app.post('/internal/provider-check', (req) => checkProvider(s, req.headers['x-internal-token'], req.body, traceOf(req)));
 
   app.get('/healthz', async () => ({ ok: true }));
   /** Ready means: configuration is loaded and this gateway is not shutting down. */

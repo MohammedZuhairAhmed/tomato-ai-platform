@@ -6,7 +6,8 @@ import { ApiError } from '@tomato/shared';
 import { requireRole } from './api.ts';
 import { redis } from './clients.ts';
 import { writeAudit } from './data.ts';
-import { providers } from './schemas.ts';
+import { refreshKnown } from './providers.ts';
+import { enabledProviders, providers } from './schemas.ts';
 
 const DLQ_KEY = 'stats:dlq';
 const INSTANCE_STALE_MS = 15_000;
@@ -55,8 +56,9 @@ async function providerHealth(provider: string): Promise<ProviderHealth> {
 }
 
 export async function health(): Promise<Health> {
+  await refreshKnown();
   const [providerRows, alerts, dlq, instances] = await Promise.all([
-    Promise.all(providers().map(providerHealth)),
+    Promise.all(enabledProviders().map(providerHealth)),
     listAlerts(redis()),
     redis().hgetall(DLQ_KEY),
     redis().hgetall(keys.gatewayInstances),
@@ -107,6 +109,7 @@ export interface ProviderKeyState {
   state: unknown;
 }
 export async function listProviderKeys(): Promise<ProviderKeyState[]> {
+  await refreshKnown();
   const all = await Promise.all(
     providers().map(async (provider) =>
       Object.entries(await redis().hgetall(keys.providerKeys(provider))).map(([label, v]) => ({ provider, label, state: safeJson(v) ?? v })),
@@ -116,6 +119,7 @@ export async function listProviderKeys(): Promise<ProviderKeyState[]> {
 }
 export async function enableProviderKey(provider: string, label: string, actor: Actor): Promise<void> {
   requireRole(actor, ['admin'], 'enable provider keys');
+  await refreshKnown();
   if (!providers().includes(provider)) throw new ApiError('not_found', 'Unknown provider');
   if ((await redis().hdel(keys.providerKeys(provider), label)) === 0) throw new ApiError('not_found', 'No disabled key with that label');
   await writeAudit(actor, 'provider_key.enable', `${provider}/${label}`);

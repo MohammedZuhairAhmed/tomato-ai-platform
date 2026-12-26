@@ -46,8 +46,8 @@ function usageEvent(s: Services, e: Pick<UsageEvent, 'event_id' | 'team_id' | 'k
   return { schema_version: 1, kind: 'usage', ...e, ts: new Date(at).toISOString(), attempts: billed, provisional_mc: costMc(s, attempts, at) };
 }
 
-/** Embeddings for the cache are the platform's own cost, not the asking team's. */
-export function chargePlatform(s: Services, ctx: RequestContext, attempt: Attempt): void {
+/** Embeddings for the cache and test calls to providers are the platform's own cost, not a team's. */
+export function chargePlatform(s: Services, ctx: Pick<RequestContext, 'traceId'>, attempt: Attempt): void {
   const team = s.config.team(PLATFORM_TEAM);
   if (!team) return;
   const at = Date.now();

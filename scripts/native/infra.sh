@@ -39,7 +39,7 @@ up_kafka() {
   rm -f "$D/kafka.addr"
   # name:partitions, matching packages/kafka/src/topics.ts
   nohup "$D/kafka-standin" "$D/kafka.addr" 12 gateway.usage gateway.traces gateway.usage.retry:1 gateway.traces.retry:1 \
-    gateway.usage.dlq:1 gateway.traces.dlq:1 config.prompts:1 config.teams:1 config.keys:1 config.pricing:1 config.budget-status:1 \
+    gateway.usage.dlq:1 gateway.traces.dlq:1 config.prompts:1 config.teams:1 config.keys:1 config.pricing:1 config.budget-status:1 config.policies:1 config.providers:1 \
     > "$D/kafka.log" 2>&1 & echo $! > "$D/kafka.pid"
   wait_for test -s "$D/kafka.addr"
   # A new stand-in starts empty. Positions from the last one would skip its first messages (see scripts/topics.ts).

@@ -7,11 +7,18 @@ import { DEFAULT_PII } from './pii/detectors.ts';
  */
 export const POLICIES = ['cheapest', 'fastest', 'best_quality'] as const;
 export type Policy = (typeof POLICIES)[number];
+/** The id of a custom policy, see policy.ts. */
+export type PolicyId = `policy_${string}`;
+export const isPolicyId = (s: string): s is PolicyId => /^policy_[0-9A-Z]{26}$/.test(s);
+
+/** Teams refer to a custom policy by its id, so renaming it changes nothing for them. */
+const policyChoice = z.union([z.enum(POLICIES), z.custom<PolicyId>((v) => typeof v === 'string' && isPolicyId(v), 'Not a policy')]);
+export type PolicyChoice = z.infer<typeof policyChoice>;
 
 export const routingSchema = z.object({
-  default: z.enum(POLICIES),
+  default: policyChoice,
   /** Named routes: a request picks one by sending its name as `model`. */
-  routes: z.record(z.string(), z.enum(POLICIES)).default({}),
+  routes: z.record(z.string(), policyChoice).default({}),
 });
 export type Routing = z.infer<typeof routingSchema>;
 

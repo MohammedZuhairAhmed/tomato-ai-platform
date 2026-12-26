@@ -24,6 +24,20 @@ x-app-env: &app-env
   ADMIN_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
   STANDIN_URL: http://provider-standin:9100
 
+# Compose gives the whole .env to every container. What only a gateway may have is emptied everywhere else,
+# so that someone who breaks into the admin app finds no provider key and no way to open a stored one.
+x-no-provider-keys: &no-provider-keys
+  PROVIDER_KEYS_PRIVATE: ''
+  OPENAI_API_KEYS: ''
+  OPENAI_API_KEY: ''
+  ANTHROPIC_API_KEYS: ''
+  ANTHROPIC_API_KEY: ''
+
+# For everything that is neither a gateway nor the admin app.
+x-no-secrets: &no-secrets
+  <<: *no-provider-keys
+  INTERNAL_TOKEN: ''
+
 x-gateway: &gateway
   <<: *app
   image: ${IMAGE_PREFIX:-tomato}/gateway:${IMAGE_TAG:-local}
@@ -126,7 +140,7 @@ services:
     image: ${IMAGE_PREFIX:-tomato}/tools:${IMAGE_TAG:-local}
     logging: *logging
     env_file: [{ path: ../.env, required: true }]
-    environment: { <<: *app-env, NODE_ENV: '${SEED_NODE_ENV:-development}' }
+    environment: { <<: [*app-env, *no-secrets], NODE_ENV: '${SEED_NODE_ENV:-development}' }
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
@@ -153,7 +167,7 @@ services:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: worker } }
     image: ${IMAGE_PREFIX:-tomato}/worker:${IMAGE_TAG:-local}
-    environment: { <<: *app-env, HEALTH: 9201/healthz }
+    environment: { <<: [*app-env, *no-secrets], HEALTH: 9201/healthz }
     mem_limit: 512m
     stop_grace_period: 30s
     healthcheck: *app-health
@@ -162,7 +176,7 @@ services:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: eval-runner } }
     image: ${IMAGE_PREFIX:-tomato}/eval-runner:${IMAGE_TAG:-local}
-    environment: { <<: *app-env, HEALTH: 9202/healthz }
+    environment: { <<: [*app-env, *no-secrets], HEALTH: 9202/healthz }
     mem_limit: 384m
     healthcheck: *app-health
 
@@ -170,7 +184,7 @@ services:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: refund-agent } }
     image: ${IMAGE_PREFIX:-tomato}/refund-agent:${IMAGE_TAG:-local}
-    environment: { <<: *app-env, HEALTH: 3001/healthz }
+    environment: { <<: [*app-env, *no-secrets], HEALTH: 3001/healthz }
     ports: ['127.0.0.1:3001:3001']
     mem_limit: 384m
     healthcheck: *app-health
@@ -179,7 +193,7 @@ services:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: mcp-server } }
     image: ${IMAGE_PREFIX:-tomato}/mcp-server:${IMAGE_TAG:-local}
-    environment: { <<: *app-env, HEALTH: 3002/healthz }
+    environment: { <<: [*app-env, *no-secrets], HEALTH: 3002/healthz }
     ports: ['127.0.0.1:3002:3002']
     mem_limit: 256m
     healthcheck: *app-health
@@ -188,7 +202,7 @@ services:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: admin }
     image: ${IMAGE_PREFIX:-tomato}/admin:${IMAGE_TAG:-local}
-    environment: { <<: *app-env, HEALTH: 3000/healthz }
+    environment: { <<: [*app-env, *no-provider-keys], HEALTH: 3000/healthz }
     ports: ['127.0.0.1:3000:3000']
     mem_limit: 512m
     healthcheck: *app-health
@@ -198,7 +212,7 @@ services:
     <<: *app
     build: { context: .., dockerfile: infra/Dockerfile, target: app, args: { APP: provider-standin } }
     image: ${IMAGE_PREFIX:-tomato}/provider-standin:${IMAGE_TAG:-local}
-    environment: { PORT: 9100, HOST: 0.0.0.0, STANDIN_TTFB_MS: '${STANDIN_TTFB_MS:-5}', STANDIN_CHUNK_MS: '${STANDIN_CHUNK_MS:-1}', HEALTH: 9100/healthz }
+    environment: { <<: *no-secrets, PORT: 9100, HOST: 0.0.0.0, STANDIN_TTFB_MS: '${STANDIN_TTFB_MS:-5}', STANDIN_CHUNK_MS: '${STANDIN_CHUNK_MS:-1}', HEALTH: 9100/healthz }
     depends_on: {}
     ports: ['127.0.0.1:9100:9100']
     mem_limit: 256m
