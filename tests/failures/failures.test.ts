@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { createDb, eq, schema } from '@tomato/db';
 import { EMBEDDING_MODEL } from '@tomato/shared';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { adminClient, adminTeam, type AdminClient, ask, clearFaults, eventually, GATEWAY, GATEWAY_2, hookTeam, type Reply, sleep, traceOf, uid } from '../helpers.ts';
+import { adminClient, adminTeam, type AdminClient, ask, clearFaults, eventually, GATEWAY, GATEWAY_2, hookTeam, providerRequests, type Reply, sleep, traceOf, uid } from '../helpers.ts';
 
 const run = promisify(execFile);
 const compose = process.env.INFRA === 'compose';
@@ -39,6 +39,28 @@ beforeAll(async () => {
 });
 afterEach(healthy);
 afterAll(() => pool.end());
+
+/** A stored key of its own at the front of the pool, removed at the end. Saved paused first, so it needs no paid check. */
+const withStoredKey = async (run: (ending: string) => Promise<void>) => {
+  const key = `failtest${uid()}${uid()}`;
+  const path = '/providers/openai/keys';
+  const made = await admin('POST', path, { name: `failures ${uid()}`, org: `org-${uid()}`, key, paused: true });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  try {
+    expect((await admin('PATCH', `${path}/${made.body.id}`, { enabled: true })).status).toBe(200);
+    for (const g of [GATEWAY, GATEWAY_2]) await eventually(async () => (await keyUsed(g)) === key.slice(-4), `the stored key on ${g}`, 10_000);
+    await run(key.slice(-4));
+  } finally {
+    await eventually(async () => (await admin('DELETE', `${path}/${made.body.id}`, {})).status === 200, 'removal of the key', 30_000);
+  }
+};
+/** The last four characters of the key that a call through this gateway arrived with. */
+const keyUsed = async (gateway: string): Promise<string> => {
+  const mark = `mark ${uid()}`;
+  expect((await ask(warm, mark, { model: 'gpt-6-luna' }, {}, gateway)).status).toBe(200);
+  const calls = (await providerRequests()).filter((r) => r.path === '/openai/v1/chat/completions' && JSON.stringify(r.body).includes(mark));
+  return String(calls.at(-1)?.headers.authorization).slice(-4);
+};
 
 const both = async (key: string, n: number): Promise<Reply[]> => {
   const out: Reply[] = [];
@@ -90,6 +112,34 @@ describe('Kafka down', () => {
       await up('kafka');
     }
   });
+});
+
+describe('stored provider keys', () => {
+  it('a gateway that starts while Kafka is down has all of them', () =>
+    withStoredKey(async (ending) => {
+      await down('kafka');
+      try {
+        await stopApp('gateway-2');
+        await startApp('gateway-2');
+        expect(await ready(GATEWAY_2)).toMatchObject({ ready: true, kafka: false });
+        expect(await keyUsed(GATEWAY_2)).toBe(ending);
+      } finally {
+        await up('kafka');
+      }
+    }));
+
+  it('while Postgres is away, the known ones keep working', () =>
+    withStoredKey(async (ending) => {
+      await down('postgres');
+      try {
+        for (let i = 0; i < 5; i++) {
+          expect([await keyUsed(GATEWAY), await keyUsed(GATEWAY_2)]).toEqual([ending, ending]);
+          await sleep(1000);
+        }
+      } finally {
+        await up('postgres');
+      }
+    }));
 });
 
 describe('Redis down', () => {

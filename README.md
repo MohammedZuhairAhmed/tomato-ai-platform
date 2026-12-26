@@ -64,7 +64,7 @@ And the parts of Kafka that could only be tested here (needs Node, see "Tests" b
 | Login | Password | Can |
 |---|---|---|
 | `admin@tomato.test` | `admin-local-only` | Everything |
-| `editor@tomato.test` | `editor-local-only` | Prompts, evals, team policies |
+| `editor@tomato.test` | `editor-local-only` | Prompts, evals, team policies, custom routing policies |
 | `viewer@tomato.test` | `viewer-local-only` | Look |
 
 **If something fails:** `docker compose --env-file .env -f infra/docker-compose.yml ps -a` shows which service, `... logs migrate` or `... logs gateway-1` shows why. A port that is already taken (5432 and 6379 are common) is named in the error; for 6379, change `REDIS_PORT` and `REDIS_URL` in `.env`. `... down -v` removes everything, data included.
@@ -105,6 +105,16 @@ claude mcp add --transport http tomato http://localhost:8000/mcp --header "Autho
 ```
 
 Then ask "Which team spent the most yesterday?". Tools: `top_spending_teams`, `team_usage`, `provider_health`, `prompt_versions`.
+
+## Policies, keys and providers without a deploy
+
+In the admin app, and live on every gateway in about a second:
+
+- **Policies:** a fixed order of models, or a weighted mix of cost, speed and quality, with limits and a live preview. Choose one in the settings of a team.
+- **Providers → keys:** add, order, pause and remove keys. They are locked in the admin app and only the gateways can open them. `.env.example` has a key pair for local use. For a server, make your own with `infra/aws/secrets.sh PROVIDER_KEYS`.
+- **Providers → add provider:** any company whose API speaks the OpenAI Chat Completions format. It stays off until its model has passed a check, and only teams that tick it can use it.
+
+With `USE_STANDIN=true` the stand-in plays every added provider, so this can be tried without an account. How it works: [ARCHITECTURE.md](ARCHITECTURE.md) sections 7.1, 8.4 and 8.5.
 
 ## With real providers
 
