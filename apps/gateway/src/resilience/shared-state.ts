@@ -9,6 +9,7 @@ import type { Breakers } from './breaker.ts';
 const LATENCY_SAMPLES = 50;
 /** Old samples expire, so a provider that was slow this morning gets another chance. */
 const LATENCY_TTL_S = 600;
+const ANNOUNCE_EVERY_MS = 10_000;
 export type Mode = 'stream' | 'full';
 
 /**
@@ -20,6 +21,7 @@ export class SharedState {
   private readonly p50 = new Map<string, number>();
   private readonly faults = new Map<string, boolean>();
   private timer: NodeJS.Timeout | null = null;
+  private announcedAt = 0;
   /** How many gateways reported in during the last 10 seconds. */
   instances = 1;
 
@@ -38,12 +40,16 @@ export class SharedState {
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.redis.hdel(keys.gatewayInstances, this.deps.instanceId).catch(() => {});
+    this.redis.pipeline().hdel(keys.gatewayInstances, this.deps.instanceId).hdel(keys.envKeys, this.deps.instanceId).exec().catch(() => {});
   }
 
   async refresh(): Promise<void> {
     const { breakers, credentials, budget, instanceId, stats } = this.deps;
     const day = periodKey('daily', Date.now());
+    if (Date.now() - this.announcedAt >= ANNOUNCE_EVERY_MS) {
+      this.announcedAt = Date.now();
+      credentials.announceEnv(instanceId);
+    }
     // One look at the list for the whole round: the answers below are read by position, and a provider
     // that appears in the middle would give one breaker the state of another.
     const catalogue = this.deps.catalogue();

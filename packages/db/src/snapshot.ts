@@ -2,11 +2,11 @@
 import {
   type BudgetStatus, GLOBAL_KEY, type GlobalConfig, type KeyConfig, type PolicyConfig, type PromptConfig, type PromptVersion, type ProviderConfig, type RateCard, type TeamConfig,
 } from '@tomato/shared';
-import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { toStatus } from './balance.ts';
 import type { Db } from './client.ts';
 import { loadProviders, toKeyConfig, toPolicyConfig, toRateCard, toTeamConfig } from './control.ts';
-import { apiKeys, balances, platformSettings, prompts, promptVersions, rateCards, routingPolicies, teams } from './schema.ts';
+import { apiKeys, balances, platformSettings, prompts, promptVersions, providerKeys, rateCards, routingPolicies, teams } from './schema.ts';
 
 export interface TeamBundle {
   key: KeyConfig;
@@ -122,6 +122,13 @@ export async function loadPromptVersion(db: Db, promptId: string, version: numbe
     .from(promptVersions)
     .where(and(eq(promptVersions.promptId, promptId), eq(promptVersions.version, version)));
   return v ? { version: v.version, template: v.template, variables: v.variables } : null;
+}
+
+/** The sealed text of keys a gateway does not have yet. The only place that reads it. */
+export async function loadSealedKeys(db: Db, ids: string[]): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db.select({ id: providerKeys.id, sealed: providerKeys.sealed }).from(providerKeys).where(and(inArray(providerKeys.id, ids), isNotNull(providerKeys.sealed), isNull(providerKeys.removedAt)));
+  return new Map(rows.map((r) => [r.id, r.sealed as string]));
 }
 
 export const activeTeam = and(isNull(teams.deletedAt), or(isNull(teams.expiresAt), gt(teams.expiresAt, new Date())));

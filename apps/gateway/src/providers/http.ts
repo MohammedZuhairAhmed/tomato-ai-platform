@@ -1,6 +1,6 @@
-import { envBool, envStr } from '@tomato/shared';
+import { type ChatRequest, envBool, envStr, type ModelInfo } from '@tomato/shared';
 import { Agent, request } from 'undici';
-import { type CallOptions, type FaultKind, ProviderError } from './types.ts';
+import { type CallOptions, type FaultKind, type ProviderAdapter, ProviderError } from './types.ts';
 
 /** The real provider, unless USE_STANDIN=true sends everything to the local stand-in. */
 export const baseUrl = (envName: string, official: string, standinPath: string): string =>
@@ -67,6 +67,59 @@ export function asProviderError(e: unknown, signal: AbortSignal): ProviderError 
     return signal.reason instanceof ProviderError ? signal.reason : new ProviderError('aborted', 'The caller closed the connection');
   }
   return new ProviderError('unavailable', `Connection to the provider failed: ${(e as Error).message}`);
+}
+
+const SHORTEST_PART = 8;
+
+/** Some providers repeat the key, or part of it, in an error. Every run of 8 or more of its characters is taken out. */
+export function withoutKey(text: string, key: string): string {
+  if (key.length < SHORTEST_PART) return key ? text.replaceAll(key, '[key]') : text;
+  let out = '';
+  for (let i = 0; i < text.length; ) {
+    let n = 0;
+    if (key.includes(text.slice(i, i + SHORTEST_PART)) && i + SHORTEST_PART <= text.length) {
+      n = SHORTEST_PART;
+      while (i + n < text.length && key.includes(text.slice(i, i + n + 1))) n++;
+    }
+    out += n ? '[key]' : text[i];
+    i += n || 1;
+  }
+  return out;
+}
+
+/** The same error without the key. A new one, because the stack of the old one repeats its message. */
+function clean(e: unknown, key: string): unknown {
+  if (!(e instanceof Error)) return e;
+  const message = withoutKey(e.message, key);
+  if (message === e.message) return e;
+  if (e instanceof ProviderError) return new ProviderError(e.kind, message, { ...e.detail, ...(e.detail.code ? { code: withoutKey(e.detail.code, key) } : {}) });
+  return new Error(message);
+}
+
+/** Wraps an adapter, so that no error that leaves it can hold the key it was called with. */
+export function keepKeysOut<A extends ProviderAdapter>(a: A): A {
+  const embed = (a as { embed?: (text: string, opts: CallOptions) => Promise<unknown> }).embed;
+  return Object.assign(Object.create(a) as A, {
+    chat: (req: ChatRequest, model: ModelInfo, opts: CallOptions) =>
+      a.chat(req, model, opts).catch((e: unknown) => {
+        throw clean(e, opts.apiKey);
+      }),
+    async *chatStream(req: ChatRequest, model: ModelInfo, opts: CallOptions) {
+      try {
+        yield* a.chatStream(req, model, opts);
+      } catch (e) {
+        throw clean(e, opts.apiKey);
+      }
+    },
+    ...(embed
+      ? {
+          embed: (text: string, opts: CallOptions) =>
+            embed.call(a, text, opts).catch((e: unknown) => {
+              throw clean(e, opts.apiKey);
+            }),
+        }
+      : {}),
+  });
 }
 
 export interface SseEvent {

@@ -1,13 +1,15 @@
 import {
-  type Db, eq, inArray, loadByKeyHash, loadPrompts, loadPromptVersion, loadSnapshot, loadTeams, schema, sql, type TeamBundle,
+  type Db, eq, inArray, loadByKeyHash, loadPrompts, loadPromptVersion, loadSealedKeys, loadSnapshot, loadTeams, schema, sql, type TeamBundle,
 } from '@tomato/db';
 import { BroadcastConsumer, type Incoming } from '@tomato/kafka';
 import {
-  ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema, type PolicyConfig, policyConfigSchema,
-  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type RateCard, rateCardSchema, selectCard, type TeamConfig, teamConfigSchema, TOPICS,
+  ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, catalogueFrom, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema, type PolicyConfig, policyConfigSchema,
+  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type ProviderConfig, providerConfigSchema, type RateCard, rateCardSchema, selectCard, type TeamConfig, teamConfigSchema, TOPICS,
 } from '@tomato/shared';
+import { open, sealContext } from '@tomato/shared/sealing';
 import { log } from './logger.ts';
 import { metrics } from './metrics.ts';
+import type { Credential, ProviderCredentials } from './providers/credentials.ts';
 
 const NEGATIVE_TTL_MS = 5000;
 const EVAL_TEAM_IDLE_MS = 3600_000;
@@ -25,6 +27,12 @@ export class ConfigStore {
   private readonly keys = new Map<string, KeyConfig>();
   private readonly prompts = new Map<string, PromptConfig>();
   private readonly policies = new Map<string, PolicyConfig>();
+  private readonly providers = new Map<string, ProviderConfig>();
+  /** Keys of the admin app that this gateway has opened, by id. Only here and in the pool, never on disk. */
+  private readonly opened = new Map<string, { key: string; address: string | null }>();
+  private readonly broken = new Set<string>();
+  /** Providers with keys that could not be read yet. Their revision does not count as applied. */
+  private readonly incomplete = new Set<string>();
   private readonly promptIdByName = new Map<string, string>();
   private readonly versions = new Map<string, PromptVersion>();
   private readonly budgets = new Map<string, BudgetStatus>();
@@ -42,7 +50,11 @@ export class ConfigStore {
   /** Called when a newer budget state arrives, so local spend can start again from it. */
   onBudget: (b: BudgetStatus) => void = () => {};
 
-  constructor(private readonly db: Db) {}
+  /** Without `credentials` the keys of providers are ignored. */
+  constructor(
+    private readonly db: Db,
+    private readonly secrets: { credentials?: Pick<ProviderCredentials, 'setPool' | 'notOpened'>; privateKey?: string | undefined } = {},
+  ) {}
 
   // ---------- life cycle ----------
 
@@ -61,6 +73,8 @@ export class ConfigStore {
     for (const t of rest.teams) this.applyTeam(t);
     for (const k of rest.keys) this.applyKey(k);
     for (const b of rest.budgets) this.applyBudget(b);
+    // Last, because reading the keys can fail when everything else is fine. At the start that means: try again.
+    await Promise.all(s.providers.map((p) => this.applyProvider(p)));
   }
 
   follow(reconcileMs: number): void {
@@ -85,7 +99,9 @@ export class ConfigStore {
     if (m.topic === TOPICS.prompts) this.applyPrompt(promptConfigSchema.parse(value));
     else if (m.topic === TOPICS.pricing) this.applyCard(rateCardSchema.parse(value));
     else if (m.topic === TOPICS.policies) this.applyPolicy(policyConfigSchema.parse(value));
-    else if (m.topic === TOPICS.teams && m.key === GLOBAL_KEY) {
+    else if (m.topic === TOPICS.providers) {
+      this.applyProvider(providerConfigSchema.parse(value)).catch((err: unknown) => log.warn({ err, provider: m.key }, 'provider keys could not be read, trying again with the next reconcile'));
+    } else if (m.topic === TOPICS.teams && m.key === GLOBAL_KEY) {
       const g = globalConfigSchema.parse(value);
       if (g.revision > this.globalConfig.revision) this.globalConfig = g;
     } else if (m.topic === TOPICS.teams) {
@@ -124,6 +140,58 @@ export class ConfigStore {
   private applyPolicy(p: PolicyConfig): void {
     if (p.revision > (this.policies.get(p.id)?.revision ?? 0)) this.policies.set(p.id, p);
   }
+  /**
+   * What is gone or paused stops at once. A key that is new here is read from Postgres, which can take a
+   * moment or fail. Until then the keys that still count go on.
+   */
+  private async applyProvider(p: ProviderConfig): Promise<void> {
+    const known = this.providers.get(p.id);
+    if (known && (p.revision < known.revision || (p.revision === known.revision && !this.incomplete.has(p.id)))) return;
+    this.providers.set(p.id, p);
+    this.usePool(p);
+    this.catalogue = catalogueFrom([...this.providers.values()]);
+    for (const k of known?.keys ?? []) if (p.deleted || !p.keys.some((x) => x.id === k.id)) this.opened.delete(k.id);
+    await this.openKeys(p);
+  }
+
+  private isOpen = (p: ProviderConfig, id: string): boolean => this.opened.get(id)?.address === p.base_url;
+
+  private async openKeys(p: ProviderConfig): Promise<void> {
+    const { credentials, privateKey } = this.secrets;
+    const missing = p.keys.filter((k) => !p.deleted && k.enabled && !this.isOpen(p, k.id) && !this.broken.has(k.id));
+    if (!credentials || missing.length === 0) {
+      this.incomplete.delete(p.id);
+      return;
+    }
+    if (!privateKey) {
+      log.error({ provider: p.id }, 'PROVIDER_KEYS_PRIVATE is not set, so the keys from the admin app cannot be used');
+      return;
+    }
+    this.incomplete.add(p.id);
+    const sealed = await loadSealedKeys(this.db, missing.map((k) => k.id));
+    // A newer state may have arrived while Postgres answered. It looks after its own keys.
+    if (this.providers.get(p.id) !== p) return;
+    for (const k of missing) {
+      const text = sealed.get(k.id);
+      // Removed in the meantime. The message about that is on its way.
+      if (!text) continue;
+      try {
+        this.opened.set(k.id, { key: open(text, privateKey, sealContext(p.id, k.id, p.base_url)), address: p.base_url });
+      } catch {
+        // It will not open next time either, so it is reported once. The error itself could quote the text.
+        this.broken.add(k.id);
+        credentials.notOpened(p.id, k.label);
+      }
+    }
+    this.incomplete.delete(p.id);
+    this.usePool(p);
+  }
+
+  private usePool(p: ProviderConfig): void {
+    const usable = p.deleted ? [] : p.keys.filter((k) => k.enabled && this.isOpen(p, k.id)).sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1));
+    this.secrets.credentials?.setPool(p.id, usable.map((k): Credential => ({ label: k.label, org: k.org, key: this.opened.get(k.id)?.key as string })));
+  }
+
   private applyCard(c: RateCard): void {
     this.cards = [...this.cards.filter((x) => x.pricing_version !== c.pricing_version), c];
   }

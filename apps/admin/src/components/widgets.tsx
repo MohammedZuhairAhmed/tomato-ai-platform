@@ -20,6 +20,7 @@ const LINKS = [
   ['/', 'Dashboard'],
   ['/teams', 'Teams'],
   ['/policies', 'Policies'],
+  ['/providers', 'Providers'],
   ['/prompts', 'Prompts'],
   ['/evals', 'Evals'],
   ['/traces', 'Traces'],

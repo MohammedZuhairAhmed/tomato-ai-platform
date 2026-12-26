@@ -25,14 +25,14 @@ const redis = createRedis();
 const cacheRedis = createRedis({ url: envStr('REDIS_CACHE_URL', envStr('REDIS_URL')), timeoutMs: 100 });
 const scripts = new LimiterScripts(redis);
 
-const config = new ConfigStore(db);
+const credentials = new ProviderCredentials(redis);
+const config = new ConfigStore(db, { credentials, privateKey: process.env.PROVIDER_KEYS_PRIVATE || undefined });
 const budget = new BudgetGuard(config.budget);
 config.onBudget = (b) => budget.onStatus(b);
 
 const spool = new UsageSpool(join(settings.spoolDir, settings.instanceId));
 await spool.open();
 const events = new EventPublisher(spool);
-const credentials = new ProviderCredentials(redis);
 const breakers = new Breakers(scripts);
 const slots = new Slots();
 const shared = new SharedState(redis, {

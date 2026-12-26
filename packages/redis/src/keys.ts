@@ -9,6 +9,8 @@ export const keys = {
   latency: (provider: string, model: string) => `lat:${provider}:${model}`,
   fault: (provider: string) => `fault:${provider}`,
   providerKeys: (provider: string) => `pk:${provider}`,
+  /** What each gateway got from its own settings: labels and organisations, never a key. */
+  envKeys: 'pk:env',
   alerts: 'alerts',
   gatewayInstances: 'gw:instances',
   hookIp: (ip: string, minute: number) => `hook:ip:${ip}:${minute}`,

@@ -768,6 +768,96 @@ export async function unrevokePromptVersion(
   });
 }
 
+// ---------- providers and their keys ----------
+
+async function lockProvider(tx: Tx, id: string): Promise<ProviderRow> {
+  const [p] = await tx.select().from(providers).where(and(eq(providers.id, id), isNull(providers.deletedAt))).for('update');
+  if (!p) throw new ApiError('not_found', `No provider with id ${id}`);
+  return p;
+}
+/** A provider, its models and its keys are one message with one revision. Every change to any of them ends here. */
+async function announceProvider(tx: Tx, id: string): Promise<ProviderConfig> {
+  const rows = await tx.update(providers).set({ revision: sql`${providers.revision} + 1` }).where(eq(providers.id, id)).returning();
+  const [config] = await toProviderConfigs(tx, rows);
+  await outbox(tx, TOPICS.providers, id, config);
+  return config as ProviderConfig;
+}
+
+export interface ProviderKeyInput {
+  /** Made by the caller, because the sealed text is bound to it. */
+  id: string;
+  name: string;
+  label: string;
+  org: string;
+  sealed: string;
+  enabled: boolean;
+  /** The address it was sealed for. */
+  baseUrl: string | null;
+}
+const MAX_PROVIDER_KEYS = 20;
+const activeKeys = (tx: Tx, providerId: string) =>
+  tx.select({ id: providerKeys.id, position: providerKeys.position }).from(providerKeys).where(and(eq(providerKeys.providerId, providerId), isNull(providerKeys.removedAt))).orderBy(asc(providerKeys.position), asc(providerKeys.id));
+
+/** The sealed text goes into this one column and nowhere else: not into the message, the audit row or the answer. */
+export async function addProviderKey(db: Db, providerId: string, input: ProviderKeyInput, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'add provider keys');
+  return db.transaction(async (tx) => {
+    const p = await lockProvider(tx, providerId);
+    if (p.baseUrl !== input.baseUrl) throw new ApiError('conflict', 'The address of this provider has just been changed. Enter the key again');
+    const keys = await activeKeys(tx, providerId);
+    if (keys.length >= MAX_PROVIDER_KEYS) throw new ApiError('conflict', `A provider can have at most ${MAX_PROVIDER_KEYS} keys`);
+    const { baseUrl: _b, ...values } = input;
+    await tx.insert(providerKeys).values({ ...values, providerId, position: (keys.at(-1)?.position ?? 0) + 1, createdBy: actor.name });
+    const { sealed: _s, id: key_id, ...shown } = values;
+    await audit(tx, actor, 'provider_key.add', providerId, { after: { key_id, ...shown } });
+    return announceProvider(tx, providerId);
+  });
+}
+
+async function lockKey(tx: Tx, providerId: string, keyId: string) {
+  await lockProvider(tx, providerId);
+  const { id, name, label, enabled } = providerKeys;
+  const [k] = await tx.select({ id, name, label, enabled }).from(providerKeys).where(and(eq(id, keyId), eq(providerKeys.providerId, providerId), isNull(providerKeys.removedAt)));
+  if (!k) throw new ApiError('not_found', 'No key with that id');
+  return k;
+}
+
+/** Pause a key, or use it again. */
+export async function switchProviderKey(db: Db, providerId: string, keyId: string, enabled: boolean, actor: Actor): Promise<{ label: string; provider: ProviderConfig }> {
+  requireRole(actor, ['admin'], 'change provider keys');
+  return db.transaction(async (tx) => {
+    const k = await lockKey(tx, providerId, keyId);
+    await tx.update(providerKeys).set({ enabled }).where(eq(providerKeys.id, keyId));
+    await audit(tx, actor, enabled ? 'provider_key.enable' : 'provider_key.pause', providerId, { before: { enabled: k.enabled }, after: { key_id: keyId, label: k.label, enabled } });
+    return { label: k.label, provider: await announceProvider(tx, providerId) };
+  });
+}
+
+/** `ids` is the whole new order. Whoever saw an older list has to look again first. */
+export async function orderProviderKeys(db: Db, providerId: string, ids: string[], expectedRevision: number, actor: Actor): Promise<ProviderConfig> {
+  requireRole(actor, ['admin'], 'change provider keys');
+  return db.transaction(async (tx) => {
+    const p = await lockProvider(tx, providerId);
+    if (p.revision !== expectedRevision) throw changedMeanwhile('provider', p.revision);
+    const before = (await activeKeys(tx, providerId)).map((k) => k.id);
+    if ([...ids].sort().join() !== [...before].sort().join()) throw new ApiError('invalid_request', 'The order must name every key once', { param: 'ids' });
+    for (const [i, id] of ids.entries()) await tx.update(providerKeys).set({ position: i + 1 }).where(eq(providerKeys.id, id));
+    await audit(tx, actor, 'provider_key.order', providerId, { before, after: ids });
+    return announceProvider(tx, providerId);
+  });
+}
+
+/** Really gone: the sealed text is overwritten. The row stays, because the audit log points to it. */
+export async function removeProviderKey(db: Db, providerId: string, keyId: string, actor: Actor): Promise<{ label: string; provider: ProviderConfig }> {
+  requireRole(actor, ['admin'], 'remove provider keys');
+  return db.transaction(async (tx) => {
+    const k = await lockKey(tx, providerId, keyId);
+    await tx.update(providerKeys).set({ sealed: null, enabled: false, removedAt: new Date() }).where(eq(providerKeys.id, keyId));
+    await audit(tx, actor, 'provider_key.remove', providerId, { before: { key_id: keyId, name: k.name, label: k.label } });
+    return { label: k.label, provider: await announceProvider(tx, providerId) };
+  });
+}
+
 // ---------- routing policies ----------
 
 /** Held by whoever adds a route name or a model name, so that the same name cannot appear as both at once. */

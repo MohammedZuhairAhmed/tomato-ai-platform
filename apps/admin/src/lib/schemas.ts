@@ -87,6 +87,12 @@ export const patchPolicyBody = z
   .refine((b) => b.name !== undefined || b.description !== undefined || b.definition !== undefined, 'Nothing to change');
 export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSchema, team_id: z.string().max(100).nullable().default(null) });
 
+/** The value is never repeated in an error message, so every rule about it has a text of its own. */
+const secret = z.string('Enter the key').trim().regex(/^[\x21-\x7e]{8,500}$/, 'A key has 8 to 500 characters and no spaces');
+export const addProviderKeyBody = z.strictObject({ name: text(60), org: text(60), key: secret, paused: z.boolean().default(false) });
+export const switchKeyBody = z.strictObject({ enabled: z.boolean() });
+export const orderKeysBody = z.strictObject({ ids: z.array(z.string().max(100)).min(1).max(50), expected_revision: z.number().int() });
+
 export const reasonBody = z.strictObject({ reason: reason.optional() });
 export const createKeyBody = z.strictObject({ name: text(60), rpm: rpm.nullable().default(null) });
 export const budgetBody = z.strictObject({ ...budgetFields, reason: reason.optional() });
