@@ -298,6 +298,8 @@ The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close 
 
 ### 7.1 Providers from the admin app
 
+![An admin adds a provider in the app: its key is tested before it is saved, each model passes a check before it is switched on, and only allowed teams can use it.](docs/diagrams/add-provider.svg)
+
 Every list of providers and models comes from one `Catalogue` object: the built-in models plus those from the configuration. A change makes a new object, so a request sees one consistent list from start to end.
 
 **From nothing to traffic:** pick a provider from the list → a key, which has to work → check its models → switch on → choose the teams.
@@ -364,6 +366,8 @@ State in Redis (`cb:{provider}`), read through a 1 s in-memory snapshot:
 
 ### 8.4 Provider key pool
 
+![A provider has three keys tried in order: when key 1 is refused, key 2 takes over in the same request, and another provider answers only when no key is left.](docs/diagrams/key-pool.svg)
+
 Each provider has one or more platform keys, in order. The first usable key is always taken; the others are spares. They come from two places:
 
 1. **The admin app,** in the order the admin chose. Tried first.
@@ -382,6 +386,8 @@ The next usable key takes over within the same request, without a new attempt on
 **What this does not do:** providers count rate limits per organisation. Two keys of one organisation share the same limit, so a pool adds safety, not throughput. More throughput needs a second organisation or a higher tier.
 
 ### 8.5 Custom policies
+
+![One request passes through a team's policy, which picks the model by a fixed order, by a weighted mix of cost, speed and quality, or under a price limit, and moves on to the next model when one fails.](docs/diagrams/policy-routing.svg)
 
 An editor or admin makes one, and any team can use it as its default or on a named route. A caller cannot name one: `model: "auto"` and every unknown name keep their meaning.
 
@@ -525,6 +531,8 @@ Per event: dedupe by `event_id` (made by the gateway; the trace id can come from
 - **Admin actions:** change limit (all future periods) and **top-up** (one-off credits for the current period). A top-up pays off debt first by arithmetic and can trigger a deny → allow transition.
 
 ### 10.7 Billing safety: no unbilled usage
+
+![The gateway sends the answer first, then the charge travels through Kafka to the worker, which saves the ledger line, the balance and its place in Kafka in one transaction, so every charge is counted once.](docs/diagrams/billing-safety.svg)
 
 - **Usage** (~300 bytes, billing) and **traces** (KBs, observability) go to **separate topics**; only traces may ever be dropped or sampled.
 - Producer: `acks=all`, idempotent, small batching window.
@@ -670,6 +678,8 @@ The gateway's clients are team services, so OpenAI-style `system` messages must 
 
 ### 13.5 Pinning
 
+![An old chat stays on prompt version 1 while a new chat gets version 2; if version 1 is blocked the old chat gets 409 and starts again, or it is redirected to version 2 with a note about what changed.](docs/diagrams/prompt-pinning.svg)
+
 Every turn of a conversation re-sends `prompt_id`. To keep a conversation on one version, clients pin: the first turn uses `name`, the response header returns the version, later turns send `name@N`. New conversations pick up the live version. The gateway holds no session state.
 
 ### 13.6 Versions and revocation
@@ -771,6 +781,8 @@ The team that owns the pack, judge included. A pack without a team is paid by th
 ## 15. Observability
 
 ### 15.1 Traces
+
+![A trace of one conversation shows each model call and tool call in order with its time, and a shadow copy that starts only after the customer has the answer.](docs/diagrams/trace-tree.svg)
 
 OpenTelemetry model: a trace is a tree of spans.
 
@@ -1099,6 +1111,8 @@ scripts/smoke.sh
 - The eval hook is protected by its own limits (§6.2), its own daily spend cap and provider spend caps.
 - Not public: `/metrics`, health details and all stores are only reachable inside the Docker network; the MCP server needs a token.
 - The refund agent is a public demo without a login. Whoever knows an order id can ask for its refund. The server checks window, amount and earlier refunds itself and pays each order at most once, but it cannot know who is asking. A real one would sit behind the customer's login.
+
+![A customer asks the refund agent, but the server checks three rules in code (delivered in the last 7 days, at most ₹5,000, not refunded before) and refunds, refuses or passes the case to a person.](docs/diagrams/agent-rules.svg)
 
 ---
 
