@@ -2,7 +2,7 @@
 import 'server-only';
 import { type Actor, addProviderKey, and, asc, eq, isNull, loadPricing, loadProviders, type ModelInput, removeProviderKey, schema, switchProviderKey } from '@tomato/db';
 import { clearAlert, keys } from '@tomato/redis';
-import { ApiError, type Catalogue, checkFingerprint, type CheckResult, newUlid, type ProviderConfig, selectCard, sha256 } from '@tomato/shared';
+import { ApiError, type Catalogue, checkFingerprint, type CheckResult, newUlid, policyModels, type ProviderConfig, selectCard, sha256 } from '@tomato/shared';
 import { assertPublicName } from '@tomato/shared/address';
 import { isPublicKey, seal, sealContext } from '@tomato/shared/sealing';
 import { db, redis } from './clients.ts';
@@ -106,7 +106,7 @@ export async function listProviders() {
       }),
       /** Teams that name this provider. Those without a list are not here. */
       teams: teamRows.filter((t) => t.allowed?.includes(p.id)).map(({ id, name }): Named => ({ id, name })),
-      policies: policies.filter((x) => x.definition.models?.some((m) => ids.has(m))).map(({ id, name }): Named => ({ id, name })),
+      policies: policies.filter((x) => policyModels(x.definition)?.some((m) => ids.has(m))).map(({ id, name }): Named => ({ id, name })),
     };
   };
   const live = all.filter((p) => !p.deleted);

@@ -20,24 +20,31 @@ const WEIGHTS = [
 
 export function PolicyForm({ policy, models, role }: { policy: PolicyView | null; models: Model[]; role: string }) {
   const d = policy?.definition;
+  const limited = d && d.kind !== 'split' ? d : null;
   const { send, busy, error } = useSend();
   const router = useRouter();
   const [name, setName] = useState(policy?.name ?? '');
   const [description, setDescription] = useState(policy?.description ?? '');
   const [kind, setKind] = useState<Kind>(d?.kind ?? 'ordered');
-  const [list, setList] = useState<string[]>(d?.models ?? []);
+  const [list, setList] = useState<string[]>(limited?.models ?? []);
   /** Only for weighted policies: a fixed order always has a list. */
   const [every, setEvery] = useState(d?.kind !== 'scored' || d.models === null);
   const [weights, setWeights] = useState(d?.kind === 'scored' ? d.weights : { cost: 50, speed: 25, quality: 25 });
   const [others, setOthers] = useState(d?.others ?? true);
-  const [usd, setUsd] = useState(d?.max_usd_per_m?.toString() ?? '');
-  const [ms, setMs] = useState(d?.max_first_byte_ms?.toString() ?? '');
+  const [usd, setUsd] = useState(limited?.max_usd_per_m?.toString() ?? '');
+  const [ms, setMs] = useState(limited?.max_first_byte_ms?.toString() ?? '');
+  const [arms, setArms] = useState(() => (d?.kind === 'split' ? { a: d.arms[0].model, b: d.arms[1].model, percent: d.arms[0].percent } : { a: models[0]?.id ?? '', b: models[1]?.id ?? '', percent: 80 }));
 
   const sum = weights.cost + weights.speed + weights.quality;
-  const needsList = kind === 'ordered' || !every;
+  const needsList = kind === 'ordered' || (kind === 'scored' && !every);
   const limits = { others, max_usd_per_m: usd === '' ? null : Number(usd), max_first_byte_ms: ms === '' ? null : Number(ms) };
-  const definition: PolicyDefinition = kind === 'ordered' ? { kind, models: list, ...limits } : { kind, weights, models: every ? null : list, ...limits };
-  const problem = needsList && list.length === 0 ? 'Choose at least one model.' : kind === 'scored' && sum !== 100 ? `The weights add up to ${sum}. They must add up to 100.` : null;
+  const definition: PolicyDefinition =
+    kind === 'split'
+      ? { kind, arms: [{ model: arms.a, percent: arms.percent }, { model: arms.b, percent: 100 - arms.percent }], others }
+      : kind === 'ordered'
+        ? { kind, models: list, ...limits }
+        : { kind, weights, models: every ? null : list, ...limits };
+  const problem = needsList && list.length === 0 ? 'Choose at least one model.' : kind === 'scored' && sum !== 100 ? `The weights add up to ${sum}. They must add up to 100.` : kind === 'split' ? splitProblem(arms) : null;
   const locked = role === 'viewer';
 
   const move = (i: number, by: number) => {
@@ -79,8 +86,10 @@ export function PolicyForm({ policy, models, role }: { policy: PolicyView | null
               <select value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
                 <option value="ordered">Fixed order of models</option>
                 <option value="scored">Weighted mix of cost, speed and quality</option>
+                <option value="split">A/B test of two models</option>
               </select>
             </label>
+            {kind === 'split' && <Arms arms={arms} models={models} change={setArms} />}
             {kind === 'scored' && (
               <div className="field" role="group" aria-label="Weights">
                 <span>Weights, together 100</span>
@@ -99,6 +108,8 @@ export function PolicyForm({ policy, models, role }: { policy: PolicyView | null
               </div>
             )}
             {needsList && <ModelList list={list} models={models} ordered={kind === 'ordered'} max={kind === 'ordered' ? 10 : 50} change={setList} move={move} />}
+            {kind !== 'split' && (
+              <>
             <div className="fields">
               <label className="field">
                 <span>Price limit, USD per million tokens</span>
@@ -110,6 +121,8 @@ export function PolicyForm({ policy, models, role }: { policy: PolicyView | null
               </label>
             </div>
             <p className="muted small">The price counts 3 input tokens for 1 output token. A dearer model is never used. The time is a wish: if no model meets it, it is ignored.</p>
+              </>
+            )}
             <label className="check">
               <input type="checkbox" checked={others} onChange={(e) => setOthers(e.target.checked)} />
               <span>
@@ -133,6 +146,46 @@ export function PolicyForm({ policy, models, role }: { policy: PolicyView | null
         </form>
       </Card>
       <PreviewCard definition={problem ? null : definition} />
+    </div>
+  );
+}
+
+interface ArmValues {
+  a: string;
+  b: string;
+  /** Of the first model. The second gets the rest. */
+  percent: number;
+}
+const splitProblem = ({ a, b, percent }: ArmValues): string | null =>
+  !a || !b ? 'Choose two models.' : a === b ? 'Choose two different models.' : !Number.isInteger(percent) || percent < 1 || percent > 99 ? 'The share is a whole number from 1 to 99.' : null;
+
+function Arms({ arms, models, change }: { arms: ArmValues; models: Model[]; change: (a: ArmValues) => void }) {
+  const select = (side: 'a' | 'b', label: string) => (
+    <label className="field">
+      <span>{label}</span>
+      <select value={arms[side]} onChange={(e) => change({ ...arms, [side]: e.target.value })}>
+        {!models.some((m) => m.id === arms[side]) && <option value={arms[side]}>{arms[side] || 'Choose a model'} (off or removed)</option>}
+        {models.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.id} ({m.provider})
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <div className="field" role="group" aria-label="The two sides">
+      <div className="fields">
+        {select('a', 'Model A')}
+        {select('b', 'Model B')}
+        <label className="field">
+          <span>Share of A in percent</span>
+          <input type="number" min={1} max={99} step={1} required value={arms.percent} onChange={(e) => change({ ...arms, percent: Number(e.target.value) })} />
+        </label>
+      </div>
+      <span className="muted small">
+        B gets the other {100 - arms.percent} percent. A caller stays on one side. Only requests that both models could answer are compared.
+      </span>
     </div>
   );
 }

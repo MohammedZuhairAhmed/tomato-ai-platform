@@ -35,6 +35,17 @@ export const piiConfigSchema = z.object({
   disabled: z.array(z.enum(['AADHAAR', 'PAN', 'PHONE', 'EMAIL'])),
 });
 
+/** The running shadow test of a team. It travels with the team, so it is live as fast as any other setting and an older gateway ignores it. */
+export const shadowConfigSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  percent: z.number().int().min(1).max(100),
+  daily_limit_mc: z.number(),
+  /** Compared with the gateway's own clock, so a test ends even if nobody is there. */
+  ends_at: z.string(),
+});
+export type ShadowConfig = z.infer<typeof shadowConfigSchema>;
+
 export const teamConfigSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -55,6 +66,7 @@ export const teamConfigSchema = z.object({
   created_via_eval_hook: z.boolean(),
   expires_at: z.string().nullable(),
   deleted: z.boolean(),
+  shadow: shadowConfigSchema.nullable().optional(),
 });
 export type TeamConfig = z.infer<typeof teamConfigSchema>;
 

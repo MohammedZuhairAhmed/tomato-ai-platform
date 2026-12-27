@@ -17,6 +17,7 @@ import { LoopLag } from './resilience/loop-lag.ts';
 import { SharedState } from './resilience/shared-state.ts';
 import { buildServer } from './server.ts';
 import type { Services } from './services.ts';
+import { ShadowRunner } from './shadow.ts';
 import { settings } from './settings.ts';
 
 const { db, pool } = createDb({ name: 'gateway', max: envNum('PG_POOL_MAX', 20), connectTimeoutMs: 1000, statementTimeoutMs: 5000, idleTimeoutMs: 600_000 });
@@ -50,6 +51,8 @@ const services: Services = {
   localLimiter: new LocalLimiter(),
   retries: new RetryBudget({ ratio: retry.budgetRatio, floor: retry.budgetFloor, windowMs: retry.budgetWindowMs }),
 };
+
+services.shadow = new ShadowRunner(services);
 
 const state = { loaded: false, ready: false };
 const app = buildServer(services, state);
@@ -86,6 +89,8 @@ async function shutDown(): Promise<void> {
   const until = Date.now() + settings.timeouts.drainMs;
   while (slots.count('all') > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
   shared.stop();
+  // Before the events are closed: what the copies used until now still has to be charged.
+  await services.shadow?.stop();
   await services.semantic.close();
   await events.close();
   await config.close();

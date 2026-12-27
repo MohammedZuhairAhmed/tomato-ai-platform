@@ -100,7 +100,7 @@ export function parseTraceEvent(value: string, now: number): { event: TraceEvent
   if (!r.success) return { error: `does not match the trace schema: ${r.error.issues[0]?.path.join('.') || r.error.issues[0]?.code}` };
   // Agents choose their own timestamps. The tables have one partition per day and ClickHouse refuses
   // an insert that touches more than 100, so one agent with random dates could block every trace.
-  const times = [...r.data.spans.map((s) => s.start_ms), ...(r.data.summary ? [Date.parse(r.data.summary.ts)] : [])];
+  const times = [...r.data.spans.map((s) => s.start_ms), ...(r.data.summary ? [Date.parse(r.data.summary.ts)] : []), ...(r.data.shadow ? [Date.parse(r.data.shadow.ts)] : [])];
   if (!times.every((t) => t > now - 30 * DAY && t < now + DAY)) return { error: 'timestamp is not within the last 30 days' };
   return { event: r.data };
 }
@@ -115,8 +115,9 @@ const HEX_ID = /^(?=.*[a-f])(?:[0-9a-f]{32}|[0-9a-f]{16})$/;
 export function scrubTraceEvent(e: TraceEvent): TraceEvent {
   return {
     ...e,
-    summary: e.summary && { ...e.summary, user: scrub(e.summary.user) },
+    summary: e.summary && { ...e.summary, user: scrub(e.summary.user ?? '') },
     spans: e.spans.map(scrubSpan),
+    ...(e.shadow ? { shadow: { ...e.shadow, answer: scrub(e.shadow.answer), reason: scrub(e.shadow.reason) } } : {}),
   };
 }
 

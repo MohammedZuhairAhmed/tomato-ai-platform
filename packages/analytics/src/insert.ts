@@ -12,6 +12,7 @@ export async function insertTraceEvents(ch: ClickHouseClient, events: TraceEvent
     if (values.length) await ch.insert({ table, values, format: 'JSONEachRow' });
   };
   await insert('requests', requests);
+  await insert('shadow_results', events.flatMap((e) => (e.shadow ? [{ ...e.shadow, ts: ts(e.shadow.ts) }] : [])));
   await insert(
     'spans',
     spans.map((s) => ({

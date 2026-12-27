@@ -2,13 +2,13 @@
 import 'server-only';
 import { and, asc, eq, isNull, loadCatalogue, loadPricing, policyUsers, schema } from '@tomato/db';
 import { readLatencies } from '@tomato/redis';
-import { ApiError, type Catalogue, isPolicyId, type LeftOutReason, orderModels, type PolicyDefinition, selectCard } from '@tomato/shared';
+import { ApiError, type Catalogue, isPolicyId, type LeftOutReason, orderModels, type PolicyDefinition, policyModels, selectCard } from '@tomato/shared';
 import { db, redis } from './clients.ts';
 
 const { routingPolicies, teams } = schema;
 
 const view = (p: typeof routingPolicies.$inferSelect, users: { id: string; name: string }[] = []) => ({
-  id: p.id, name: p.name, description: p.description, definition: p.definition, revision: p.revision, created_by: p.createdBy, updated_at: p.updatedAt.toISOString(), teams: users,
+  id: p.id, name: p.name, description: p.description, definition: p.definition, revision: p.revision, version: p.version, created_by: p.createdBy, updated_at: p.updatedAt.toISOString(), teams: users,
 });
 export type PolicyView = ReturnType<typeof view>;
 
@@ -30,7 +30,7 @@ export interface PolicyOption {
 /** For the selects of a team. Without a team: what a new one would be allowed. */
 export async function policyOptions(allowed: string[] | null = null): Promise<PolicyOption[]> {
   const [list, catalogue] = await Promise.all([listPolicies(), loadCatalogue(db())]);
-  return list.map((p) => ({ id: p.id, name: p.name, blocked: (p.definition.models ?? []).filter((id) => !usable(catalogue, id, allowed)) }));
+  return list.map((p) => ({ id: p.id, name: p.name, blocked: (policyModels(p.definition) ?? []).filter((id) => !usable(catalogue, id, allowed)) }));
 }
 const usable = (c: Catalogue, id: string, allowed: string[] | null): boolean => {
   const m = c.find(id);

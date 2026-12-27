@@ -2,18 +2,24 @@ import { loadCatalogue } from '@tomato/db';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { AbReportCard } from '@/components/ab-report.tsx';
 import { PolicyForm } from '@/components/policy-form.tsx';
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
+import { abReport } from '@/lib/ab-report.ts';
 import { requireUser } from '@/lib/auth.ts';
 import { db } from '@/lib/clients.ts';
 import { getPolicy } from '@/lib/policies.ts';
+import { parseRange } from '@/lib/ranges.ts';
 
 export const metadata: Metadata = { title: 'Policy' };
 
-export default async function PolicyPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function PolicyPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ version?: string; range?: string }> }) {
   const { role } = await requireUser();
   const policy = await getPolicy((await params).id);
   if (!policy) notFound();
+  const q = await searchParams;
+  const range = parseRange(q.range, Date.now(), '24h');
+  const report = await abReport(policy, Number(q.version) || null, range);
   const models = (await loadCatalogue(db())).policyModels.map((m) => ({ id: m.id, provider: m.provider }));
   return (
     <>
@@ -58,6 +64,7 @@ export default async function PolicyPage({ params }: { params: Promise<{ id: str
           </>
         )}
       </p>
+      {(policy.definition.kind === 'split' || (report?.versions.length ?? 0) > 0) && <AbReportCard policy={policy} report={report} range={range.key} role={role} />}
       <PolicyForm key={policy.revision} policy={policy} models={models} role={role} />
     </>
   );

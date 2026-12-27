@@ -148,3 +148,23 @@ describe('roles and health', () => {
     expect(s.report().healthy).toBe(false);
   });
 });
+
+describe('shadow results', () => {
+  const shadow = (ts: string, answer = 'x') => ({
+    ts, test_id: 's', team_id: 't', trace_id: 'a', span_id: 'b', stream: false, real_provider: 'p', real_model: 'm', shadow_provider: 'q', shadow_model: 'n', outcome: 'ok' as const, reason: '', real_ms: 1, shadow_ms: 1,
+    real_tokens_in: 1, real_tokens_out: 1, shadow_tokens_in: 1, shadow_tokens_out: 1, real_cost_mc: 1, shadow_cost_mc: 1, real_json_valid: null, shadow_json_valid: null, same_tools: null, answer,
+  });
+  const event = (ts: string, answer?: string): TraceEvent => ({ schema_version: 1, event_id: 'e', summary: null, spans: [], shadow: shadow(ts, answer) });
+  const now = Date.now();
+  it('one wrong date is refused, so that it cannot block a whole batch', () => {
+    expect(parseTraceEvent(JSON.stringify(event(new Date(now).toISOString())), now)).toHaveProperty('event');
+    for (const ts of ['1999-01-01T00:00:00Z', 'yesterday']) expect(parseTraceEvent(JSON.stringify(event(ts)), now), ts).toHaveProperty('error');
+  });
+  it('the answer is cleaned once more', () => {
+    expect(JSON.stringify(scrubTraceEvent(event(new Date(now).toISOString(), 'call 9876543210')))).not.toContain('9876543210');
+  });
+  it('an event of an older gateway has no such part', () => {
+    const { shadow: _s, ...old } = event('');
+    expect(parseTraceEvent(JSON.stringify(old), now)).toHaveProperty('event');
+  });
+});

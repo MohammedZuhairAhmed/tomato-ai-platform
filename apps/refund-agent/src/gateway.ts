@@ -33,8 +33,11 @@ export class GatewaySession {
   error: GatewayError | null = null;
   private readonly promptName: string;
   private readonly variables: Record<string, string>;
+  private readonly conversationId: string;
 
-  constructor(promptName: string, variables: Record<string, string>, pinnedVersion: number | null) {
+  /** The conversation id keeps a customer on one side of an A/B test for the whole chat. */
+  constructor(promptName: string, variables: Record<string, string>, pinnedVersion: number | null, conversationId = '') {
+    this.conversationId = conversationId;
     this.promptName = promptName;
     this.variables = variables;
     this.servedBy = { provider: null, promptVersion: pinnedVersion, fallback: false, traceId: this.traceId };
@@ -47,6 +50,7 @@ export class GatewaySession {
     body.variables = this.variables;
     const headers = new Headers(init?.headers);
     headers.set('traceparent', `00-${this.traceId}-${this.rootSpanId}-01`);
+    if (this.conversationId) headers.set('x-tomato-user', this.conversationId);
     headers.delete('content-length');
     let res: Response;
     try {
