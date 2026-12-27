@@ -7,7 +7,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createDb, eq, schema } from '@tomato/db';
-import { EMBEDDING_MODEL } from '@tomato/shared';
+import { createRedis, keys } from '@tomato/redis';
+import { EMBEDDING_MODEL, periodKey } from '@tomato/shared';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { adminClient, adminTeam, type AdminClient, ask, clearFaults, eventually, GATEWAY, GATEWAY_2, hookTeam, providerRequests, type Reply, sleep, traceOf, uid } from '../helpers.ts';
 
@@ -164,6 +165,20 @@ describe('Redis down', () => {
     } finally {
       await up('redis');
       await up('kafka');
+    }
+  });
+
+  // Checked from outside: a gateway on the wrong Redis reports that all is well.
+  it('after it is back, what each gateway spends is in the shared counter again', async () => {
+    const redis = createRedis({ timeoutMs: 1000, enableOfflineQueue: true, maxRetriesPerRequest: 1 });
+    try {
+      for (const g of [GATEWAY, GATEWAY_2]) {
+        const team = await adminTeam(admin);
+        await eventually(async () => (await ask(team.key, `counted ${uid()}`, {}, {}, g)).status === 200, `an answer from ${g}`);
+        expect(Number(await redis.hget(keys.spend(team.id, periodKey('monthly', Date.now())), 'mc')), g).toBeGreaterThan(0);
+      }
+    } finally {
+      redis.disconnect();
     }
   });
 });

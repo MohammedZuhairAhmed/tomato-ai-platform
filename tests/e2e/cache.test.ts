@@ -1,15 +1,20 @@
 /** Semantic cache: when it answers, when it must not, and that teams never share. */
 import { createDb, eq, schema } from '@tomato/db';
+import { createRedis, keys } from '@tomato/redis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { adminClient, adminTeam, ask, chat, clearFaults, eventually, fault, GATEWAY_2, hookTeam, type Reply, sseEvents, traceOf, uid } from '../helpers.ts';
+import { adminClient, adminTeam, ask, chat, clearFaults, eventually, fault, GATEWAY_2, hookTeam, type Reply, sleep, sseEvents, traceOf, uid } from '../helpers.ts';
 
 const { db, pool } = createDb({ name: 'e2e' });
+const redis = createRedis({ timeoutMs: 1000 });
 let key: string;
 beforeAll(async () => {
   key = await hookTeam();
 });
 beforeEach(clearFaults);
-afterAll(() => pool.end());
+afterAll(() => {
+  redis.disconnect();
+  return pool.end();
+});
 const cache = (r: Reply) => r.headers.get('x-tomato-cache');
 const text = (r: Reply) => r.body.choices[0].message.content;
 
@@ -134,6 +139,9 @@ it('purging every cache reaches all teams on both gateways, and the caches fill 
 });
 
 it("a stand-in model's answer is not kept under the name of the model that was asked for", async () => {
+  // The three errors below must not open the breaker together with those of the tests before.
+  await redis.del(keys.breaker('openai'));
+  await sleep(1100);
   const key = await hookTeam();
   const q = `Which spices belong in a good sambar powder? ${uid()}`;
   await fault({ provider: 'openai', mode: 'error', status: 500, count: 3, route: 'chat' });
