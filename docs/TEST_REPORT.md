@@ -23,11 +23,11 @@ Decisions D29 and D30, on top of the section below. **The provider stand-in answ
 |---|---|
 | Unit | 609 of 609 |
 | Integration, in Docker | 180 of 180 |
-| End to end, in Docker | 222 of 222, none skipped |
+| End to end, in Docker | 222 of 222, none skipped. The full run before it had 2 failures, see below |
 | `pnpm check:kafka`, `scripts/smoke.sh` | 6 of 6, 22 of 22 |
 | Failures, in Docker | 10 of 10 |
 | CI on GitHub, Node 22 | All jobs green, failure tests included |
-| New worker with gateways of phase one, and the worker of `2dcf344` with new gateways, by hand | 30 of 30 requests charged and traced in both |
+| New worker with older gateways, and the worker of `2dcf344` with new gateways, by hand, before the last fixes | 30 of 30 requests charged and traced in both |
 | Back to `2dcf344` with a team on an A/B test and a shadow test running, by hand | 40 of 40 requests answered and charged. The team on the A/B test gets the order of `fastest`: the same requests cost 28 times more. End such tests before going back |
 
 **Load** (`pnpm loadtest`, 500 streams, 50 at a time, two runs each, in turns), overhead of the gateway:
@@ -40,7 +40,9 @@ Decisions D29 and D30, on top of the section below. **The provider stand-in answ
 
 No stream failed. **Of 1,600 copies, 392 ran and 1,208 were skipped,** because only 10 run at a time on each gateway. That is on purpose: at such load the report covers a part of the requests, and the page shows how many.
 
-With a stand-in that answers in about 5 ms the gateways get far more requests per second. Nothing failed there either, but the p95 was 68 to 163 ms in twelve runs, for plain teams (68 to 101) as well.
+With a stand-in that answers in about 5 ms the gateways get far more requests per second. Nothing failed there either, but the p95 was 68 to 163 ms in twelve runs, for plain teams (68 to 101) as well. The old version was not measured at that speed.
+
+**Two failures in the first full run.** One was a wrong expectation in a new test. The other, the rate limit of a candidate, depends on a free machine: lint, types and unit tests ran at the same time, one gateway took Redis for away for a moment and skipped its copies as intended, so it never met the rate limit that the test needs. It passed in the next full run and twice on GitHub.
 
 **Not tested:** real providers, so nothing is known about the quality or the real price of a candidate. A shadow test while Redis is away and one that reaches its end date have unit tests only.
 
