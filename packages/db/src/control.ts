@@ -305,9 +305,11 @@ export async function deleteTeam(db: Db, teamId: string, actor: Actor, reason?: 
   requireRole(actor, ['admin'], 'delete teams');
   await db.transaction(async (tx) => {
     await lockTeam(tx, teamId);
+    // Nobody could end it later, and it would be listed as running.
+    await tx.update(shadowTests).set({ enabled: false, endedAt: sql`least(${shadowTests.endsAt}, now())` }).where(and(eq(shadowTests.teamId, teamId), eq(shadowTests.enabled, true)));
     const [t] = await tx
       .update(teams)
-      .set({ deletedAt: new Date(), revision: sql`${teams.revision} + 1` })
+      .set({ shadow: null, deletedAt: new Date(), revision: sql`${teams.revision} + 1` })
       .where(eq(teams.id, teamId))
       .returning();
     await outbox(tx, TOPICS.teams, teamId, toTeamConfig(t as TeamRow));

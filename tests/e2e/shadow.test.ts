@@ -238,7 +238,8 @@ describe('answers', () => {
       const { pair } = (await admin('GET', `/shadow/${id}/pair`)).body;
       return pair && /Calls get_weather/.test(pair.left) && pair;
     }, 'a pair with tool calls', 20_000).then((pair) => {
-      for (const side of [pair.left, pair.right]) expect(side).toMatch(/^Calls get_weather with \{.*\}$/);
+      // Haiku says a sentence before it calls a tool. That is part of its answer. Ids and the stored form are not.
+      for (const side of [pair.left, pair.right]) expect(side).toMatch(/^(Let me look into that\.\n\n)?Calls get_weather with \{"city":"[^"]*"\}$/);
     });
   });
   it('an editor cannot start or end a test, and nobody without the confirmation', async () => {

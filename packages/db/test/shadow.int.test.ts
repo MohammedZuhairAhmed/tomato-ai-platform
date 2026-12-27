@@ -30,6 +30,14 @@ it('travels inside the settings of the team, and is gone from there when it ends
   await expect(endShadowTest(db, id, admin)).rejects.toMatchObject({ code: 'conflict' });
   await start(t.id);
 });
+it('ends with its team', async () => {
+  const t = await team();
+  const { id } = await start(t.id);
+  await deleteTeam(db, t.id, admin);
+  const [row] = await db.select().from(schema.shadowTests).where(eq(schema.shadowTests.id, id));
+  expect(row && isShadowRunning(row)).toBe(false);
+  expect(row?.endedAt).toBeInstanceOf(Date);
+});
 it('one whose time is over makes room for the next, without anybody ending it', async () => {
   const t = await team();
   const { id } = await start(t.id);
