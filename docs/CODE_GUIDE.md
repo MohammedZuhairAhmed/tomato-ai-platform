@@ -40,6 +40,7 @@ Where things live and how one request travels. Read the files in this order and 
 |---|---|
 | Breaker rules | `packages/redis/src/breaker-rules.ts` (numbers), `scripts.ts` (Redis), `apps/gateway/src/resilience/breaker.ts` (without Redis) |
 | Provider key pool | `apps/gateway/src/providers/credentials.ts` |
+| Providers an admin can add, with prices and differences | `packages/shared/src/provider-list.ts`; laid over stored rows by `withList` in `provider-config.ts` |
 | Which providers and models exist | `packages/shared/src/catalogue.ts` (`Catalogue`), `provider-config.ts`; replaced as a whole in `config-store.ts` |
 | Locking and opening provider keys | `packages/shared/src/sealing.ts`: `seal` in the admin app, `open` in the gateway, nobody else |
 | Is this address allowed? | `packages/shared/src/address.ts` |

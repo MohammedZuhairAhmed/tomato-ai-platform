@@ -127,6 +127,7 @@ Multi-region active-active · keys that belong to a single team (the provider ke
 | D28 | Providers as configuration | OpenAI and Anthropic stay built in. An admin can add providers that speak OpenAI Chat Completions: off until checked, for chosen teams only, at a public https address (§7.1) | An adapter in code for each provider; plugins | Most new providers speak this format. One with a format of its own needs a real translation, which is code |
 | D29 | A/B routing | A third kind of custom policy splits callers between two models. The side is a hash of policy and caller. Only requests that both models could serve count, and an outage does not change the side (§8.6) | A random choice per request; more than two sides; an automatic winner | A customer or an agent's tool loop never changes its model halfway, every gateway agrees without asking anybody, and the numbers compare like with like |
 | D30 | Shadow traffic | After the answer, a copy of some requests goes to a candidate model and is only measured. One try, no queue, no influence on breakers, keys, times, budgets or dashboards, paid by the platform with hard limits (§8.7) | Copying before the answer; a queue; a model as judge | A copy must never harm real traffic. With two providers in the comparison a judge model would grade its own family |
+| D31 | A fixed list of providers | Changes D28: an admin picks a provider from a list in our code (Groq, Mistral, DeepSeek). Address, models, abilities and prices come with it (§7.1) | Typing in any address, as D28 did; a plugin per provider | Companies that call themselves compatible still differ in small ways, and an address in our own code cannot be a trap. The price: a new company needs a small code change |
 | D32 | Eval packs | Every prompt has one pack: its cases, its rule for passing and the models to test, imported as one file. The team that owns it pays, from a part of its budget. The gate only counts runs of that pack in its current revision. Stricter is free, weaker needs an admin (§14) | One data set for everybody; test code of each team in our repository; a separate eval service | A team can guard its prompt without a change to our code, the platform knows nothing about any team's business, and nobody can remove the case that fails in order to go live |
 
 ---
@@ -325,15 +326,25 @@ The internal format **is** OpenAI Chat Completions. The OpenAI adapter is close 
 
 Every list of providers and models comes from one `Catalogue` object: the built-in models plus those from the configuration. A change makes a new object, so a request sees one consistent list from start to end.
 
-**From nothing to traffic:** name and address (saved as off) → a key, which has to work → a model with abilities and price (saved as off) → a check → switch on → choose who may use it.
+**From nothing to traffic:** pick a provider from the list → a key, which has to work → check its models → switch on → choose the teams.
 
-- **The check** is a few tiny real calls by a gateway: a plain answer, a stream, a tool call, a JSON schema. An answer without token counts fails it, because it could not be charged. The result carries a fingerprint of what was tested. A model can only be switched on while that still matches its settings. At most 10 a minute, 16 tokens each, 15 seconds in all, paid by the team `platform`. It leaves breakers, key states and measured times alone.
-- **Who may use it:** a team without a list of its own gets the built-in providers and those that are open to all teams. A list means exactly that list. New providers start with chosen teams only. Otherwise a cheap new one would at once receive the prompts of every team on `cheapest`.
+**The list** is `packages/shared/src/provider-list.ts` (D31): address, names at the provider, abilities, prices, and how each company differs from OpenAI's format.
+
+- **The code wins over the database.** `withList` lays the list over every stored provider, in the admin app and again in each gateway. A changed row or message can therefore never send a key or a prompt to another address. A model that is not on the list is off.
+- **Small differences** are data: the name of the output limit, fields to leave out (`messages[].name`, `seed`, `parallel_tool_calls`), and fields that go with every request, such as the ones that switch reasoning off. Those are added last, so a caller cannot change them. A model that always thinks gets 2,048 tokens on top of the caller's limit, like Claude.
+- **Adding** writes the provider, its models and one rate card in one transaction, all switched off. After a delete, the same provider can be added again under its old name, with new keys and new checks. Teams that had it on their list lose it, so nobody gets access back without a word.
+- **When the list changes** in a new release, nothing changes by itself. The page offers new models and other prices, and after a changed format it marks the last check as outdated. A model that is no longer on the list is off. An admin may change price, quality and expected speed.
+- **`CUSTOM_PROVIDERS=true`** also allows providers with an address that an admin types in. It is for tests only. Without it such a provider is off everywhere and can only be deleted.
+- **Going back to a version without the list:** switch these providers off first. The old code does not send the extra fields, so DeepSeek would think and Groq would refuse some requests. The points below about addresses and names are for those.
+
+
+- **The check** is a few tiny real calls by a gateway: a plain answer, a stream, a tool call, a JSON schema. An answer without token counts fails it, because it could not be charged. The result carries a fingerprint of what was tested. A model can only be switched on while that still matches its settings. At most 10 a minute, 16 tokens each (512 for a model that always thinks), 15 seconds in all, paid by the team `platform`. It leaves breakers, key states and measured times alone.
+- **Who may use it:** a team without a list of its own gets the built-in providers and those that are open to all teams. A list means exactly that list. It can be changed on the page of the team and on the page of the provider. New providers start with chosen teams only. Otherwise a cheap new one would at once receive the prompts of every team on `cheapest`.
 - **Prices** are rows in the rate card. A new price makes a new card in the same transaction, with every model of the last one, deleted ones too. A model without a price in the card of the request is never routed to.
 - **Abilities:** a request with tools or a JSON schema only goes to models that can do it.
 - **What is sent** leaves out what only OpenAI's own models understand. `max_tokens` or `max_completion_tokens` is a setting of the provider.
 - **The address is hostile input.** An admin types it and the gateway then sends secrets there: https on port 443 only, no login or query, public addresses only. Checked when saved, before a connection pool is made, and at every new connection, because a name can change what it points to. Redirects are not followed. Errors, answers and stream lines have a size limit. A new address switches the provider off and deletes its keys.
-- **Nothing is deleted for good,** because charges, traces and the audit log point to it. The name of a model is never used again.
+- **Nothing is deleted for good,** because charges, traces and the audit log point to it. The name of a model is never given to another one.
 
 ---
 

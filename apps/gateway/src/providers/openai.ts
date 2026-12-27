@@ -15,10 +15,13 @@ interface RawUsage {
   prompt_tokens: number;
   completion_tokens: number;
   prompt_tokens_details?: { cached_tokens?: number } | null;
+  /** DeepSeek's name for the cached part. */
+  prompt_cache_hit_tokens?: number;
 }
+const cachedOf = (u: RawUsage): number | undefined => u.prompt_tokens_details?.cached_tokens ?? u.prompt_cache_hit_tokens ?? undefined;
 /** OpenAI's prompt_tokens already includes the cached part. */
 export const fromOpenAiUsage = (u: RawUsage): Usage =>
-  makeUsage(u.prompt_tokens, u.completion_tokens, u.prompt_tokens_details?.cached_tokens ?? 0);
+  makeUsage(u.prompt_tokens, u.completion_tokens, cachedOf(u) ?? 0);
 
 export function toOpenAiBody(req: ChatRequest, model: ModelInfo, stream: boolean): Record<string, unknown> {
   const body: Record<string, unknown> = { model: model.id, messages: req.messages };
@@ -65,8 +68,9 @@ export function classifyOpenAi(status: number, text: string, provider = 'OpenAI'
 /** Counts that can be charged. A missing or broken one would become a wrong charge, so the answer counts as broken. */
 const isUsage = (u: unknown): u is RawUsage => {
   const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
-  const { prompt_tokens, completion_tokens, prompt_tokens_details: d } = (u ?? {}) as RawUsage;
-  return count(prompt_tokens) && count(completion_tokens) && (d?.cached_tokens == null || (count(d.cached_tokens) && d.cached_tokens <= prompt_tokens));
+  const raw = (u ?? {}) as RawUsage;
+  const cached = cachedOf(raw);
+  return count(raw.prompt_tokens) && count(raw.completion_tokens) && (cached === undefined || (count(cached) && cached <= raw.prompt_tokens));
 };
 
 /** Everything that providers with the Chat Completions format have in common. */

@@ -1,8 +1,9 @@
 # Test report
 
-Fourteen rounds of testing:
+Fifteen rounds of testing:
 
 - **27 December 2026, on a Mac with Docker and on GitHub.** Eval packs for every team, who pays for evals, and the login for graders. Section "Eval packs".
+- **27 December 2026, on a Mac with Docker and on GitHub.** A fixed list of providers. Section "Provider list".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Everything of that day in one release. Section "Release of 27 December".
 - **27 December 2026, on a Mac with Docker and on GitHub.** A/B routing and shadow traffic. Section "A/B routing and shadow traffic".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Custom policies, sealed key pools and providers from the admin app. Section "Policies, key pools and providers".
@@ -37,6 +38,23 @@ Eval packs, the gate that uses them, the pages for it, the team `support` as a s
 **Found on the way:** a team that had been made less than a second or two before could not pay yet, because a gateway hears of new teams over Kafka. Every case of such a run was an error. The gateway now reads an unknown payer from Postgres once, as it already did for unknown keys.
 
 **Known limit:** the ledger is 1 to 2 seconds behind. With the stand-in, 80 calls finish in less than that, so a small part for evals can be passed by a whole small run. A real model is slower.
+
+## Provider list, 27 December 2026
+
+Decision D31: Groq, Mistral and DeepSeek with their models and prices. Also the choice of teams on the page of a provider, and the built-in policies in the admin app. **No real company was called.** The provider stand-in plays the three by the rules on their own pages, so the tests show that the gateway keeps to those rules, and not that the pages are right.
+
+| Checked | Result |
+|---|---|
+| Unit | 651 of 651 |
+| Integration, in Docker | 197 of 197 |
+| End to end | 229 of 229 on GitHub. On the Mac 228, see below |
+| Failures, in Docker | 11 of 11 |
+| `pnpm check:kafka`, `scripts/smoke.sh`, CI on GitHub | 6 of 6, 22 of 22, all jobs green |
+| Upgrade from the version before with traffic, one gateway at a time | 308 of 308 requests got a 200, no team setting changed |
+| Back to that version on the same data | Starts, smoke test 22 of 22 |
+| Load, 500 streams each: plain, A/B test, shadow test at 100% | No failures, p95 of the added time 11.0, 16.9 and 59.9 ms, on a Mac that did other work too |
+
+**The one that failed on the Mac** looks for one team on the dashboard, which lists the 100 teams with the highest spend. After two full runs within an hour there were 123. It passed twice afterwards. An earlier run had 3 failures from the overload guard, while another program used the processors.
 
 ## Release of 27 December
 

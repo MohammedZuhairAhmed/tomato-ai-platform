@@ -12,6 +12,7 @@ export * from './pii/redactor.ts';
 export * from './pii/verhoeff.ts';
 export * from './policy.ts';
 export * from './provider-config.ts';
+export * from './provider-list.ts';
 export * from './rating.ts';
 export * from './split.ts';
 export * from './template.ts';
