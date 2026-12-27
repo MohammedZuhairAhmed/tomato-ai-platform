@@ -3,19 +3,48 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AbReportCard } from '@/components/ab-report.tsx';
-import { PolicyForm } from '@/components/policy-form.tsx';
+import { PolicyForm, PreviewTable } from '@/components/policy-form.tsx';
+import { Teams } from '@/components/policy-tabs.tsx';
+import { Badge, Card } from '@/components/ui.tsx';
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { abReport } from '@/lib/ab-report.ts';
 import { requireUser } from '@/lib/auth.ts';
 import { db } from '@/lib/clients.ts';
-import { getPolicy } from '@/lib/policies.ts';
+import { getPolicy, previewStandard, type StandardPolicy, standardPolicies } from '@/lib/policies.ts';
 import { parseRange } from '@/lib/ranges.ts';
 
 export const metadata: Metadata = { title: 'Policy' };
 
+async function StandardPolicyPage({ p }: { p: StandardPolicy }) {
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>
+            {p.title} <Badge>Built in</Badge>
+          </h1>
+          <p className="muted small mono">{p.id}</p>
+        </div>
+      </div>
+      <p className="muted">
+        {p.about} Then the best model of each other provider, so that an outage costs only one attempt. It is part of the code and cannot be changed. For another order, <Link href="/policies/new">make a policy of your own</Link>.
+      </p>
+      <p>
+        Used by: <Teams teams={p.teams} />
+      </p>
+      <Card title="The order right now" flush>
+        <PreviewTable p={await previewStandard(p.id)} />
+      </Card>
+    </>
+  );
+}
+
 export default async function PolicyPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ version?: string; range?: string }> }) {
   const { role } = await requireUser();
-  const policy = await getPolicy((await params).id);
+  const { id } = await params;
+  const standard = (await standardPolicies()).find((p) => p.id === id);
+  if (standard) return <StandardPolicyPage p={standard} />;
+  const policy = await getPolicy(id);
   if (!policy) notFound();
   const q = await searchParams;
   const range = parseRange(q.range, Date.now(), '24h');

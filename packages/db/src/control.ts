@@ -1245,11 +1245,12 @@ export async function updatePolicy(db: Db, id: string, patch: Partial<PolicyInpu
 }
 
 /** Names of the teams whose default or named routes use one of these policies, by policy. */
+/** Teams per policy, the standard ones included. Those of the test hook are only named for a custom policy, because they come and go by themselves. */
 export async function policyUsers(db: Executor): Promise<Map<string, { id: string; name: string }[]>> {
   const rows = await db.execute<{ policy: string; id: string; name: string }>(sql`
     select distinct p.policy, t.id, t.name
     from teams t, lateral (select t.routing->>'default' as policy union all select value from jsonb_each_text(coalesce(t.routing->'routes', '{}'::jsonb))) p
-    where t.deleted_at is null and starts_with(p.policy, 'policy_')
+    where t.deleted_at is null and (starts_with(p.policy, 'policy_') or not t.created_via_eval_hook)
     order by t.name`);
   const out = new Map<string, { id: string; name: string }[]>();
   for (const { policy, id, name } of rows.rows) out.set(policy, [...(out.get(policy) ?? []), { id, name }]);

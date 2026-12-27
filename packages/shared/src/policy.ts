@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ModelInfo } from './catalogue.ts';
 import { blendedUsd, type RateCard } from './rating.ts';
+import type { Policy } from './config.ts';
 import type { SplitArm } from './split.ts';
 
 /**
@@ -125,6 +126,19 @@ export function orderModels(
   if (!definition.others) for (const r of rest) left_out.push({ id: r.model.id, reason: own.includes(r) ? 'too_slow' : 'not_listed' });
   const others = definition.others ? rest.map((r) => ({ ...r, own: false })).sort((a, b) => a.usd - b.usd || tie(a, b)) : [];
   return { order: [...chosen, ...others], left_out, speed_ignored };
+}
+
+/** The order of a standard policy. The gateway and the admin app use the same one. */
+export function rankStandard(models: readonly ModelInfo[], policy: Policy, card: RateCard, latencyMs: (m: ModelInfo) => number | undefined): ModelInfo[] {
+  const byQuality = (a: ModelInfo, b: ModelInfo) => b.qualityRank - a.qualityRank;
+  if (policy === 'best_quality') return [...models].sort(byQuality);
+  if (policy === 'cheapest') return [...models].sort((a, b) => blendedUsd(a.id, card) - blendedUsd(b.id, card) || byQuality(a, b));
+  return [...models].sort((a, b) => (latencyMs(a) ?? a.defaultTtfbMs) - (latencyMs(b) ?? b.defaultTtfbMs) || byQuality(a, b));
+}
+/** The best model of each provider, then the others, so that an outage of one provider costs one attempt. */
+export function eachProviderFirst(ordered: readonly ModelInfo[]): ModelInfo[] {
+  const first = ordered.filter((m, i) => ordered.findIndex((o) => o.provider === m.provider) === i);
+  return [...first, ...ordered.filter((m) => !first.includes(m))];
 }
 
 /** The better model first, then by name, so that every gateway gets the same order. */

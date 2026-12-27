@@ -1,4 +1,4 @@
-import { ApiError, armOf, blendedUsd, isPolicyId, type ModelInfo, orderModels, POLICIES, type Policy, type PolicyConfig } from '@tomato/shared';
+import { ApiError, armOf, eachProviderFirst, isPolicyId, type ModelInfo, orderModels, POLICIES, type Policy, type PolicyConfig, rankStandard } from '@tomato/shared';
 import type { Candidate, OpenSpan, RequestContext } from '../context.ts';
 import { catalogueOf, type Services } from '../services.ts';
 
@@ -79,9 +79,7 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
     models = pinnedFirst(r.order.map((o) => o.model));
     if (models.length === 0) throw noModel(span, custom);
   } else {
-    const ordered = pinnedFirst(rank(allowed, choice.policy, card, ms));
-    const firstOfProvider = ordered.filter((m, i) => ordered.findIndex((o) => o.provider === m.provider) === i);
-    models = [...firstOfProvider, ...ordered.filter((m) => !firstOfProvider.includes(m))];
+    models = eachProviderFirst(pinnedFirst(rank(allowed, choice.policy, card, ms)));
   }
   ctx.candidates = models.map((model): Candidate => ({ model }));
   span.end('ok', {
@@ -117,12 +115,9 @@ function noModel(span: OpenSpan, p: PolicyConfig): ApiError {
 }
 
 function rank(models: readonly ModelInfo[], policy: Policy, card: ReturnType<Services['config']['card']>, measured: (m: ModelInfo) => number | undefined): ModelInfo[] {
-  const byQuality = (a: ModelInfo, b: ModelInfo) => b.qualityRank - a.qualityRank;
-  if (policy === 'best_quality') return [...models].sort(byQuality);
-  if (policy === 'cheapest') return [...models].sort((a, b) => blendedUsd(a.id, card) - blendedUsd(b.id, card) || byQuality(a, b));
-  const list = [...models].sort((a, b) => (measured(a) ?? a.defaultTtfbMs) - (measured(b) ?? b.defaultTtfbMs) || byQuality(a, b));
+  const list = rankStandard(models, policy, card, measured);
   // Now and then try a model nobody has measured lately, or a faster one would never be noticed.
-  const unmeasured = list.findIndex((m, i) => i > 0 && measured(m) === undefined);
+  const unmeasured = policy === 'fastest' ? list.findIndex((m, i) => i > 0 && measured(m) === undefined) : -1;
   if (unmeasured > 0 && Math.random() < EXPLORE_RATE) list.unshift(...list.splice(unmeasured, 1));
   return list;
 }

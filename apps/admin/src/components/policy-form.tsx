@@ -272,7 +272,7 @@ function PreviewCard({ definition }: { definition: PolicyDefinition | null }) {
   );
 }
 
-function PreviewTable({ p }: { p: Preview }) {
+export function PreviewTable({ p }: { p: Preview }) {
   return (
     <>
       {p.order.length === 0 && <p className="empty">No model is left. Choose other models or a higher price limit.</p>}

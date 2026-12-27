@@ -76,6 +76,20 @@ describe.skipIf(!canRun)('policies in the admin app', () => {
     expect((await create(editor, { definition: scored })).status).toBe(400);
     expect((await create(editor, { name: 'auto' })).status).toBe(400);
   });
+  it('the built-in ones are on the list with their order, and nobody can change them', async () => {
+    const list = (await viewer.call('GET', '/policies')).text;
+    for (const [id, title] of [['cheapest', 'Cheapest'], ['fastest', 'Fastest'], ['best_quality', 'Best quality']] as const) {
+      expect(list).toContain(`href="/policies/${id}"`);
+      const page = (await admin.call('GET', `/policies/${id}`)).text;
+      expect(page).toContain(title);
+      expect(page).toContain('The order right now');
+      expect(page).not.toMatch(/Save policy|Delete policy/);
+      expect((await admin.call('PATCH', `/api/admin/policies/${id}`, { name: 'mine', expected_revision: 1 })).status).toBe(404);
+      expect((await admin.call('DELETE', `/api/admin/policies/${id}`, {})).status).toBe(404);
+    }
+    const best = (await admin.call('GET', '/policies/best_quality')).text;
+    expect(best.indexOf('claude-sonnet-5-6')).toBeLessThan(best.indexOf('gpt-6-luna'));
+  });
   it('the pages open for every role', async () => {
     const p = (await create(editor)).json.policy;
     for (const who of [admin, editor, viewer]) for (const path of ['/policies', '/policies/new', `/policies/${p.id}`]) expect((await who.call('GET', path)).status, path).toBe(200);
