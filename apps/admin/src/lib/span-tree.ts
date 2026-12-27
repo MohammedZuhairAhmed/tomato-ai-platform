@@ -1,14 +1,12 @@
 import type { TraceRow, TraceSpan } from '@tomato/analytics';
 
-export interface SpanNode extends TraceSpan {
-  depth: number;
-}
+export type SpanNode<T extends TraceSpan = TraceSpan> = T & { depth: number };
 
 /** Depth-first order with the depth of each span. A span whose parent is unknown counts as a root. */
-export function orderSpans(spans: TraceSpan[]): SpanNode[] {
+export function orderSpans<T extends TraceSpan>(spans: T[]): SpanNode<T>[] {
   const ids = new Set(spans.map((s) => s.span_id));
   const children = Map.groupBy(spans, (s) => (ids.has(s.parent_span_id) && s.parent_span_id !== s.span_id ? s.parent_span_id : ''));
-  const out: SpanNode[] = [];
+  const out: SpanNode<T>[] = [];
   const seen = new Set<string>();
   const visit = (parent: string, depth: number) => {
     for (const s of children.get(parent) ?? []) {

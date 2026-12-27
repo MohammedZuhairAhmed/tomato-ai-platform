@@ -1,7 +1,7 @@
 import type { TraceSpan } from '@tomato/analytics';
 import { describe, expect, it } from 'vitest';
 import { niceTicks } from '../src/components/ticks.ts';
-import { conversations, readable } from '../src/lib/conversation.ts';
+import { readable, turnsOf, withTools } from '../src/lib/conversation.ts';
 import { diffLines } from '../src/lib/diff.ts';
 import { tally } from '../src/lib/eval-progress.ts';
 import { bestVersion } from '../src/lib/eval-winner.ts';
@@ -77,33 +77,48 @@ describe('trace tree', () => {
   });
 });
 
-describe('conversations', () => {
+describe('tools in the span tree', () => {
   const ask = { role: 'user', content: 'Move ORD-1' };
+  const args = '{"order_id":"ORD-1"}';
   const span = (span_id: string, start_ms: number, input: unknown, output: string, o: object = {}) =>
-    ({ span_id, start_ms, service: 'gateway', input: input ? JSON.stringify(input) : '', output, attributes: { 'gen_ai.response.model': 'm' }, ...o }) as unknown as Parameters<typeof conversations>[0][number];
-  const call = { name: 'get_order', arguments: '{"order_id":"ORD-1"}' };
-  const first = span('a', 1, [ask], JSON.stringify({ content: null, tool_calls: [{ id: 't', ...call }] }));
+    ({ span_id, parent_span_id: 'root', start_ms, duration_ms: 100, name: 'gateway.request', service: 'gateway', status: 'ok', input: input ? JSON.stringify(input) : '', output, attributes: {}, ...o }) as unknown as Parameters<typeof turnsOf>[0];
+  const asks = (...names: string[]) => names.map((name) => ({ name, arguments: args }));
+  const first = span('a', 1000, [ask], JSON.stringify({ content: null, tool_calls: asks('get_order') }));
+  const second = span('b', 1500, [ask, { role: 'assistant', content: '', tool_calls: asks('get_order') }, { role: 'tool', content: '{"status":"placed"}', tool_call_id: 't' }], 'Done.');
 
-  it('joins the calls of an agent into one, in order, with the name of the tool at its result', () => {
-    const second = span('b', 2, [ask, { role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', content: '{"status":"placed"}', tool_call_id: 't' }], 'Done.');
-    const [c, ...rest] = conversations([second, first]);
-    expect(rest).toEqual([]);
-    expect(c?.turns).toEqual([
+  it('stands between the two requests, with what went in and what came back', () => {
+    const tree = withTools([first, second]);
+    expect(tree.map((s) => s.name)).toEqual(['gateway.request', 'get_order', 'gateway.request']);
+    expect(tree[1]).toMatchObject({ tool: true, pending: false, parent_span_id: 'root', start_ms: 1100, duration_ms: 400, input: args, output: '{"status":"placed"}' });
+  });
+  it('is under the request, without a time, when no result came back', () => {
+    expect(withTools([first])[1]).toMatchObject({ name: 'get_order', parent_span_id: 'a', start_ms: 1100, duration_ms: 0, pending: true, output: '' });
+    // A judge that is asked afterwards is no answer to it.
+    expect(withTools([first, span('j', 1500, [{ role: 'user', content: 'Good?' }], 'yes')])[1]).toMatchObject({ pending: true });
+  });
+  it('is not added when the app has sent its own span', () => {
+    const own = span('t', 1102, null, '{}', { name: 'get_order', service: 'shop' });
+    const tree = withTools([first, own, second]);
+    expect(tree.map((s) => [s.span_id, s.tool])).toEqual([['a', undefined], ['t', true], ['b', undefined]]);
+  });
+  it('keeps two calls of one answer apart, each with its own result', () => {
+    const both = asks('get_order', 'get_menu');
+    const a = span('a', 1000, [ask], JSON.stringify({ content: null, tool_calls: both }));
+    const b = span('b', 1500, [ask, { role: 'assistant', content: null, tool_calls: both }, { role: 'tool', content: 'one' }, { role: 'tool', content: 'two' }], 'Done.');
+    expect(withTools([a, b]).filter((s) => s.tool).map((s) => [s.name, s.output])).toEqual([['get_order', 'one'], ['get_menu', 'two']]);
+  });
+  it('turnsOf: the messages in order, with the name of the tool at its result', () => {
+    expect(turnsOf(second)).toEqual([
       { kind: 'text', role: 'user', text: 'Move ORD-1' },
-      { kind: 'call', tool: 'get_order', args: '{"order_id":"ORD-1"}' },
+      { kind: 'call', tool: 'get_order', args },
       { kind: 'result', tool: 'get_order', text: '{"status":"placed"}' },
       { kind: 'text', role: 'assistant', text: 'Done.' },
     ]);
-  });
-  it('keeps a request about something else, and the same question asked twice, apart', () => {
-    expect(conversations([first, span('j', 2, [{ role: 'user', content: 'Is it good?' }], '{"pass":true}'), span('c', 3, [ask], 'Hi')]).map((c) => c.span_id)).toEqual(['a', 'j', 'c']);
-  });
-  it('leaves out tool spans of an app and spans without text, and says why there is no answer', () => {
-    expect(conversations([span('x', 1, { order_id: 1 }, '{}', { service: 'app' }), span('y', 1, null, '')])).toEqual([]);
-    expect(conversations([span('z', 1, [ask], '', { attributes: { 'error.type': 'budget_exceeded' } })])[0]).toMatchObject({ error: 'budget_exceeded', turns: [{ role: 'user' }] });
+    expect(turnsOf(span('x', 1, { a: 1 }, '{}', { service: 'shop' }))).toBeNull();
   });
   it('readable: a plain object as lines, anything else as it is', () => {
     expect(readable('{"a":"x","b":{"c":1}}')).toBe('a: x\nb: {"c":1}');
+    expect(readable(JSON.stringify('{"a":"x"}'))).toBe('a: x');
     expect([readable('plain'), readable('[1]'), readable('{}'), readable('5')]).toEqual(['plain', '[1]', 'nothing', '5']);
   });
 });

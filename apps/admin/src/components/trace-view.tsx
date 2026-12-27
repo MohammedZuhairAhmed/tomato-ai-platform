@@ -2,19 +2,18 @@ import type { ShadowCopy, TraceRow } from '@tomato/analytics';
 import type { LedgerLine } from '@tomato/db';
 import { formatInr } from '@tomato/shared/money';
 import Link from 'next/link';
-import { conversations, readable, type Turn } from '@/lib/conversation.ts';
+import { readable, type TreeSpan, type Turn, turnsOf, withTools } from '@/lib/conversation.ts';
 import { orderSpans, type SpanNode } from '@/lib/span-tree.ts';
 import { Badge, Card, Empty, fmtCredits, fmtInt, fmtMs } from './ui.tsx';
 import { LocalTime } from './widgets.tsx';
 
 /** One trace: a card per gateway request, then every span as a waterfall. Opening a row needs no script. */
 export function TraceView({ requests, spans, charges = [], copies = [], isPublic = false }: { requests: TraceRow[]; spans: Parameters<typeof orderSpans>[0]; charges?: LedgerLine[]; copies?: ShadowCopy[]; isPublic?: boolean }) {
-  const nodes = orderSpans(spans);
+  const nodes = orderSpans(withTools(spans));
   const start = Math.min(...spans.map((s) => s.start_ms));
   const total = Math.max(1, ...spans.map((s) => s.start_ms + s.duration_ms - start));
   return (
     <>
-      <Conversations spans={spans} />
       <Card title={`Timeline, ${fmtMs(spans.length ? total : null)}`} flush>
         {nodes.length === 0 ? (
           <Empty>No spans are stored for this trace.</Empty>
@@ -35,31 +34,6 @@ export function TraceView({ requests, spans, charges = [], copies = [], isPublic
       {charges.length > 0 && <Charges lines={charges} />}
     </>
   );
-}
-
-/** The same text as in the spans below, but in the order in which it was said. */
-function Conversations({ spans }: { spans: Parameters<typeof conversations>[0] }) {
-  const all = conversations(spans);
-  if (all.length === 0) {
-    if (!spans.some((s) => s.service === 'gateway')) return null;
-    return <Card title="Conversation">No text is stored for this trace. The team has switched that off, or the request was refused before it was read.</Card>;
-  }
-  return all.map((c, i) => (
-    <Card key={c.span_id} title={all.length > 1 ? `Conversation ${i + 1} of ${all.length}` : 'Conversation'} actions={<span className="muted small">{c.model && `${c.model} · `}personal data removed</span>} flush>
-      <ol className="talk">
-        {c.turns.map((t, n) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the list is static, and the same thing can be said twice
-          <TurnRow key={n} t={t} />
-        ))}
-        {c.error && (
-          <li>
-            <span className="muted">No answer</span>
-            <span>{c.error}</span>
-          </li>
-        )}
-      </ol>
-    </Card>
-  ));
 }
 
 const SPEAKER: Record<string, string> = { user: 'User', assistant: 'Model' };
@@ -160,15 +134,17 @@ function Charges({ lines }: { lines: LedgerLine[] }) {
   );
 }
 
-function SpanRow({ s, start, total }: { s: SpanNode; start: number; total: number }) {
+function SpanRow({ s, start, total }: { s: SpanNode<TreeSpan>; start: number; total: number }) {
   const attributes = Object.entries(s.attributes);
   const failed = s.status === 'error';
+  const turns = turnsOf(s);
   return (
     <details>
       <summary>
         <span className="name" style={{ paddingLeft: Math.min(s.depth, 8) * 14 }}>
           <span className="caret" aria-hidden="true" />
           <span title={s.name}>{s.name}</span>
+          {s.tool && <Badge tone="info">tool</Badge>}
           {s.service !== 'gateway' && <Badge>{s.service}</Badge>}
           {failed && (
             <Badge tone="bad" icon="✕">
@@ -183,10 +159,22 @@ function SpanRow({ s, start, total }: { s: SpanNode; start: number; total: numbe
           />
         </span>
         <span className="num small" style={{ textAlign: 'right' }}>
-          {fmtMs(s.duration_ms)}
+          {fmtMs(s.pending ? null : s.duration_ms)}
         </span>
       </summary>
       <div className="detail">
+        {s.note && <p className="muted small">{s.note}</p>}
+        {turns && (
+          <div className="field">
+            <span>Messages (personal data removed)</span>
+            <ol className="talk">
+              {turns.map((t, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: the list is static, and the same thing can be said twice
+                <TurnRow key={i} t={t} />
+              ))}
+            </ol>
+          </div>
+        )}
         {attributes.length === 0 && !s.input && !s.output && <p className="muted">This span has no attributes.</p>}
         {attributes.length > 0 && (
           <dl className="kv">
@@ -198,8 +186,18 @@ function SpanRow({ s, start, total }: { s: SpanNode; start: number; total: numbe
             ))}
           </dl>
         )}
-        <Payload title="Input" text={s.input} />
-        <Payload title="Output" text={s.output} />
+        {turns ? (
+          <details className="raw">
+            <summary>Input and output as JSON</summary>
+            <Payload title="Input" text={s.input} />
+            <Payload title="Output" text={s.output} />
+          </details>
+        ) : (
+          <>
+            <Payload title="Input" text={s.tool ? readable(s.input) : s.input} />
+            <Payload title="Output" text={s.tool ? readable(s.output) : s.output} />
+          </>
+        )}
         {s.truncated && <p className="muted small">Long parts were cut before they were stored.</p>}
       </div>
     </details>

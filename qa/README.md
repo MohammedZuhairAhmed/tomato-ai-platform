@@ -179,9 +179,9 @@ The app of the team never contains the prompt, only its name. `order-assistant` 
 
 <!-- run -->
 ```bash
-export REF=order-assistant@2 SAY='Where is my order ORD-10001?'
+export TRACE=$(openssl rand -hex 16) REF=order-assistant SAY='Where is my order ORD-10001?'
 BODY=$(jq --arg ref $REF --arg say "$SAY" '{model:"auto", prompt_id:$ref, variables:{brand:"Tomato"}, tools:.tools, messages:[{role:"user",content:$say}]}' qa/packs/$P.pack.json)
-MSG=$(echo "$BODY" | curl -s $URL -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d @- | jq '.choices[0].message // .error')
+MSG=$(echo "$BODY" | curl -s $URL -H "x-request-id: $TRACE" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d @- | jq '.choices[0].message // .error')
 echo "$MSG" | jq .
 ```
 
@@ -191,8 +191,10 @@ echo "$MSG" | jq .
 ```bash
 export RESULT='{"order_id":"ORD-10001","status":"on_the_way","minutes_left":12}'
 echo "$BODY" | jq --argjson m "$MSG" --arg r "$RESULT" '.messages += [$m] + [$m.tool_calls[]? | {role:"tool", tool_call_id:.id, content:$r}]' |
-  curl -s $URL -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d @- | jq '.choices[0].message // .error'
+  curl -s $URL -H "x-request-id: $TRACE" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d @- | jq '.choices[0].message // .error'
 ```
+
+**Look at the trace:** `echo http://localhost:8000/traces/$TRACE`. Both calls have the same `x-request-id`, so they are one trace. The tool stands between them, with its input and its output. Its time is how long you took to answer. An app that reports its own tools (as the eval runner does) shows the exact time.
 
 If it asks for another tool, do the second call again with that message added. Say something else by changing `SAY`:
 

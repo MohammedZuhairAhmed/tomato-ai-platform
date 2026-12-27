@@ -5,19 +5,14 @@ export type Turn =
   | { kind: 'call'; tool: string; args: string }
   | { kind: 'result'; tool: string; text: string };
 
-export interface Conversation {
-  span_id: string;
-  model: string;
-  turns: Turn[];
-  /** Why there is no answer. Empty when there is one. */
-  error: string;
-}
-
 interface Message {
   role: string;
   content?: string | null;
   tool_calls?: { name: string; arguments: string }[];
 }
+
+/** A span of the tree. `note` says what is special about a tool that only the gateway saw. */
+export type TreeSpan = TraceSpan & { tool?: boolean; note?: string; pending?: boolean };
 
 const parse = (text: string): unknown => {
   try {
@@ -32,12 +27,20 @@ const answerOf = (output: string): Message | null => {
   const v = parse(output) as Message | null;
   return Array.isArray(v?.tool_calls) ? { ...v, role: 'assistant' } : { role: 'assistant', content: output };
 };
-const same = (a: Message, b: Message): boolean => JSON.stringify([a.role, a.content || '', a.tool_calls]) === JSON.stringify([b.role, b.content || '', b.tool_calls]);
+const messagesOf = (s: TraceSpan): Message[] | null => {
+  const v = s.service === 'gateway' && s.input ? parse(s.input) : null;
+  return Array.isArray(v) ? (v as Message[]) : null;
+};
+const key = (m: Message): string => JSON.stringify([m.role, m.content || '', (m.tool_calls ?? []).map((c) => [c.name, c.arguments])]);
 
-function turnsOf(messages: Message[]): Turn[] {
+/** The messages of one model call and its answer. Null for a span that is no model call or has no text. */
+export function turnsOf(s: TraceSpan): Turn[] | null {
+  const messages = messagesOf(s);
+  if (!messages) return null;
+  const answer = answerOf(s.output);
   // Results come in the order of the calls. The stored calls have no id to match them by.
   let waiting: string[] = [];
-  return messages.flatMap((m): Turn[] => {
+  return [...messages, ...(answer ? [answer] : [])].flatMap((m): Turn[] => {
     if (m.role === 'tool') return [{ kind: 'result', tool: waiting.shift() ?? '', text: m.content ?? '' }];
     const calls = m.tool_calls ?? [];
     waiting = calls.map((c) => c.name);
@@ -45,34 +48,63 @@ function turnsOf(messages: Message[]): Turn[] {
   });
 }
 
+/** Two machines never have quite the same time. */
+const SKEW_MS = 50;
+
 /**
- * What was said in a trace. An agent sends the whole conversation again with every call, so a request that
- * goes on from an earlier one replaces it. Others, such as the call to a judge, stand on their own.
+ * Gives every tool call its place in the tree. An app that sends its own spans has it there already, and that
+ * one is only marked. For any other app the gateway knows when the model asked and when the result came back.
  */
-export function conversations(spans: TraceSpan[]): Conversation[] {
-  const open: { span: TraceSpan; messages: Message[] }[] = [];
-  for (const span of spans.filter((s) => s.service === 'gateway' && s.input).sort((a, b) => a.start_ms - b.start_ms)) {
-    const messages = parse(span.input);
-    if (!Array.isArray(messages)) continue;
-    const next = { span, messages: messages as Message[] };
-    const at = open.findIndex((o) => o.messages.length < next.messages.length && o.messages.every((m, i) => same(m, next.messages[i] as Message)));
-    if (at === -1) open.push(next);
-    else open[at] = next;
+export function withTools(spans: TraceSpan[]): TreeSpan[] {
+  const calls = spans.filter((s) => messagesOf(s));
+  const own = new Set<string>();
+  const added: TreeSpan[] = [];
+  for (const s of calls) {
+    const answer = answerOf(s.output);
+    if (!answer?.tool_calls?.length) continue;
+    const end = s.start_ms + s.duration_ms;
+    const so_far = [...(messagesOf(s) ?? []), answer].map(key);
+    const next = calls.find((c) => {
+      const m = messagesOf(c) ?? [];
+      return c.start_ms >= end - SKEW_MS && m.length > so_far.length && so_far.every((k, i) => k === key(m[i] as Message));
+    });
+    const until = next ? next.start_ms : Number.POSITIVE_INFINITY;
+    for (const [i, call] of answer.tool_calls.entries()) {
+      const sent = spans.find((x) => x.service !== 'gateway' && !own.has(x.span_id) && x.name.endsWith(call.name) && x.start_ms >= end - SKEW_MS && x.start_ms <= until + SKEW_MS);
+      if (sent) {
+        own.add(sent.span_id);
+        continue;
+      }
+      const result = next && messagesOf(next)?.[so_far.length + i];
+      const back = next && result?.role === 'tool';
+      added.push({
+        span_id: `${s.span_id}/tool/${i}`,
+        parent_span_id: back ? s.parent_span_id : s.span_id,
+        name: call.name,
+        service: 'app',
+        team_id: s.team_id,
+        start_ms: end,
+        duration_ms: back ? Math.max(0, next.start_ms - end) : 0,
+        status: 'ok',
+        attributes: {},
+        input: call.arguments,
+        output: back ? (result.content ?? '') : '',
+        truncated: false,
+        tool: true,
+        pending: !back,
+        note: back
+          ? 'The app ran this tool and did not report it. The time is from the answer of the model to the next request.'
+          : 'The model asked for this tool. No result came back in this trace.',
+      });
+    }
   }
-  return open.map(({ span, messages }) => {
-    const answer = answerOf(span.output);
-    return {
-      span_id: span.span_id,
-      model: String(span.attributes['gen_ai.response.model'] ?? ''),
-      turns: turnsOf(answer ? [...messages, answer] : messages),
-      error: answer ? '' : String(span.attributes['error.type'] ?? 'no answer'),
-    };
-  });
+  return [...spans.map((s) => (own.has(s.span_id) ? { ...s, tool: true } : s)), ...added].sort((a, b) => a.start_ms - b.start_ms || b.duration_ms - a.duration_ms);
 }
 
 /** `{"order_id":"A"}` as `order_id: A`. Text that is no plain object stays as it is. */
 export function readable(json: string): string {
   const v = parse(json);
+  if (typeof v === 'string') return readable(v);
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return json;
   return Object.entries(v).map(([k, x]) => `${k}: ${typeof x === 'string' ? x : JSON.stringify(x)}`).join('\n') || 'nothing';
 }
