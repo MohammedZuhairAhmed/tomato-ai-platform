@@ -228,7 +228,14 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
   .spans summary .track { grid-column: 1 / -1; grid-row: 2; }
   input, select, textarea { font-size: 16px; } /* smaller text makes iOS zoom in on focus */
 }
+/* The place of a value that is still to come. A pill is as large as the badge that replaces it, so nothing moves. */
+.shimmer { display: inline-block; vertical-align: middle; width: 56px; height: 12px; border-radius: 4px; background: var(--border); }
+.shimmer.pill { width: 60px; height: 20px; border-radius: 99px; }
 @media (prefers-reduced-motion: no-preference) {
+  .shimmer { background: linear-gradient(90deg, var(--border) 30%, var(--border-strong) 50%, var(--border) 70%) 0 0 / 200% 100%; animation: shimmer 1.4s linear infinite; }
+  .filling .matrix-cell .badge { animation: arrive 0.25s ease-out; }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  @keyframes arrive { from { opacity: 0; transform: scale(0.9); } }
   .busy { opacity: 0.6; transition: opacity 0.15s; }
 }
 
@@ -238,6 +245,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .case > summary { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; padding: 8px 14px; cursor: pointer; }
 .case > summary:hover { background: var(--sunken); }
 .case-question { display: block; }
+.result-row > * { height: 46px; vertical-align: middle; } /* the height of a row with a button */
 /* Run results: the case, then one column for each version and model. */
 .matrix { min-width: var(--matrix-width); }
 .matrix-row, .case > summary.matrix-row { display: grid; grid-template-columns: var(--columns); gap: 0; align-items: center; padding: 0 14px; }

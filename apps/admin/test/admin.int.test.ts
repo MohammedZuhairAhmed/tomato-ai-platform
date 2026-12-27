@@ -396,6 +396,9 @@ describe.skipIf(!canRun)('admin', () => {
     await queue.remove(runId);
     const { run } = (await viewer.call('GET', `/api/admin/evals/runs/${runId}`)).json;
     expect(run).toMatchObject({ total: 12, versions: [1, 2] });
+    // Every case is there before its first answer, so the page does not grow while the run goes on.
+    expect(run.results).toEqual([]);
+    expect(run.cases.map((c: { name: string }) => c.name)).toEqual(['case 1', 'case 2', 'case 3']);
     expect((await viewer.call('GET', '/api/admin/evals/datasets')).json.datasets.find((d: { id: string }) => d.id === datasetId).cases).toBe(3);
     expect((await viewer.call('GET', `/evals/${runId}`)).status).toBe(200);
   });

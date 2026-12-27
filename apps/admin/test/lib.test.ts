@@ -2,6 +2,7 @@ import type { TraceSpan } from '@tomato/analytics';
 import { describe, expect, it } from 'vitest';
 import { niceTicks } from '../src/components/ticks.ts';
 import { diffLines } from '../src/lib/diff.ts';
+import { tally } from '../src/lib/eval-progress.ts';
 import { bestVersion } from '../src/lib/eval-winner.ts';
 import { clientIp, sameOrigin, secureCookie } from '../src/lib/origin.ts';
 import { fillBuckets, parseRange } from '../src/lib/ranges.ts';
@@ -81,6 +82,17 @@ it('bestVersion: a failed critical case loses to a slightly less accurate versio
   });
   expect(bestVersion([row(1, 19, 3), row(2, 18, 4)])).toBe(2);
   expect(bestVersion([])).toBeNull();
+});
+
+it('tally: totals are fixed from the start, and an error is an answer that did not pass', () => {
+  const cases = [{ id: 'a', critical: true }, { id: 'b', critical: false }, { id: 'c', critical: false }];
+  expect(tally([], cases, 2)).toEqual({ answered: 0, total: 6, passed: 0, errors: 0, must: { answered: 0, total: 2, passed: 0 }, meanCostMc: null });
+  const answers = [
+    { case_id: 'a', passed: false, error: null, cost_mc: 10 },
+    { case_id: 'b', passed: true, error: null, cost_mc: 20 },
+    { case_id: 'b', passed: false, error: 'timeout', cost_mc: 0 },
+  ];
+  expect(tally(answers, cases, 2)).toEqual({ answered: 3, total: 6, passed: 1, errors: 1, must: { answered: 1, total: 2, passed: 0 }, meanCostMc: 15 });
 });
 
 it('niceTicks covers the maximum with round steps', () => {

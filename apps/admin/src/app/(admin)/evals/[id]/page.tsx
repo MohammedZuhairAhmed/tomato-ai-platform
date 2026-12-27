@@ -10,6 +10,7 @@ import { AutoRefresh, ConfirmAction, LocalTime } from '@/components/widgets.tsx'
 import { requireUser } from '@/lib/auth.ts';
 import { getPrompt, getRun, type RunDetail } from '@/lib/data.ts';
 import type { PackView } from '@/lib/packs.ts';
+import { type Tally, tally } from '@/lib/eval-progress.ts';
 import { bestVersion } from '@/lib/eval-winner.ts';
 
 export const metadata: Metadata = { title: 'Eval run' };
@@ -19,7 +20,7 @@ export default async function EvalRunPage({ params, searchParams }: { params: Pr
   const run = await getRun((await params).id);
   if (!run) notFound();
   const prompt = await getPrompt(run.prompt_id);
-  const running = run.status === 'queued' || run.status === 'running';
+  const running = isOpen(run);
   const onlyFailed = (await searchParams).show === 'failed';
   return (
     <>
@@ -34,7 +35,7 @@ export default async function EvalRunPage({ params, searchParams }: { params: Pr
           </p>
         </div>
         <div className="row">
-          {running && <AutoRefresh seconds={3} />}
+          {running && <AutoRefresh seconds={2} />}
           <RunStatus run={run} />
           <Link className="button" href={`/prompts/${run.prompt_id}`}>
             Open prompt
@@ -75,93 +76,155 @@ export default async function EvalRunPage({ params, searchParams }: { params: Pr
   );
 }
 
+const answersOf = (run: RunDetail, version: number, model?: string) => run.results.filter((r) => r.version === version && (!model || r.model === model));
+const isOpen = (run: RunDetail): boolean => run.status === 'queued' || run.status === 'running';
+
+/** The place of a value that is still to come. A run that stopped has a dash there. */
+const Waiting = ({ open, what, pill = false }: { open: boolean; what: string; pill?: boolean }) =>
+  open ? (
+    <span className={`shimmer ${pill ? 'pill' : ''}`}>
+      <span className="sr-only">{what}: waiting</span>
+    </span>
+  ) : (
+    <span className="muted">–</span>
+  );
+
+const Passed = ({ t, open }: { t: Tally; open: boolean }) =>
+  t.answered === t.total ? (
+    <>
+      <b>
+        {t.passed}/{t.total}
+      </b>{' '}
+      ({fmtPct(t.total ? t.passed / t.total : 0)})
+    </>
+  ) : (
+    <>
+      <Waiting open={open} what="Passed" /> <span className="muted small">{t.answered}/{t.total} answered</span>
+    </>
+  );
+
+const MustPass = ({ t, open }: { t: Tally['must']; open: boolean }) => (
+  <>
+    {t.answered === t.total ? `${t.passed}/${t.total}` : <Waiting open={open} what="Must pass" />}{' '}
+    {t.passed < t.answered && (
+      <Badge tone="bad" icon="✕">
+        failed
+      </Badge>
+    )}
+  </>
+);
+
 function Summary({ run, live, children }: { run: RunDetail; live: number | null; children: (version: number) => React.ReactNode }) {
-  if (!run.summary) {
-    return <Card title="Results">{run.status === 'failed' ? 'This run did not finish.' : 'The comparison appears here when every case has run.'}</Card>;
-  }
-  const best = bestVersion(run.summary);
-  const rows = run.summary.toSorted((a, b) => a.model.localeCompare(b.model) || a.version - b.version);
+  const open = isOpen(run);
+  const best = run.summary && bestVersion(run.summary);
+  const versions = run.versions.toSorted((a, b) => a - b);
+  const models = run.models.toSorted();
   return (
-    <Card title="Results" flush>
-      <div className="scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Version</th>
-              <th>Model</th>
-              <th className="r">Accuracy</th>
-              <th className="r">Must pass</th>
-              <th className="r">p50</th>
-              <th className="r">p95</th>
-              <th className="r">Cost per case</th>
-              <th className="r">Errors</th>
-              <th>
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((s) => {
-              const firstOfVersion = rows.find((r) => r.version === s.version) === s;
-              return (
-                <tr key={`${s.version}/${s.model}`}>
-                  <th scope="row" className="nw">
-                    v{s.version}{' '}
-                    {s.version === best && (
-                      <Badge tone="info" icon="★">
-                        best
-                      </Badge>
-                    )}{' '}
-                    {s.version === live && (
-                      <Badge tone="good" icon="●">
-                        live
-                      </Badge>
-                    )}
-                  </th>
-                  <td className="nw">{s.model}</td>
-                  <td className="r">
-                    <b>
-                      {s.passed}/{s.total}
-                    </b>{' '}
-                    ({fmtPct(s.accuracy)})
-                  </td>
-                  <td className="r">
-                    {s.critical_passed}/{s.critical_total}
-                    {s.critical_passed < s.critical_total && (
-                      <>
-                        {' '}
-                        <Badge tone="bad" icon="✕">
-                          failed
+    <>
+      <Card title="Results" flush>
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Version</th>
+                <th>Passed</th>
+                <th>Must pass</th>
+                <th className="r">Cost per case</th>
+                <th className="r">Errors</th>
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {versions.map((v) => {
+                const t = tally(answersOf(run, v), run.cases, models.length);
+                const complete = t.answered === t.total;
+                return (
+                  <tr key={v} className="result-row">
+                    <th scope="row" className="nw">
+                      v{v}{' '}
+                      {v === best && (
+                        <Badge tone="info" icon="★">
+                          best
                         </Badge>
-                      </>
-                    )}
-                  </td>
-                  <td className="r">{fmtMs(s.p50_ms)}</td>
-                  <td className="r">{fmtMs(s.p95_ms)}</td>
-                  <td className="r">
-                    {formatInr(s.mean_cost_mc)}
-                    <div className="muted small">{fmtCredits(s.mean_cost_mc)}</div>
-                  </td>
-                  <td className="r">{s.errors}</td>
-                  <td className="r">{s.version === best && s.version !== live && firstOfVersion && children(s.version)}</td>
+                      )}{' '}
+                      {v === live && (
+                        <Badge tone="good" icon="●">
+                          live
+                        </Badge>
+                      )}
+                    </th>
+                    <td className="nw">
+                      <Passed t={t} open={open} />
+                    </td>
+                    <td className="nw">
+                      <MustPass t={t.must} open={open} />
+                    </td>
+                    <td className="r nw">{complete && t.meanCostMc !== null ? <Cost mc={t.meanCostMc} /> : <Waiting open={open} what="Cost per case" />}</td>
+                    <td className="r">{complete ? t.errors : <Waiting open={open} what="Errors" />}</td>
+                    <td className="r">{v === best && v !== live && children(v)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      <Card title="By model" flush>
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Model</th>
+                {versions.map((v) => (
+                  <th key={v}>Version {v}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {models.map((m) => (
+                <tr key={m}>
+                  <th scope="row" className="nw">
+                    {m}
+                  </th>
+                  {versions.map((v) => {
+                    const t = tally(answersOf(run, v, m), run.cases, 1);
+                    const s = run.summary?.find((x) => x.version === v && x.model === m);
+                    return (
+                      <td key={v} className="nw model-cell">
+                        <div>
+                          <Passed t={t} open={open} />
+                        </div>
+                        <div className="small muted">{s ? `p50 ${fmtMs(s.p50_ms)} · p95 ${fmtMs(s.p95_ms)}` : <Waiting open={open} what="Speed" />}</div>
+                        <div className="small muted">{s ? `${formatInr(s.mean_cost_mc)} per case` : <Waiting open={open} what="Cost per case" />}</div>
+                      </td>
+                    );
+                  })}
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </Card>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </>
   );
 }
 
-/** One column for each version and model, versions side by side, so that a look down shows which version is better. */
+const Cost = ({ mc }: { mc: number }) => (
+  <>
+    {formatInr(mc)} <span className="muted small">{fmtCredits(mc)}</span>
+  </>
+);
+
+/** One column for each version and model, versions side by side. All cases are there from the start, and each answer fills its place. */
 function Cases({ run, onlyFailed, live }: { run: RunDetail; onlyFailed: boolean; live: number | null }) {
-  // Those that must pass come first. They decide.
-  const all = [...Map.groupBy(run.results, (r) => r.case_id).values()].sort((a, b) => Number(b[0]?.critical) - Number(a[0]?.critical));
+  const open = isOpen(run);
   const versions = run.versions.toSorted((a, b) => a - b);
   const models = run.models.toSorted();
-  const columns = { '--columns': `minmax(220px, 1fr) ${versions.map(() => `repeat(${models.length}, 104px)`).join(' ')}`, '--matrix-width': `${250 + versions.length * models.length * 104}px` } as React.CSSProperties;
-  const cases = onlyFailed ? all.filter((rows) => rows.some((r) => !r.passed)) : all;
+  const columns = { '--columns': `minmax(220px, 1fr) ${versions.map(() => `repeat(${models.length}, 88px)`).join(' ')}`, '--matrix-width': `${248 + versions.length * models.length * 88}px` } as React.CSSProperties;
+  const byCase = Map.groupBy(run.results, (r) => r.case_id);
+  const cases = onlyFailed ? run.cases.filter((c) => byCase.get(c.id)?.some((r) => !r.passed)) : run.cases;
   return (
     <Card
       title="Cases"
@@ -169,7 +232,7 @@ function Cases({ run, onlyFailed, live }: { run: RunDetail; onlyFailed: boolean;
       actions={
         <nav className="seg" aria-label="Filter cases">
           <Link href="?" aria-current={!onlyFailed} scroll={false}>
-            All {all.length}
+            All {run.cases.length}
           </Link>
           <Link href="?show=failed" aria-current={onlyFailed} scroll={false}>
             With a failure
@@ -177,26 +240,23 @@ function Cases({ run, onlyFailed, live }: { run: RunDetail; onlyFailed: boolean;
         </nav>
       }
     >
-      {cases.length === 0 && <Empty>{onlyFailed && all.length ? 'No case failed.' : 'No results yet.'}</Empty>}
+      {cases.length === 0 && <Empty>{!onlyFailed ? 'No cases.' : open ? 'No case failed so far.' : 'No case failed.'}</Empty>}
       {cases.length > 0 && (
         <div className="scroll">
-          <div className="cases matrix" style={columns}>
+          <div className={`cases matrix ${open ? 'filling' : ''}`} style={columns}>
             <div className="matrix-row matrix-head">
               <span className="muted small">Open a case to see the answers and why it failed</span>
               {versions.map((v) => {
-                const mine = run.results.filter((x) => x.version === v);
+                const t = tally(answersOf(run, v), run.cases, models.length);
                 return (
                   <span key={v} className="matrix-version" style={{ gridColumn: `span ${models.length}` }}>
-                    <b>Version {v}</b>{' '}
+                    <b className="nw">Version {v}</b>{' '}
                     {v === live && (
                       <Badge tone="good" icon="●">
                         live
                       </Badge>
                     )}
-                    <span className="muted small">
-                      {' '}
-                      {mine.filter((x) => x.passed).length} of {mine.length} passed
-                    </span>
+                    <span className="muted small case-question">{t.answered === t.total ? `${t.passed} of ${t.total} passed` : `${t.answered} of ${t.total} answered`}</span>
                   </span>
                 );
               })}
@@ -211,8 +271,8 @@ function Cases({ run, onlyFailed, live }: { run: RunDetail; onlyFailed: boolean;
                 )),
               )}
             </div>
-            {cases.map((rows) => (
-              <Case key={rows[0]?.case_id} rows={rows} versions={versions} models={models} />
+            {cases.map((c) => (
+              <Case key={c.id} c={c} rows={byCase.get(c.id) ?? []} versions={versions} models={models} open={open} />
             ))}
           </div>
         </div>
@@ -223,14 +283,12 @@ function Cases({ run, onlyFailed, live }: { run: RunDetail; onlyFailed: boolean;
 
 const fmtCases = (n: number): string => `${n} ${n === 1 ? 'case' : 'cases'}`;
 
-function Case({ rows, versions, models }: { rows: RunDetail['results']; versions: number[]; models: string[] }) {
-  const c = rows[0];
-  if (!c) return null;
+function Case({ c, rows, versions, models, open }: { c: RunDetail['cases'][number]; rows: RunDetail['results']; versions: number[]; models: string[]; open: boolean }) {
   return (
     <details className="case">
       <summary className="matrix-row">
         <span>
-          <b>{c.case_name}</b> {c.critical && <Badge tone="warn">must pass</Badge>}
+          <b>{c.name}</b> {c.critical && <Badge tone="warn">must pass</Badge>}
           <span className="muted small case-question">{c.question}</span>
         </span>
         {versions.flatMap((v) =>
@@ -247,7 +305,7 @@ function Case({ rows, versions, models }: { rows: RunDetail['results']; versions
                     </span>
                   </Badge>
                 ) : (
-                  <span className="muted">–</span>
+                  <Waiting open={open} what={`version ${v} on ${m}`} pill />
                 )}
               </span>
             );
@@ -270,6 +328,7 @@ function Case({ rows, versions, models }: { rows: RunDetail['results']; versions
             <span className="muted wrap">Expected: {describeChecks(c.expected as PackView['cases'][number]['expect']).join(' · ')}</span>
           )}
         </p>
+        {rows.length === 0 && <p className="muted">No answer yet.</p>}
         <div className="grid2">
           {rows.map((r) => (
             <div key={`${r.version}/${r.model}`} className="card">

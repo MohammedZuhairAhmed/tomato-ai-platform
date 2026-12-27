@@ -209,8 +209,14 @@ const runs = () =>
 export const listRuns = () => runs().orderBy(desc(evalRuns.createdAt)).limit(100);
 
 export async function getRun(id: string) {
-  const [run] = await runs().where(eq(evalRuns.id, id));
+  const [[run], [fixed]] = await Promise.all([runs().where(eq(evalRuns.id, id)), db().select({ ids: evalRuns.caseIds }).from(evalRuns).where(eq(evalRuns.id, id))]);
   if (!run) return null;
+  // Every case of the run, also those without an answer yet. Those that must pass come first: they decide.
+  const cases = await db()
+    .select({ id: evalCases.id, name: evalCases.name, critical: evalCases.critical, input: evalCases.input, expected: evalCases.expected })
+    .from(evalCases)
+    .where(inArray(evalCases.id, fixed?.ids ?? db().select({ id: evalResults.caseId }).from(evalResults).where(eq(evalResults.runId, id))))
+    .orderBy(desc(evalCases.critical), asc(evalCases.name));
   const results = await db()
     .select({ r: evalResults, name: evalCases.name, critical: evalCases.critical, tags: evalCases.tags, input: evalCases.input, expected: evalCases.expected })
     .from(evalResults)
@@ -219,6 +225,7 @@ export async function getRun(id: string) {
     .orderBy(asc(evalCases.name), asc(evalResults.version), asc(evalResults.model));
   return {
     ...run,
+    cases: cases.map(({ input, ...c }) => ({ ...c, question: input.messages.at(-1)?.content ?? '', messages: input.messages, expected_decision: 'decision' in c.expected ? c.expected.decision : null })),
     results: results.map(({ r, name, critical, tags, input, expected }) => ({
       case_id: r.caseId,
       case_name: name,
