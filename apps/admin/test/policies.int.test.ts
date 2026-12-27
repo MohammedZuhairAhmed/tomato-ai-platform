@@ -80,15 +80,18 @@ describe.skipIf(!canRun)('policies in the admin app', () => {
       expect((await viewer.call('GET', `/policies/${p.id}`)).text).not.toContain('answers now');
       expect((await editor.call('POST', `/api/admin/policies/${p.id}/end`, { model: 'claude-haiku-5-5', expected_revision: p.revision })).status).toBe(200);
       const page = (await viewer.call('GET', `/policies/${p.id}`)).text;
-      expect(page).toContain('The test has ended');
+      expect(page).toContain('This test has ended');
       expect(page).toContain('Start a new A/B test');
       expect(page).toMatch(/gpt-6-luna(<!-- -->)? only steps in when it fails/);
       // The same policy can start another test. It is on the list before its first request, next to the old one.
       const { policy } = (await viewer.call('GET', `/api/admin/policies/${p.id}`)).json;
       expect((await editor.call('PATCH', `/api/admin/policies/${p.id}`, { definition: split, expected_revision: policy.revision })).status).toBe(200);
       const again = (await viewer.call('GET', `/policies/${p.id}`)).text;
-      expect(again).toMatch(/Version 3[\s\S]*Version 1/);
+      expect(again).toMatch(/Test 2: [^<]*\(running\)[\s\S]*Test 1: /);
       expect(again).toContain('No data yet');
+      const old = (await viewer.call('GET', `/policies/${p.id}?version=1`)).text;
+      expect(old).toContain('was chosen');
+      expect(old).not.toContain('answers now');
     } finally {
       for (const table of ['requests', 'spans', 'payloads']) await ch.command({ query: `DELETE FROM ${table} WHERE trace_id = {id:String}`, query_params: { id: event.summary?.trace_id } });
       await ch.close();

@@ -1,6 +1,7 @@
 import type { TraceSpan } from '@tomato/analytics';
 import { describe, expect, it } from 'vitest';
 import { niceTicks } from '../src/components/ticks.ts';
+import { abTests } from '../src/lib/ab-tests.ts';
 import { readable, turnsOf, withTools } from '../src/lib/conversation.ts';
 import { diffLines } from '../src/lib/diff.ts';
 import { tally } from '../src/lib/eval-progress.ts';
@@ -141,6 +142,26 @@ it('tally: totals are fixed from the start, and an error is an answer that did n
     { case_id: 'b', passed: false, error: 'timeout', cost_mc: 0 },
   ];
   expect(tally(answers, cases, 2)).toEqual({ answered: 3, total: 6, passed: 1, errors: 1, must: { answered: 1, total: 2, passed: 0 }, meanCostMc: 15 });
+});
+
+describe('abTests', () => {
+  const split = (a: string, b: string, percent = 50) => ({ kind: 'split', arms: [{ model: a, percent }, { model: b, percent: 100 - percent }], others: false });
+  const order = (...models: string[]) => ({ kind: 'ordered', models, others: false, max_usd_per_m: null, max_first_byte_ms: null });
+  const change = (action: string, before: unknown, after: unknown) => ({ action: `policy.${action}`, before: before && { definition: before }, after: { definition: after } });
+
+  it('counts tests and not versions, and each keeps its own winner', () => {
+    const [ab, a, cd, d, ef] = [split('a', 'b'), order('a', 'b'), split('c', 'd'), order('d', 'c'), split('e', 'f', 90)];
+    const tests = abTests([change('create', null, ab), change('end_test', ab, a), change('update', a, cd), change('end_test', cd, d), change('update', d, ef)], 5);
+    expect(tests.map((t) => [t.n, t.version, t.state, t.winner])).toEqual([[1, 1, 'ended', 'a'], [2, 3, 'ended', 'd'], [3, 5, 'running', null]]);
+    expect(tests[2]?.arms).toEqual([{ model: 'e', percent: 90 }, { model: 'f', percent: 10 }]);
+  });
+  it('another share is another test without a winner, and a new name is none', () => {
+    const [first, second] = [split('a', 'b'), split('a', 'b', 80)];
+    const rename = { action: 'policy.update', before: { name: 'x' }, after: { name: 'y' } };
+    const same = change('update', first, first);
+    expect(abTests([change('create', null, first), rename, same, change('update', first, second)], 2).map((t) => [t.n, t.version, t.state])).toEqual([[1, 1, 'replaced'], [2, 2, 'running']]);
+  });
+  it('a policy without a test has none', () => expect(abTests([change('create', null, order('a'))], 1)).toEqual([]));
 });
 
 it('balance: the other two weights share the rest in their old proportion', () => {
