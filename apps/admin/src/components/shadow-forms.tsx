@@ -1,9 +1,9 @@
 'use client';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BlindPair, ShadowChoices } from '@/lib/shadow.ts';
 import { useSend } from './client.ts';
-import { Card, fmtInt } from './ui.tsx';
+import { Badge, Card, fmtInt } from './ui.tsx';
 import { Dialog, FormError, WholeNumber } from './widgets.tsx';
 
 export const StartShadow = ({ choices, disabled }: { choices: ShadowChoices; disabled: boolean }) => (
@@ -135,71 +135,113 @@ function Estimate({ teamId, model, percent }: { teamId: string; model: string; p
   return <p className="note">{text || 'Working out the cost…'}</p>;
 }
 
-/** Question and two answers, without names until the vote is in. Everything is shown as plain text. */
+type Choice = 'left' | 'right' | 'same';
+type Names = Record<'left' | 'right', string>;
+const CHOICES: [Choice, string][] = [
+  ['left', 'Left is better'],
+  ['same', 'About the same'],
+  ['right', 'Right is better'],
+];
+/** Long enough to read two names. The line below the buttons keeps them for whoever is slower. */
+const SHOW_NAMES_MS = 1400;
+const FADE_MS = 200;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Fetches without `useSend`: that one loads the whole page again after each save. */
+async function ask<T>(path: string, body?: object): Promise<T> {
+  const res = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+  const data = (await res?.json().catch(() => null)) as (T & { error?: { message: string } }) | null;
+  if (!res?.ok || !data) throw new Error(data?.error?.message ?? 'The answers could not be loaded');
+  return data;
+}
+
+/**
+ * Question and two answers, without names until the vote is in. Then the names show for a moment and the next
+ * pair fades in by itself. Everything is shown as plain text.
+ */
 export function CompareAnswers({ testId }: { testId: string }) {
-  const { send, busy, error } = useSend();
+  const router = useRouter();
   const [pair, setPair] = useState<BlindPair | null | undefined>(undefined);
-  const [names, setNames] = useState<{ left: string; right: string } | null>(null);
+  const [vote, setVote] = useState<{ choice: Choice; names: Names | null } | null>(null);
+  const [last, setLast] = useState<Names | null>(null);
+  const [done, setDone] = useState(0);
+  const [hidden, setHidden] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [round, setRound] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new round asks for the next pair
+  const gone = useRef(false);
+  const path = `/api/admin/shadow/${testId}`;
+
   useEffect(() => {
-    let gone = false;
-    void (async () => {
-      const res = await fetch(`/api/admin/shadow/${testId}/pair`).catch(() => null);
-      const data = (await res?.json().catch(() => null)) as { pair?: BlindPair | null; error?: { message: string } } | null;
-      if (gone) return;
-      setProblem(res?.ok ? null : (data?.error?.message ?? 'The answers could not be loaded'));
-      setPair(data?.pair ?? null);
-      setNames(null);
-    })();
+    gone.current = false;
+    ask<{ pair: BlindPair | null }>(`${path}/pair`).then(
+      (d) => !gone.current && setPair(d.pair),
+      (e: Error) => !gone.current && (setPair(null), setProblem(e.message)),
+    );
     return () => {
-      gone = true;
+      gone.current = true;
     };
-  }, [testId, round]);
-  const choose = async (choice: 'left' | 'right' | 'same') => {
-    const r = await send<{ names: { left: string; right: string } }>('POST', `/api/admin/shadow/${testId}/vote`, { ticket: pair?.ticket, choice }, 'Vote saved');
-    if (r) setNames(r.names);
+  }, [path]);
+
+  const choose = async (choice: Choice) => {
+    if (!pair || vote) return;
+    setProblem(null);
+    setVote({ choice, names: null });
+    try {
+      const { names } = await ask<{ names: Names }>(`${path}/vote`, { ticket: pair.ticket, choice });
+      if (gone.current) return;
+      setVote({ choice, names });
+      setDone((n) => n + 1);
+      const [next] = await Promise.all([ask<{ pair: BlindPair | null }>(`${path}/pair`), wait(SHOW_NAMES_MS)]);
+      if (gone.current) return;
+      setHidden(true);
+      await wait(FADE_MS);
+      if (gone.current) return;
+      setPair(next.pair);
+      setLast(names);
+      // The sum of all votes is on the page above. Once at the end is enough.
+      if (!next.pair) router.refresh();
+    } catch (e) {
+      if (!gone.current) setProblem((e as Error).message);
+    }
+    if (gone.current) return;
+    setVote(null);
+    setHidden(false);
   };
+  const names = vote?.names;
   return (
-    <Card title="Compare answers" actions={pair && <span className="muted small">{pair.open >= 200 ? '200 or more' : fmtInt(pair.open)} left for you</span>}>
-      <FormError error={problem ?? error} />
+    <Card title="Compare answers" actions={pair && <span className="muted small">{done > 0 && `${fmtInt(done)} done, `}{pair.open >= 200 ? '200 or more' : fmtInt(pair.open)} left for you</span>}>
+      <FormError error={problem} />
       {pair === undefined && <p className="muted">Loading…</p>}
-      {pair === null && !problem && <p className="muted">Nothing to compare right now. New pairs appear as copies are made.</p>}
+      {pair === null && !problem && <p className="muted">{done > 0 ? 'That was the last pair. Thank you.' : 'Nothing to compare right now.'} New pairs appear as copies are made.</p>}
       {pair && (
-        <>
+        <div className={`stack pair ${hidden ? 'hidden' : ''}`}>
           <div className="field">
             <span>Question</span>
             <pre className="answer">{pair.question}</pre>
           </div>
           <div className="grid2">
             {(['left', 'right'] as const).map((side) => (
-              <div className="field" key={side}>
-                <span>{names ? names[side] : side === 'left' ? 'Left' : 'Right'}</span>
+              <div className={`field ${names && vote.choice === side ? 'picked' : ''}`} key={side} aria-live="polite">
+                <span>
+                  {side === 'left' ? 'Left' : 'Right'}
+                  {names && `: ${names[side]}`} {names && vote.choice === side && <Badge tone="good" icon="✓">your choice</Badge>}
+                </span>
                 <pre className="answer">{pair[side]}</pre>
               </div>
             ))}
           </div>
           <div className="row">
-            {names ? (
-              <button type="button" className="primary" onClick={() => setRound(round + 1)}>
-                Next pair
+            {CHOICES.map(([choice, label]) => (
+              <button key={choice} type="button" className={vote?.choice === choice ? 'primary' : undefined} disabled={vote !== null} onClick={() => void choose(choice)}>
+                {label}
               </button>
-            ) : (
-              <>
-                <button type="button" disabled={busy} onClick={() => void choose('left')}>
-                  Left is better
-                </button>
-                <button type="button" disabled={busy} onClick={() => void choose('same')}>
-                  About the same
-                </button>
-                <button type="button" disabled={busy} onClick={() => void choose('right')}>
-                  Right is better
-                </button>
-              </>
-            )}
+            ))}
           </div>
-        </>
+        </div>
+      )}
+      {last && (
+        <p className="muted small">
+          The pair before: left was <b>{last.left}</b>, right was <b>{last.right}</b>.
+        </p>
       )}
     </Card>
   );

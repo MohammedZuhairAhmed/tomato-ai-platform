@@ -120,7 +120,12 @@ function TeamTable({ d }: { d: Dashboard }) {
 
 /** Makes the table add up to the bill. No team asked for these calls, so no team pays for them. */
 function PlatformRows({ p, teamsMc }: { p: NonNullable<Dashboard['platform']>; teamsMc: number }) {
-  const parts = ([['cache lookups', p.cache_mc], ['shadow traffic', p.shadow_mc], ['checks of providers and keys', p.check_mc], ['shadow traffic and checks from before they had a label', p.other_mc]] as const).filter(([, mc]) => mc > 0);
+  const parts: [string, number, React.ReactNode][] = [
+    ['Shadow tests', p.shadow_mc, <>Copies of questions to a model that is being tried. <Link href="/policies/shadow">Shadow tests</Link></>],
+    ['Embeddings', p.cache_mc, 'To find an earlier question that means the same, for the cache'],
+    ['Checks', p.check_mc, <>Test calls for a new key or model. <Link href="/providers">Providers</Link></>],
+  ];
+  if (p.other_mc > 0) parts.push(['Not labelled', p.other_mc, 'Shadow tests and checks from before they were counted apart']);
   return (
     <tfoot>
       <tr>
@@ -129,9 +134,18 @@ function PlatformRows({ p, teamsMc }: { p: NonNullable<Dashboard['platform']>; t
           <Money mc={p.total_mc} />
         </td>
         <td colSpan={7} className="muted small">
-          {parts.length ? `Paid by no team: ${parts.map(([name, mc]) => `${name} ${formatInr(mc)}`).join(', ')}` : 'Cache lookups, shadow traffic and checks. Nothing in this time range'}
+          Paid by the platform, not by a team
         </td>
       </tr>
+      {parts.map(([name, mc, about]) => (
+        <tr key={name} className="part">
+          <th scope="row">{name}</th>
+          <td className="r">{mc > 0 ? <Money mc={mc} /> : <span className="muted">₹0</span>}</td>
+          <td colSpan={7} className="muted small">
+            {about}
+          </td>
+        </tr>
+      ))}
       <tr>
         <th scope="row">Total bill</th>
         <td className="r">

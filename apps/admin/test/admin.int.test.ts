@@ -494,7 +494,7 @@ describe.skipIf(!canRun)('admin', () => {
         const more = Object.fromEntries(Object.keys(after).map((k) => [k, after[k] - before[k]]));
         expect(more).toEqual({ cache_mc: 3, shadow_mc: 10, check_mc: 100, other_mc: 1000, total_mc: 1113 });
         const page = (await viewer.call('GET', '/?range=15m')).text;
-        for (const text of ['Total bill', 'own cost']) expect(page).toContain(text);
+        for (const text of ['Total bill', 'own cost', 'Embeddings', 'Checks', 'Not labelled']) expect(page).toContain(text);
       } finally {
         await db.delete(schema.ledgerEntries).where(like(schema.ledgerEntries.eventId, `test-${uid}-%`));
       }

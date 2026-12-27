@@ -127,6 +127,9 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 input, select, textarea { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 9px; width: 100%; min-width: 0; }
 input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin: 2px 0 0; flex: none; accent-color: var(--series-1); }
 textarea { resize: vertical; }
+/* Two answers to compare: one pair fades out before the next fades in. */
+.pair.hidden { opacity: 0; }
+.picked .answer { border-color: var(--good-ink); }
 /* Every dropdown of the app. The browser's own arrow sticks to the edge and its box is lower than an input, so both are ours. */
 select {
   appearance: none; height: calc(1.5em + 12px); padding-right: 32px; text-overflow: ellipsis;
@@ -248,6 +251,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .shimmer.pill { width: 60px; height: 20px; border-radius: 99px; }
 @media (prefers-reduced-motion: no-preference) {
   .shimmer { background: linear-gradient(90deg, var(--border) 30%, var(--border-strong) 50%, var(--border) 70%) 0 0 / 200% 100%; animation: shimmer 1.4s linear infinite; }
+  .pair { transition: opacity 0.2s ease; }
   .filling .matrix-cell .badge { animation: arrive 0.25s ease-out; }
   @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
   @keyframes arrive { from { opacity: 0; transform: scale(0.9); } }
@@ -260,6 +264,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .case > summary { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; padding: 8px 14px; cursor: pointer; }
 .case > summary:hover { background: var(--sunken); }
 .case-question { display: block; }
+/* What a sum above is made of. */
+.part > th { padding-left: 34px; font-weight: 400; }
 .result-row > * { height: 46px; vertical-align: middle; } /* the height of a row with a button */
 /* Run results: the case, then one column for each version and model. */
 .matrix { min-width: var(--matrix-width); }
