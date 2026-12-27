@@ -3,7 +3,7 @@ import { buildOrders, EVAL_CASES, PROMPT_V1, PROMPT_V2 } from '@tomato/db/seed';
 import { checkEligibility, policyFromVariables } from '@tomato/refund-agent/policy';
 import { extractVariables, RedactionSession } from '@tomato/shared';
 import { describe, expect, it } from 'vitest';
-import { SimulatedTools, toolDefinitions } from '../src/simulated-tools.ts';
+import { SimulatedTools, toolDefinitions } from '../src/players/support-agent/simulated-tools.ts';
 
 const now = new Date();
 const orders = new Map(buildOrders(now).map((o) => [o.id, o]));

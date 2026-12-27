@@ -300,12 +300,12 @@ function BudgetEditForm({ teamId, limit, close }: { teamId: string; limit: TeamD
       onSubmit={async (e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
-        const body = { period: limit.period, limit_inr: optionalNumber(f, 'inr'), limit_tokens: optionalNumber(f, 'tokens'), reason: f.get('reason') };
+        const body = { period: limit.period, limit_inr: optionalNumber(f, 'inr'), limit_tokens: optionalNumber(f, 'tokens'), eval_inr: optionalNumber(f, 'inr') === null ? null : optionalNumber(f, 'evals'), reason: f.get('reason') };
         if (await send('PUT', `/api/admin/teams/${teamId}/budgets`, body, 'Budget saved. It applies in a second or two')) close();
       }}
     >
       <h2>Change the {limit.period} budget</h2>
-      <p className="muted">Applies now and to every later period. Leave a field blank for no limit.</p>
+      <p className="muted">Applies now and to every later period. Leave a limit blank for no limit. Evals stop at their part, and what they do not use stays for normal requests. 0 switches evals off.</p>
       <div className="fields">
         <label className="field">
           <span>Limit in ₹</span>
@@ -314,6 +314,10 @@ function BudgetEditForm({ teamId, limit, close }: { teamId: string; limit: TeamD
         <label className="field">
           <span>Limit in tokens</span>
           <input name="tokens" type="number" min={0} defaultValue={limit.limit_tokens ?? ''} placeholder="no limit" />
+        </label>
+        <label className="field">
+          <span>Of this, for evals ₹</span>
+          <input name="evals" type="number" min={0} step="any" defaultValue={limit.eval_limit_mc === null ? '' : limit.eval_limit_mc / MC_PER_INR} placeholder="a tenth" />
         </label>
       </div>
       <ReasonField required={false} />

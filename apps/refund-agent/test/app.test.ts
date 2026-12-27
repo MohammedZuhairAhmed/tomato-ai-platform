@@ -3,7 +3,7 @@ import { ConversationStore } from '../src/conversations.ts';
 import { customerMessage, GatewayError } from '../src/gateway.ts';
 import { IpLimit } from '../src/ip-limit.ts';
 import { renderPage } from '../src/page.ts';
-import { toOtlp } from '../src/telemetry.ts';
+import { toOtlp } from '@tomato/shared/telemetry';
 
 describe('ConversationStore', () => {
   it('drops the least recently used conversation above the cap', () => {

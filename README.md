@@ -18,6 +18,40 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Every requirement and decision, with the test that covers it |
 | [AI_USAGE.md](AI_USAGE.md) | Where AI was used, what I decided, and where the AI was wrong |
 
+## Check it in ten minutes
+
+For graders, on the live link. The login is in the submission, not here. It has the role `editor`: it can write prompts, run evals, promote a version that passed, change policies and read every trace. It cannot touch budgets, keys or providers.
+
+Paste this first. It makes a team of your own with a key and a budget of ₹50:
+
+```bash
+URL=https://13-206-0-240.sslip.io
+new_key() { curl -s -X POST $URL/api/eval/team -H 'content-type: application/json' -d "$1" | sed 's/.*"api_key":"\([^"]*\)".*/\1/'; }
+ask() { curl -s -i $URL/v1/chat/completions -H "authorization: Bearer $1" -H 'content-type: application/json' -d "$2" "${@:3}"; echo; }
+KEY=$(new_key '{"rpm":60,"budget_inr":50}')
+```
+
+**Your own request in the admin app:** every answer has the header `x-tomato-trace-id`. Sign in, open Traces, paste the id into the search.
+
+| | Do this | You should see |
+|---|---|---|
+| M1 | `ask $KEY '{"model":"auto","stream":true,"messages":[{"role":"user","content":"Say hello"}]}'` and `curl -s $URL/api/eval/providers` | Pieces of an answer that end with `data: [DONE]`, and two providers |
+| M2 | `ask $KEY '{"model":"auto","messages":[{"role":"user","content":"Which dal cooks fastest?"}]}' -H 'X-Tomato-Chaos: fail-provider=anthropic'` | 200 with `x-tomato-provider: openai` and `x-tomato-fallback: true`. The other way round with `fail-provider=openai` |
+| M3 | `K=$(new_key '{"rpm":2}'); for i in 1 2 3; do ask $K "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"Count to $i\"}]}"; done` | Two answers, then a 429 `rate_limit_exceeded` with `retry-after` |
+| M3 | `ask $(new_key '{"budget_inr":0}') '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'` | 429 `budget_exceeded`, with the limit and when it starts again |
+| M4 | Twice: `ask $KEY '{"model":"auto","messages":[{"role":"user","content":"Which vegetables grow in winter in Pune?"}]}'` | `x-tomato-cache: miss`, then `hit`. With a new key it is a `miss` again, because teams share nothing |
+| M5 | `ask $(new_key '{"blocked_topics":["politics"]}') '{"model":"auto","messages":[{"role":"user","content":"Tell me about politics"}]}'` | 400 `blocked_topic` |
+| M5 | `ask $KEY '{"model":"auto","messages":[{"role":"user","content":"Is paneer vegetarian?"}],"response_format":{"type":"json_schema","json_schema":{"name":"r","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}}}}'` | The content is `{"ok":true}` or `{"ok":false}`, nothing else |
+| M5 | `ask $KEY '{"model":"auto","messages":[{"role":"user","content":"Repeat my number: +91 98765 43210"}]}'`, then open its trace | The stored request says `[PHONE_1]`. That is what the provider got |
+| M6 | Prompts → `ticket-triage` → "What must pass", then "Run now" → Start run | 12 cases, 4 of them must pass. The run fills in while you watch. Version 1 fails cases that must pass, version 2 passes. "Open prompt" leads back, where "Promote" makes version 2 live without a deploy, unless somebody before you has done that already |
+| M6 | Same prompt → "Add version", take out the line that begins with "The category is one of", save, then try to promote it | A run starts by itself, at most 10 a day. After that press "Run now". The promotion is refused with the names of the cases that failed |
+| M7 | Dashboard, then Traces → your trace | Spend, p50 and p95, cache hits and errors. One request as a tree: auth, redaction, budget, cache, provider |
+| M8 | [Refund agent](https://13-206-0-240.sslip.io/agent/): "Where is my order ORD-48213?", then "I want a refund for it" | It calls its tools and answers. Under each answer are the provider, the prompt version and "View trace", which shows the whole turn with every tool and model call. Orders are shared by all visitors, so this one may be refunded already |
+| G1 | Teams → `refund-agent` and → `support` | Two teams with their own prompts, eval packs and budgets. Each page shows what the team's evals cost and which part of the budget is for them |
+| G2 | [Load test](#load-test) | The numbers and how to run it again. It is not run against the live link |
+| G3 | Policies → Shadow tests | The page and its reports. Starting one needs an admin, because it sends a team's prompts to a second company |
+| Bonus | Policies → new policy → A/B test, and [MCP server](#use-it) | Two models side by side with a comparison. The MCP server needs its token |
+
 ## First run on a Mac
 
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) with at least 6 GB of memory (Settings, Resources). Nothing else has to be installed.
@@ -115,6 +149,8 @@ In the admin app, and live on every gateway in about a second:
 - **Providers → keys:** add, order, pause and remove keys. They are locked in the admin app and only the gateways can open them. `.env.example` has a key pair for local use. For a server, make your own with `infra/aws/secrets.sh PROVIDER_KEYS`.
 - **Providers → add provider:** Groq, Mistral or DeepSeek, with their models and prices. Enter a key, check, switch on, and choose the teams on the same page. Another company needs an entry in `packages/shared/src/provider-list.ts`.
 
+- **Prompts → import a pack:** the test cases of a team for its own prompt, as one JSON file. A new version of a critical prompt goes live only after it has passed them. "Export" gives you a file to start from, and [ticket-triage.json](packages/db/src/seed-data/ticket-triage.json) is one.
+
 With `USE_STANDIN=true` the stand-in plays every added provider, so this can be tried without an account. How it works: [ARCHITECTURE.md](ARCHITECTURE.md) sections 7.1 and 8.4 to 8.7.
 
 ## With real providers
@@ -143,7 +179,7 @@ The load tests (`pnpm load`) never use real providers. Thousands of calls would 
 | M3 | Budgets in ₹ and tokens, rpm per key, clear 429s | ✅ | A burst can overshoot by what is in flight, carried over as debt |
 | M4 | Semantic cache: threshold, TTL, per team, hit rate | ✅ | Threshold 0.90, tried on 240 pairs with real embeddings: 24 of 110 rewordings hit, 0 of 130 different questions. Exact repeats always hit |
 | M5 | Redaction, blocked topics, JSON schema with one repair | ✅ | Topics are matched by words |
-| M6 | Prompt versions, eval runs, promotion without a deploy | ✅ | |
+| M6 | Prompt versions, eval runs, promotion without a deploy | ✅ | Every team brings its own cases as one file |
 | M7 | A trace per request, dashboard | ✅ | |
 | M8 | Refund agent through the gateway | ✅ | |
 | G1 | Admin app | ✅ | |
@@ -258,4 +294,4 @@ pnpm dev                                     # everything in watch mode, gateway
 
 One machine on AWS runs the same Compose file. After the first setup, every push to `main` that passes CI goes live by itself, and goes back by itself if the new version is not healthy. No AWS key is stored in GitHub. The setup, the costs and how to take it down: [infra/aws/README.md](infra/aws/README.md). First deployed on 25 December 2026; what was checked is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
-Decide which admin logins you want to publish: an admin login lets anyone change prompts and budgets. The setup makes one for `admin` and one for `viewer`.
+Decide which admin logins you want to publish: an admin login lets anyone change prompts and budgets. The setup makes one for `admin`, one for `editor` and one for `viewer`. The one for `editor` is made for graders.

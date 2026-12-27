@@ -67,13 +67,13 @@ function owned(ctx: RequestContext, a: CachedAnswer): boolean {
 /** A model that was switched off, or that this team may not use any more, does not go on answering from the cache. */
 function offered(ctx: RequestContext, s: Services, a: CachedAnswer): boolean {
   const catalogue = catalogueOf(s);
-  return a.provider === 'mock' || (catalogue.find(a.model) !== undefined && catalogue.mayUse(ctx.team.allowed_providers, a.provider));
+  return a.provider === 'mock' || (catalogue.find(a.model) !== undefined && catalogue.mayUse(ctx.payer.allowed_providers, a.provider));
 }
 
 async function embed(ctx: RequestContext, s: Services, question: string): Promise<string | null> {
   const provider = EMBEDDING_MODEL.provider;
   // A team that may not use this provider must not have its questions sent there either.
-  if (!catalogueOf(s).mayUse(ctx.team.allowed_providers, provider) || s.breakers.state(provider) !== 'closed' || s.shared.hasFault(provider)) return null;
+  if (!catalogueOf(s).mayUse(ctx.payer.allowed_providers, provider) || s.breakers.state(provider) !== 'closed' || s.shared.hasFault(provider)) return null;
   const credential = s.credentials.pick(provider);
   if ('blocked' in credential) return null;
   const span = ctx.tracer.start('cache.embed', { 'gen_ai.request.model': EMBEDDING_MODEL.id });

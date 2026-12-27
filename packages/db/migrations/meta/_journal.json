@@ -43,6 +43,20 @@
       "when": 1798320565080,
       "tag": "0005_shadow_tests",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798352311357,
+      "tag": "0006_eval_packs",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798353537289,
+      "tag": "0007_eval_budgets",
+      "breakpoints": true
     }
   ]
 }

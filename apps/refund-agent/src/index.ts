@@ -4,7 +4,7 @@ import { loadConfig } from './config.ts';
 import { ConversationStore } from './conversations.ts';
 import { describeError, log } from './log.ts';
 import { buildServer } from './server.ts';
-import { TraceSender } from './telemetry.ts';
+import { TraceSender } from '@tomato/shared/telemetry';
 import { createToolImpls } from './tools.ts';
 
 // Mastra reports usage to its makers unless told not to. An internal service should not.

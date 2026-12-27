@@ -2,7 +2,7 @@
 import { schema } from '@tomato/db';
 import { createBlockingRedis } from '@tomato/redis';
 import { DelayedError, type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
-import { asc, inArray } from '@tomato/db';
+import { and, asc, inArray, lte } from '@tomato/db';
 import { RunError } from './gateway-client.ts';
 import { describeError, log } from './log.ts';
 import { executeRun, markFailed, type RunDeps } from './run.ts';
@@ -61,23 +61,27 @@ export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Wo
 
 /**
  * Runs that were waiting when Redis lost its data would wait forever. Adding them again is safe: the
- * run id is the job id, and BullMQ ignores an id it already has.
+ * run id is the job id, and BullMQ ignores an id it already has. With `minAgeMs` a run that somebody is
+ * putting into the queue at this moment is left to them.
  */
-export async function requeueUnfinished(deps: Pick<RunDeps, 'db'>, queueName = QUEUE_NAME): Promise<number> {
+export async function requeueUnfinished(deps: Pick<RunDeps, 'db'>, queueName = QUEUE_NAME, minAgeMs = 0): Promise<number> {
   const { evalRuns } = schema;
-  const runs = await deps.db.select({ id: evalRuns.id }).from(evalRuns).where(inArray(evalRuns.status, ['queued', 'running'])).orderBy(asc(evalRuns.createdAt));
+  const runs = await deps.db.select({ id: evalRuns.id }).from(evalRuns).where(and(inArray(evalRuns.status, ['queued', 'running']), lte(evalRuns.createdAt, new Date(Date.now() - minAgeMs)))).orderBy(asc(evalRuns.createdAt));
   const connection = createBlockingRedis();
   const queue = new Queue<EvalJob>(queueName, { connection });
+  let added = 0;
   try {
     for (const r of runs) {
       // A job that BullMQ gave up on still occupies the id, so it is removed first.
       const old = await queue.getJob(r.id);
-      if (old && (await old.isFailed())) await old.remove();
+      if (old && !(await old.isFailed())) continue;
+      await old?.remove();
+      added++;
       await queue.add('run', { run_id: r.id }, { jobId: r.id });
     }
   } finally {
     await queue.close();
     connection.disconnect();
   }
-  return runs.length;
+  return added;
 }

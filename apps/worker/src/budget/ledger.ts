@@ -43,6 +43,7 @@ export function usageLines(e: UsageEvent, cards: readonly RateCard[], day: strin
       line,
       teamId: e.team_id,
       kind: 'usage',
+      purpose: e.purpose ?? null,
       // One line counts for the day and for the month that contains it.
       periodKey: day,
       amountMc: -rate(a.usage, a.model, card),

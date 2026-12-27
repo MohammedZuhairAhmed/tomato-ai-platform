@@ -10,13 +10,13 @@ import { createDb, eq, schema } from '@tomato/db';
 import { createRedis, keys } from '@tomato/redis';
 import { EMBEDDING_MODEL, periodKey } from '@tomato/shared';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { adminClient, adminTeam, type AdminClient, ask, clearFaults, eventually, GATEWAY, GATEWAY_2, hookTeam, providerRequests, type Reply, sleep, traceOf, uid } from '../helpers.ts';
+import { adminClient, adminTeam, type AdminClient, ask, clearFaults, eventually, fault, GATEWAY, GATEWAY_2, hookTeam, providerRequests, type Reply, sleep, traceOf, uid } from '../helpers.ts';
 
 const run = promisify(execFile);
 const compose = process.env.INFRA === 'compose';
 const root = `${import.meta.dirname}/../..`;
 type Infra = 'postgres' | 'redis' | 'kafka' | 'clickhouse';
-type App = 'worker' | 'gateway-1' | 'gateway-2';
+type App = 'worker' | 'gateway-1' | 'gateway-2' | 'eval-runner';
 const docker = (...args: string[]) => run('docker', ['compose', '--env-file', '.env', '-f', 'infra/docker-compose.yml', ...args], { cwd: root });
 const down = async (s: Infra) => (compose ? docker('stop', ...(s === 'redis' ? ['redis', 'redis-cache'] : [s])) : run('scripts/native/infra.sh', ['down', s], { cwd: root }));
 // The scripts leave servers running in the background, so their output must not be waited for.
@@ -246,6 +246,36 @@ describe('processes', () => {
       await startApp('worker');
     }
     await chargedOnce(replies);
+  });
+
+  it('an eval run goes on while every gateway and the eval runner are replaced', async () => {
+    const { prompts } = (await admin('GET', '/prompts')).body as { prompts: { id: string; name: string }[] };
+    // Slow enough that the run is still going after all three restarts.
+    for (const provider of ['openai', 'anthropic']) await fault({ provider, mode: 'slow', delay_ms: 1500, route: 'chat' });
+    try {
+      const started = await admin('POST', '/evals/runs', { prompt_id: prompts.find((p) => p.name === 'refund-resolution')?.id, versions: [1, 2], models: ['gpt-6-luna', 'claude-haiku-5-5'] });
+      expect(started.status, JSON.stringify(started.body)).toBe(201);
+      const now = async () => (await admin('GET', `/evals/runs/${started.body.run_id}`)).body.run;
+      await eventually(async () => (await now()).done > 2, 'the first cases', 60_000);
+      const doneAt: number[] = [];
+      for (const app of ['gateway-1', 'gateway-2', 'eval-runner'] as const) {
+        await stopApp(app);
+        await startApp(app);
+        doneAt.push((await now()).done);
+      }
+      expect((await now()).status, 'still going after the last restart').not.toBe('done');
+      await clearFaults();
+      const run = await eventually(async () => {
+        const r = await now();
+        return r.status !== 'queued' && r.status !== 'running' && r;
+      }, 'the run', 120_000);
+      expect(run).toMatchObject({ status: 'done', done: 96, total: 96 });
+      expect(doneAt.at(-1)).toBeGreaterThan(0);
+      expect(run.results.filter((r: { error: string | null }) => r.error)).toEqual([]);
+      expect(new Set(run.results.map((r: { case_id: string; version: number; model: string }) => `${r.case_id}/${r.version}/${r.model}`)).size).toBe(96);
+    } finally {
+      await clearFaults();
+    }
   });
 
   it('a gateway that is told to stop finishes its open stream first', async () => {

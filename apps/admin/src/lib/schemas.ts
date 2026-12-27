@@ -62,6 +62,8 @@ const budgetFields = {
   period: z.enum(['daily', 'monthly']),
   limit_inr: inr.nullable(),
   limit_tokens: z.number().int().min(0).max(1e12).nullable(),
+  /** The part of `limit_inr` that evals may use. */
+  eval_inr: inr.nullish(),
 };
 
 export const createTeamBody = z.strictObject({
@@ -147,6 +149,7 @@ export const createPromptBody = z.strictObject({
   notes: z.string().trim().max(500).default(''),
   critical: z.boolean().default(false),
   make_live: z.boolean().default(false),
+  team_id: text(100).nullish(),
 });
 export const addVersionBody = z.strictObject({ template, notes: z.string().trim().max(500).default('') });
 
@@ -164,7 +167,8 @@ export const unrevokeBody = z.strictObject({ version, reason });
 
 const unique = <T>(a: T[]) => new Set(a).size === a.length;
 export const startRunBody = z.strictObject({
-  dataset_id: text(100),
+  /** Left out: the prompt's own eval pack. */
+  dataset_id: text(100).optional(),
   prompt_id: text(100),
   versions: z.array(version).min(1).max(4).refine(unique, 'Versions must differ'),
   models: z

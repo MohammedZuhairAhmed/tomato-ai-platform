@@ -93,7 +93,7 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
 
 /** This team may use the model, there is a key for it, and it has a price in the card that will rate this request. Without a price it would be missing from the ledger. */
 const reachable = (ctx: RequestContext, s: Services, m: ModelInfo): boolean =>
-  s.credentials.configured(m.provider) && s.adapters.has(m.provider) && catalogueOf(s).mayUse(ctx.team.allowed_providers, m.provider) && s.config.card(ctx.startMs).models[m.id] !== undefined;
+  s.credentials.configured(m.provider) && s.adapters.has(m.provider) && catalogueOf(s).mayUse(ctx.payer.allowed_providers, m.provider) && s.config.card(ctx.startMs).models[m.id] !== undefined;
 
 /** Every model that could serve this request. */
 export function usableModels(ctx: RequestContext, s: Services): ModelInfo[] {

@@ -7,12 +7,7 @@ import { buildOrders } from '@tomato/db/seed';
 import { checkEligibility, type RefundPolicy, refundRefusal } from '@tomato/refund-agent/policy';
 import { normaliseOrderId, notFound, type OrderRecord, orderView, TOOL_SPECS, type ToolName } from '@tomato/refund-agent/tool-specs';
 import { z } from 'zod';
-
-export interface ToolCallRecord {
-  name: string;
-  args: unknown;
-  result: Record<string, unknown>;
-}
+import type { ToolCallRecord } from '../types.ts';
 
 /** The tool list of a request, in the OpenAI format. */
 export const toolDefinitions = Object.entries(TOOL_SPECS).map(([name, spec]) => {

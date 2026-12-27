@@ -1,6 +1,6 @@
 /** What a gateway knows after it has read Postgres, without Kafka. */
 import { generateKeyPairSync } from 'node:crypto';
-import { type Actor, addProviderKey, createDb, createPolicy, deletePolicy, loadProviders, orderProviderKeys, removeProviderKey, switchProviderKey, updatePolicy } from '@tomato/db';
+import { type Actor, addProviderKey, createDb, createPolicy, createTeam, deletePolicy, loadProviders, orderProviderKeys, removeProviderKey, switchProviderKey, updatePolicy } from '@tomato/db';
 import { newUlid } from '@tomato/shared';
 import { seal, sealContext } from '@tomato/shared/sealing';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -23,6 +23,16 @@ it('knows custom policies from the start, and their changes and removal with the
   await deletePolicy(db, p.id, editor);
   await store.load();
   expect(store.policy(p.id)).toBeUndefined();
+});
+
+it('a team that was made a moment ago is read once by its id, with its budget', async () => {
+  const store = new ConfigStore(db);
+  await store.load();
+  const { team } = await createTeam(db, { name: `cs-${newUlid()}`, routing: { default: 'cheapest', routes: {} }, rpm: 1, budgets: [{ period: 'monthly', limitInr: 7, limitTokens: null }] }, admin);
+  expect(store.team(team.id)).toBeUndefined();
+  expect(await store.resolveTeam(team.id)).toMatchObject({ id: team.id, name: team.name });
+  expect(store.budget(team.id)?.monthly.grant_mc).toBe(7_000_000);
+  expect(await store.resolveTeam('team_nobody')).toBeUndefined();
 });
 
 describe('stored provider keys', () => {

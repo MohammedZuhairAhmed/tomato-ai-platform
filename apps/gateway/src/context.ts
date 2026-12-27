@@ -75,7 +75,12 @@ export interface RequestContext {
   /** Provider named in X-Tomato-Chaos, if any. */
   chaos: string | null;
 
+  /** The caller. Rate limits, cache settings, redaction and the trace belong to it. */
   team: TeamConfig;
+  /** Set when the caller names another team that pays. Only the eval runner may do that. */
+  billTo: TeamConfig | null;
+  /** Whose budget is checked and charged, and whose list of allowed providers counts. The caller, unless `billTo` is set. */
+  readonly payer: TeamConfig;
   key: KeyConfig;
   req: ChatRequest;
   stream: boolean;
@@ -132,6 +137,10 @@ export function createContext(h: { traceparent?: string | undefined; requestId?:
     chaos: null,
     // Set by the first steps, before anything reads them.
     team: undefined as unknown as TeamConfig,
+    billTo: null,
+    get payer() {
+      return this.billTo ?? this.team;
+    },
     key: undefined as unknown as KeyConfig,
     req: undefined as unknown as ChatRequest,
     redaction: undefined as unknown as RedactionSession,

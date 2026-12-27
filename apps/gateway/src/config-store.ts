@@ -257,6 +257,19 @@ export class ConfigStore {
     return { key, team };
   }
 
+  /** A team by its id. A new one reaches a gateway over Kafka after about a second, so until then it is read from Postgres. */
+  async resolveTeam(id: string): Promise<TeamConfig | undefined> {
+    if (!this.teams.has(id)) {
+      await this.readThrough(`team:${id}`, async () => {
+        const { teams, budgets } = await loadTeams(this.db, [id]);
+        for (const t of teams) this.applyTeam(t);
+        for (const b of budgets) this.applyBudget(b);
+        return teams.length > 0;
+      });
+    }
+    return this.teams.get(id);
+  }
+
   async prompt(ref: string): Promise<PromptConfig> {
     const find = () => this.prompts.get(ref) ?? this.prompts.get(this.promptIdByName.get(ref) ?? '');
     if (!find()) {

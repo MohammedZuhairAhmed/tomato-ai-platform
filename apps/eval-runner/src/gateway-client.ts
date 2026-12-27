@@ -27,6 +27,8 @@ const CALL_TIMEOUT_MS = 60_000;
 export class GatewayClient {
   /** Refreshed at the start of a run, so that models from the admin app are known. */
   catalogue: Catalogue = BUILT_IN;
+  /** The team that pays for the run, and its list of providers. Null in tests: then the caller pays. */
+  payer: { id: string; name: string; allowed: string[] | null } | null = null;
   private readonly url: string;
   private readonly apiKey: string;
   private readonly backoffMs: number;
@@ -69,6 +71,7 @@ export class GatewayClient {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${this.apiKey}`,
+          ...(this.payer && { 'x-tomato-bill-team': this.payer.id }),
           traceparent: `00-${trace.traceId}-${trace.parentSpanId}-01`,
         },
         body: JSON.stringify(request),
@@ -94,6 +97,8 @@ export class GatewayClient {
   private explain(res: Response, body: unknown): { error: string; waitS: number | null } {
     const error = (body as { error?: { code?: string; message?: string } }).error;
     const text = `HTTP ${res.status} ${error?.code ?? ''}: ${error?.message ?? ''}`;
+    // The gateway says "this team". Whoever reads the run has to know which one.
+    if (error?.code === 'budget_exceeded' && this.payer) throw new RunError(`The team "${this.payer.name}" pays for this run. ${error.message}`);
     if (error?.code === 'budget_exceeded' || res.status === 401 || res.status === 403) throw new RunError(text);
     if (res.status === 429) return { error: text, waitS: Math.min(MAX_WAIT_S, Number(res.headers.get('retry-after')) || 1) };
     if (res.status < 500) throw new CallError(text);

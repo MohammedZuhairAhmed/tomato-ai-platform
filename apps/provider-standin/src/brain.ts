@@ -3,6 +3,7 @@ import { lastUserText } from './brain-types.ts';
 import { type Pick, generate } from './generate.ts';
 import { type Json, isObject, parseJson } from './json.ts';
 import { CHECK_FIRST, type Decision, isRefundAgent, mustCheckFirst, refundStep, thresholdOf } from './refund.ts';
+import { isTriage, triage } from './triage.ts';
 import { contentWords, hash, overlap, stem, withoutContactDetails, words } from './text.ts';
 
 export { CHECK_FIRST };
@@ -26,6 +27,7 @@ function think(ask: Ask): Answer {
   } else {
     const calls = genericToolCalls(ask);
     if (calls.length > 0) return { text: '', toolCalls: calls };
+    if (isTriage(ask) && !ask.schema) return { text: triage(ask), toolCalls: [] };
   }
   plain ??= summariseToolResults(ask) ?? chat(lastUserText(ask));
 
