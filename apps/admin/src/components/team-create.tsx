@@ -1,19 +1,20 @@
 'use client';
 import { useState } from 'react';
 import { useSend } from './client.ts';
+import type { PolicyOption } from '@/lib/policies.ts';
 import { KeyOnce } from './key-once.tsx';
 import { PolicySelect } from './team-forms.tsx';
 import { Dialog, FormError } from './widgets.tsx';
 
-export function CreateTeam({ disabled }: { disabled: boolean }) {
+export function CreateTeam({ disabled, policies }: { disabled: boolean; policies: PolicyOption[] }) {
   return (
     <Dialog label="New team" title="New team" tone="primary" disabled={disabled}>
-      {(close) => <CreateTeamForm close={close} />}
+      {(close) => <CreateTeamForm close={close} policies={policies} />}
     </Dialog>
   );
 }
 
-function CreateTeamForm({ close }: { close: () => void }) {
+function CreateTeamForm({ close, policies }: { close: () => void; policies: PolicyOption[] }) {
   const { send, busy, error } = useSend();
   const [apiKey, setApiKey] = useState<string | null>(null);
   if (apiKey) return <KeyOnce apiKey={apiKey} close={close} />;
@@ -45,7 +46,7 @@ function CreateTeamForm({ close }: { close: () => void }) {
       <div className="fields">
         <label className="field">
           <span>Routing policy</span>
-          <PolicySelect name="policy" defaultValue="cheapest" />
+          <PolicySelect name="policy" defaultValue="cheapest" custom={policies} />
         </label>
         <label className="field">
           <span>Requests per minute</span>

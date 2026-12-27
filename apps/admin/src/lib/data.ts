@@ -1,7 +1,7 @@
 /** Reads from Postgres. Writes to configuration go through @tomato/db's control functions only. */
 import 'server-only';
 import {
-  type Actor, type BalanceRow, checkEvalGate, exhausted, type GateResult, grantMc, grantTokens, periodState, rollover, schema, toTeamConfig,
+  type Actor, type BalanceRow, checkEvalGate, loadCatalogue, exhausted, type GateResult, grantMc, grantTokens, periodState, rollover, schema, toTeamConfig,
 } from '@tomato/db';
 import { ApiError, newUlid, type Period } from '@tomato/shared';
 import { and, asc, count, desc, eq, inArray, isNull, lt } from '@tomato/db';
@@ -232,6 +232,14 @@ export async function getRun(id: string) {
 }
 export type RunDetail = NonNullable<Awaited<ReturnType<typeof getRun>>>;
 
+/** Runs are paid by this team, so a run can only use what the team may use. */
+const EVAL_TEAM = 'team_eval_runner';
+export async function evalModels(): Promise<{ usable: string[]; blocked: string[] }> {
+  const [catalogue, [team]] = await Promise.all([loadCatalogue(db()), db().select({ allowed: teams.allowedProviders }).from(teams).where(eq(teams.id, EVAL_TEAM))]);
+  const may = (provider: string) => catalogue.mayUse(team?.allowed ?? null, provider);
+  return { usable: catalogue.policyModels.filter((m) => may(m.provider)).map((m) => m.id), blocked: catalogue.policyModels.filter((m) => !may(m.provider)).map((m) => m.id) };
+}
+
 export async function startRun(
   input: { dataset_id: string; prompt_id: string; versions: number[]; models: string[] },
   actor: Actor,
@@ -241,6 +249,9 @@ export async function startRun(
     db().select({ v: promptVersions.version }).from(promptVersions).where(eq(promptVersions.promptId, input.prompt_id)),
     db().select({ id: prompts.id }).from(prompts).where(eq(prompts.id, input.prompt_id)),
   ]);
+  const { blocked } = await evalModels();
+  const refused = input.models.filter((m) => blocked.includes(m));
+  if (refused.length) throw new ApiError('invalid_request', `The eval-runner team may not use ${refused.join(', ')}. Allow the provider in the settings of that team`, { param: 'models' });
   const caseCount = cases[0]?.n ?? 0;
   if (!prompt.length) throw new ApiError('prompt_not_found', 'No prompt with that id');
   if (caseCount === 0) throw new ApiError('invalid_request', 'That dataset does not exist or has no cases', { param: 'dataset_id' });

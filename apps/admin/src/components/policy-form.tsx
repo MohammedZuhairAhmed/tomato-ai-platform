@@ -1,0 +1,338 @@
+'use client';
+import type { PolicyDefinition } from '@tomato/shared';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import type { PolicyView, Preview } from '@/lib/policies.ts';
+import { useSend } from './client.ts';
+import { Badge, Card, fmtMs } from './ui.tsx';
+import { FormError } from './widgets.tsx';
+
+interface Model {
+  id: string;
+  provider: string;
+}
+type Kind = PolicyDefinition['kind'];
+const WEIGHTS = [
+  ['cost', 'Cost'],
+  ['speed', 'Speed'],
+  ['quality', 'Quality'],
+] as const;
+
+export function PolicyForm({ policy, models, role }: { policy: PolicyView | null; models: Model[]; role: string }) {
+  const d = policy?.definition;
+  const limited = d && d.kind !== 'split' ? d : null;
+  const { send, busy, error } = useSend();
+  const router = useRouter();
+  const [name, setName] = useState(policy?.name ?? '');
+  const [description, setDescription] = useState(policy?.description ?? '');
+  const [kind, setKind] = useState<Kind>(d?.kind ?? 'ordered');
+  const [list, setList] = useState<string[]>(limited?.models ?? []);
+  /** Only for weighted policies: a fixed order always has a list. */
+  const [every, setEvery] = useState(d?.kind !== 'scored' || d.models === null);
+  const [weights, setWeights] = useState(d?.kind === 'scored' ? d.weights : { cost: 50, speed: 25, quality: 25 });
+  const [others, setOthers] = useState(d?.others ?? true);
+  const [usd, setUsd] = useState(limited?.max_usd_per_m?.toString() ?? '');
+  const [ms, setMs] = useState(limited?.max_first_byte_ms?.toString() ?? '');
+  const [arms, setArms] = useState(() => (d?.kind === 'split' ? { a: d.arms[0].model, b: d.arms[1].model, percent: d.arms[0].percent } : { a: models[0]?.id ?? '', b: models[1]?.id ?? '', percent: 80 }));
+
+  const sum = weights.cost + weights.speed + weights.quality;
+  const needsList = kind === 'ordered' || (kind === 'scored' && !every);
+  const limits = { others, max_usd_per_m: usd === '' ? null : Number(usd), max_first_byte_ms: ms === '' ? null : Number(ms) };
+  const definition: PolicyDefinition =
+    kind === 'split'
+      ? { kind, arms: [{ model: arms.a, percent: arms.percent }, { model: arms.b, percent: 100 - arms.percent }], others }
+      : kind === 'ordered'
+        ? { kind, models: list, ...limits }
+        : { kind, weights, models: every ? null : list, ...limits };
+  const problem = needsList && list.length === 0 ? 'Choose at least one model.' : kind === 'scored' && sum !== 100 ? `The weights add up to ${sum}. They must add up to 100.` : kind === 'split' ? splitProblem(arms) : null;
+  const locked = role === 'viewer';
+
+  const move = (i: number, by: number) => {
+    const next = [...list];
+    next.splice(i + by, 0, ...next.splice(i, 1));
+    setList(next);
+  };
+  const save = async () => {
+    const body = { name: name.trim(), description: description.trim(), definition };
+    if (policy) await send('PATCH', `/api/admin/policies/${policy.id}`, { ...body, expected_revision: policy.revision }, 'Policy saved. It applies in about a second');
+    else {
+      const made = await send<{ policy: { id: string } }>('POST', '/api/admin/policies', body, 'Policy created');
+      if (made) router.push(`/policies/${made.policy.id}`);
+    }
+  };
+
+  return (
+    <div className="grid2">
+      <Card title="Settings">
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!problem) void save();
+          }}
+        >
+          <fieldset disabled={locked || busy} className="stack">
+            <label className="field">
+              <span>Name</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={64} pattern="[a-z0-9][a-z0-9._\-]*" placeholder="e.g. support-first" />
+              <span className="muted small">Small letters, digits, dot, dash and underscore. Shown in traces and response headers.</span>
+            </label>
+            <label className="field">
+              <span>Description (optional)</span>
+              <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
+            </label>
+            <label className="field">
+              <span>Kind</span>
+              <select value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
+                <option value="ordered">Fixed order of models</option>
+                <option value="scored">Weighted mix of cost, speed and quality</option>
+                <option value="split">A/B test of two models</option>
+              </select>
+            </label>
+            {kind === 'split' && <Arms arms={arms} models={models} change={setArms} />}
+            {kind === 'scored' && (
+              <div className="field" role="group" aria-label="Weights">
+                <span>Weights, together 100</span>
+                <div className="fields">
+                  {WEIGHTS.map(([key, label]) => (
+                    <label className="field" key={key}>
+                      <span>{label}</span>
+                      <input type="number" min={0} max={100} step={1} required value={weights[key]} onChange={(e) => setWeights({ ...weights, [key]: Number(e.target.value) })} />
+                    </label>
+                  ))}
+                </div>
+                <label className="check">
+                  <input type="checkbox" checked={every} onChange={(e) => setEvery(e.target.checked)} />
+                  <span>Compare every model the team may use</span>
+                </label>
+              </div>
+            )}
+            {needsList && <ModelList list={list} models={models} ordered={kind === 'ordered'} max={kind === 'ordered' ? 10 : 50} change={setList} move={move} />}
+            {kind !== 'split' && (
+              <>
+            <div className="fields">
+              <label className="field">
+                <span>Price limit, USD per million tokens</span>
+                <input type="number" min={0.0001} step="any" value={usd} onChange={(e) => setUsd(e.target.value)} placeholder="no limit" />
+              </label>
+              <label className="field">
+                <span>Wanted first byte within (ms)</span>
+                <input type="number" min={1} max={60000} step={1} value={ms} onChange={(e) => setMs(e.target.value)} placeholder="no limit" />
+              </label>
+            </div>
+            <p className="muted small">The price counts 3 input tokens for 1 output token. A dearer model is never used. The time is a wish: if no model meets it, it is ignored.</p>
+              </>
+            )}
+            <label className="check">
+              <input type="checkbox" checked={others} onChange={(e) => setOthers(e.target.checked)} />
+              <span>
+                Then try all other models the team may use
+                <br />
+                <span className="muted small">Cheapest first, after the policy's own. Keeps the team running when these models fail.</span>
+              </span>
+            </label>
+          </fieldset>
+          <FormError error={error} />
+          {locked ? (
+            <p className="muted small">The viewer role can read this but not change it.</p>
+          ) : (
+            <div className="row">
+              <button type="submit" className="primary" disabled={busy || problem !== null}>
+                {policy ? 'Save policy' : 'Create policy'}
+              </button>
+              {problem && <span className="muted small">{problem}</span>}
+            </div>
+          )}
+        </form>
+      </Card>
+      <PreviewCard definition={problem ? null : definition} />
+    </div>
+  );
+}
+
+interface ArmValues {
+  a: string;
+  b: string;
+  /** Of the first model. The second gets the rest. */
+  percent: number;
+}
+const splitProblem = ({ a, b, percent }: ArmValues): string | null =>
+  !a || !b ? 'Choose two models.' : a === b ? 'Choose two different models.' : !Number.isInteger(percent) || percent < 1 || percent > 99 ? 'The share is a whole number from 1 to 99.' : null;
+
+function Arms({ arms, models, change }: { arms: ArmValues; models: Model[]; change: (a: ArmValues) => void }) {
+  const select = (side: 'a' | 'b', label: string) => (
+    <label className="field">
+      <span>{label}</span>
+      <select value={arms[side]} onChange={(e) => change({ ...arms, [side]: e.target.value })}>
+        {!models.some((m) => m.id === arms[side]) && <option value={arms[side]}>{arms[side] || 'Choose a model'} (off or removed)</option>}
+        {models.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.id} ({m.provider})
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <div className="field" role="group" aria-label="The two sides">
+      <div className="fields">
+        {select('a', 'Model A')}
+        {select('b', 'Model B')}
+        <label className="field">
+          <span>Share of A in percent</span>
+          <input type="number" min={1} max={99} step={1} required value={arms.percent} onChange={(e) => change({ ...arms, percent: Number(e.target.value) })} />
+        </label>
+      </div>
+      <span className="muted small">
+        B gets the other {100 - arms.percent} percent. A caller stays on one side. Only requests that both models could answer are compared.
+      </span>
+    </div>
+  );
+}
+
+function ModelList({ list, models, ordered, max, change, move }: { list: string[]; models: Model[]; ordered: boolean; max: number; change: (l: string[]) => void; move: (i: number, by: number) => void }) {
+  const left = models.filter((m) => !list.includes(m.id));
+  const providerOf = (id: string) => models.find((m) => m.id === id)?.provider;
+  return (
+    <div className="field" role="group" aria-label="Models">
+      <span>{ordered ? 'Models, first choice on top' : 'Models to compare'}</span>
+      {list.length > 0 && (
+        <ol className="models">
+          {list.map((id, i) => (
+            <li key={id}>
+              <span className="wrap">
+                {id} <span className="muted small">{providerOf(id) ?? 'off or removed'}</span>
+              </span>
+              <span className="row">
+                {ordered && (
+                  <>
+                    <button type="button" disabled={i === 0} aria-label={`Move ${id} up`} onClick={() => move(i, -1)}>
+                      ↑
+                    </button>
+                    <button type="button" disabled={i === list.length - 1} aria-label={`Move ${id} down`} onClick={() => move(i, 1)}>
+                      ↓
+                    </button>
+                  </>
+                )}
+                <button type="button" aria-label={`Remove ${id}`} onClick={() => change(list.filter((x) => x !== id))}>
+                  Remove
+                </button>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {left.length > 0 && list.length < max && (
+        <select aria-label="Add a model" value="" onChange={(e) => e.target.value && change([...list, e.target.value])}>
+          <option value="">Add a model…</option>
+          {left.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.id} ({m.provider})
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
+/** Asks the server a moment after the last change. The order comes from the function the gateways use. */
+function PreviewCard({ definition }: { definition: PolicyDefinition | null }) {
+  const [state, setState] = useState<{ preview: Preview | null; error: string | null }>({ preview: null, error: null });
+  const body = definition && JSON.stringify({ definition });
+  useEffect(() => {
+    if (!body) return;
+    const stop = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/admin/policies/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: stop.signal });
+        const data = (await res.json()) as { preview?: Preview; error?: { message: string } };
+        setState({ preview: data.preview ?? null, error: data.error?.message ?? null });
+      } catch {
+        if (!stop.signal.aborted) setState({ preview: null, error: 'The preview could not be loaded' });
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      stop.abort();
+    };
+  }, [body]);
+  const p = body ? state.preview : null;
+  return (
+    <Card title="The order right now" flush>
+      {!body && <p className="empty">Finish the settings to see the order.</p>}
+      {body && !state.preview && !state.error && <p className="empty">Loading…</p>}
+      {body && state.error && (
+        <p className="note bad" role="alert" style={{ margin: 14 }}>
+          {state.error}
+        </p>
+      )}
+      {p && <PreviewTable p={p} />}
+    </Card>
+  );
+}
+
+function PreviewTable({ p }: { p: Preview }) {
+  return (
+    <>
+      {p.order.length === 0 && <p className="empty">No model is left. Choose other models or a higher price limit.</p>}
+      {p.one_provider && (
+        <p className="note warn" style={{ margin: 14 }}>
+          Every model here belongs to one provider, so there is no fallback when that provider is down.
+        </p>
+      )}
+      {p.speed_ignored && (
+        <p className="note warn" style={{ margin: 14 }}>
+          No model is as fast as wanted, so the wish is ignored right now.
+        </p>
+      )}
+      {p.order.length > 0 && (
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th className="r">USD per M</th>
+                <th className="r">First byte</th>
+                <th className="r">Quality</th>
+                <th className="r">Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              {p.order.map((m, i) => (
+                <tr key={m.id}>
+                  <th scope="row">
+                    {i + 1}. {m.id} {!m.own && <Badge>other</Badge>}
+                    <div className="muted small">{m.provider}</div>
+                  </th>
+                  <td className="r num">{Number(m.usd.toFixed(4))}</td>
+                  <td className="r nw">
+                    {fmtMs(m.ms)}
+                    <div className="muted small">{m.measured ? 'measured' : 'expected'}</div>
+                  </td>
+                  <td className="r num">{m.quality}</td>
+                  <td className="r num">{m.score === null ? '–' : m.score.toFixed(3)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {p.left_out.length > 0 && (
+        <div className="body stack">
+          <h3 className="small">Left out</h3>
+          <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
+            {p.left_out.map((m) => (
+              <li key={m.id}>
+                <b>{m.id}</b>: {m.reason}.
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="muted small" style={{ padding: '0 14px 14px' }}>
+        For a team without its own list of providers. A provider that is down is skipped at the time of the request.
+      </p>
+    </>
+  );
+}

@@ -150,11 +150,14 @@ export interface CallContext {
   pace: Pace;
   cache: PromptCache;
   fault?: Fault | undefined;
+  /** Plays a server that never says what a call used. */
+  noUsage?: boolean;
 }
 
-export async function openaiChat({ body, key, res, pace, cache, fault }: CallContext): Promise<void> {
+export async function openaiChat({ body, key, res, pace, cache, fault, noUsage }: CallContext): Promise<void> {
   const limit = typeof body.max_completion_tokens === 'number' ? body.max_completion_tokens : 128_000;
   const out = fit(answer(toAsk(body)), THINKING_TOKENS[effortOf(body)] ?? 0, limit);
+  cutAtStop(out, body.stop);
   const finish = out.cut ? 'length' : out.calls.length > 0 ? 'tool_calls' : 'stop';
   const usage = usageOf(body, out, cache, key);
   const calls = out.calls.map((c) => ({ id: newId('call_'), type: 'function', function: { name: c.name, arguments: c.args } }));
@@ -164,7 +167,7 @@ export async function openaiChat({ body, key, res, pace, cache, fault }: CallCon
   if (body.stream !== true) {
     const content = calls.length > 0 && out.text === '' ? null : out.text;
     const message = { role: 'assistant', content, refusal: null, annotations: [], ...(calls.length > 0 && { tool_calls: calls }) };
-    sendJson(res, 200, { ...base, object: 'chat.completion', choices: [{ index: 0, message, logprobs: null, finish_reason: finish }], usage }, headers);
+    sendJson(res, 200, { ...base, object: 'chat.completion', choices: [{ index: 0, message, logprobs: null, finish_reason: finish }], ...(noUsage ? {} : { usage }) }, headers);
     return;
   }
 
@@ -191,11 +194,17 @@ export async function openaiChat({ body, key, res, pace, cache, fault }: CallCon
     for (const piece of pieces(c.function.arguments)) delta({ tool_calls: [{ index, function: { arguments: piece } }] });
   });
   delta({}, finish);
-  if (options.include_usage === true) push([], usage);
+  if (options.include_usage === true && !noUsage) push([], usage);
   events.push('data: [DONE]\n\n');
 
   const midStreamError = `data: ${JSON.stringify({ error: { message: 'The server had an error while processing your request. Sorry about that!', type: 'server_error', param: null, code: null } })}\n\n`;
   await sendEvents(res, events, pace, headers, fault?.mode === 'break_stream' ? 'socket' : fault?.mode === 'stream_error' ? midStreamError : undefined);
+}
+
+/** Only for added providers: OpenAI's own models refuse `stop`. */
+function cutAtStop(out: Output, stop: unknown): void {
+  const at = [stop].flat().flatMap((s) => (typeof s === 'string' && s && out.text.includes(s) ? [out.text.indexOf(s)] : []));
+  if (at.length) out.text = out.text.slice(0, Math.min(...at));
 }
 
 export function openaiEmbeddings({ body, res }: CallContext): void {

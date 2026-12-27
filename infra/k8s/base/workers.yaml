@@ -24,7 +24,15 @@ spec:
           image: tomato/worker:local
           ports: [{ name: health, containerPort: 9201 }]
           envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
-          env: [{ name: WORKER_ROLES, value: 'budget,outbox,maintenance' }]
+          # Only the gateways may have these, and every pod gets the whole secret.
+          env:
+            - { name: WORKER_ROLES, value: 'budget,outbox,maintenance' }
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
+            - { name: INTERNAL_TOKEN, value: '' }
           startupProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 2, failureThreshold: 30 }
           readinessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 10, failureThreshold: 6 }
@@ -50,7 +58,15 @@ spec:
           image: tomato/worker:local
           ports: [{ name: health, containerPort: 9201 }]
           envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
-          env: [{ name: WORKER_ROLES, value: traces }]
+          # Only the gateways may have these, and every pod gets the whole secret.
+          env:
+            - { name: WORKER_ROLES, value: traces }
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
+            - { name: INTERNAL_TOKEN, value: '' }
           startupProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 2, failureThreshold: 30 }
           readinessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: health }, periodSeconds: 10, failureThreshold: 6 }

@@ -84,7 +84,12 @@ export class GroupConsumer {
     const max = this.o.maxBatch ?? 200;
     const wait = this.o.maxWaitMs ?? 1000;
     while (!this.stopped) {
-      if (state.waiting) await this.takePartitions(c, state, state.waiting);
+      if (state.waiting && !(await this.takePartitions(c, state, state.waiting))) {
+        // Nothing is assigned yet, so this returns no messages, but Kafka only tells us about a rebalance
+        // while we read. Then try again: the loop below would wait for a message that cannot come.
+        await consumeBatch(c, 1);
+        continue;
+      }
       const { generation } = state;
       const batch: Message[] = [];
       let deadline = Number.POSITIVE_INFINITY;
@@ -100,16 +105,21 @@ export class GroupConsumer {
     }
   }
 
-  private async takePartitions(c: KafkaConsumer, state: Assignment, parts: Partition[]): Promise<void> {
+  /** False when the partitions are not taken yet and the caller has to try again. */
+  private async takePartitions(c: KafkaConsumer, state: Assignment, parts: Partition[]): Promise<boolean> {
+    const { generation } = state;
     try {
       const saved = this.o.loadOffsets ? await this.o.loadOffsets(parts) : null;
+      // A rebalance came while the offsets were loading. These partitions are out of date.
+      if (state.generation !== generation) return false;
       // -2 = earliest; -1000 = the group's committed offset, or auto.offset.reset without one.
       c.assign(parts.map((p, i) => ({ ...p, offset: saved ? (saved[i] ?? -2) : -1000 })));
       state.waiting = null;
+      return true;
     } catch (e) {
-      // `waiting` is still set, so the next round tries again.
       this.o.onError?.(e as Error);
       await sleep(1000, this.abort.signal);
+      return false;
     }
   }
 

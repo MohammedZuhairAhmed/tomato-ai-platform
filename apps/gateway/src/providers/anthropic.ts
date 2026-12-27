@@ -4,7 +4,7 @@ import {
 } from '@tomato/shared';
 import type { Agent } from 'undici';
 import { toClaudeSchema } from './claude-schema.ts';
-import { asProviderError, baseUrl, post, type ProviderResponse, readSse } from './http.ts';
+import { asProviderError, baseUrl, post, readJson, readSse, type ProviderResponse } from './http.ts';
 import { type CallOptions, type FaultKind, type ProviderAdapter, ProviderError } from './types.ts';
 
 const DEFAULT_MAX_TOKENS = 4096;
@@ -209,7 +209,7 @@ export class AnthropicAdapter implements ProviderAdapter {
 
   async chat(req: ChatRequest, model: ModelInfo, opts: CallOptions): Promise<ChatResult> {
     const res = await this.send(toClaudeBody(req, model, false), opts);
-    const raw = (await res.body.json().catch((e: unknown) => {
+    const raw = (await readJson(res).catch((e: unknown) => {
       throw asProviderError(e, opts.signal);
     })) as ClaudeResponse;
     if (!Array.isArray(raw.content) || !raw.usage) throw new ProviderError('unavailable', 'Anthropic returned an incomplete answer');

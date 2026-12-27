@@ -3,6 +3,7 @@
  *
  *   pnpm loadtest                                  50 streams at a time, 2 x 250 in total
  *   CONCURRENCY=100 TOTAL=1000 pnpm loadtest
+ *   LOAD_KEY=tmt_... LOAD_MODEL=auto pnpm loadtest  with a team of your own, for example on a custom policy
  *   RAMP_MS=0 pnpm loadtest                        all streams start in the same instant, and stay in step
  *
  * Needs the running system with the provider stand-in and EVAL_HOOKS_ENABLED=true. It measures twice:
@@ -22,7 +23,7 @@ const CONCURRENCY = envNum('CONCURRENCY', 50);
 const TOTAL = envNum('TOTAL', 250);
 /** Streams start spread over this time, as users would. */
 const RAMP_MS = envNum('RAMP_MS', 3000);
-const MODEL = 'gpt-6-luna';
+const MODEL = envStr('LOAD_MODEL', 'gpt-6-luna');
 
 interface Sample {
   ttfb: number;
@@ -41,7 +42,7 @@ async function oneStream(url: string, key: string, extra: object): Promise<Sampl
   const res = await fetch(url, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, stream: true, stream_options: { include_usage: true }, messages: [{ role: 'user', content: `Write 100 words about delivery question ${word()} ${word()}` }], ...extra }),
+    body: JSON.stringify({ model: url === direct.url ? 'gpt-6-luna' : MODEL, stream: true, stream_options: { include_usage: true }, messages: [{ role: 'user', content: `Write 100 words about delivery question ${word()} ${word()}` }], ...extra }),
   });
   let ttfb = 0;
   let tail = '';
@@ -67,8 +68,11 @@ async function run(url: string, key: string, total: number, extra: object = {}):
   return { samples, seconds: (performance.now() - started) / 1000 };
 }
 
-const hook = await fetch(`${GATEWAY}/api/eval/team`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rpm: 2000, budget_inr: 1000 }) });
-const { api_key: key } = (await hook.json()) as { api_key: string };
+async function testTeam(): Promise<string> {
+  const hook = await fetch(`${GATEWAY}/api/eval/team`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rpm: 2000, budget_inr: 1000 }) });
+  return ((await hook.json()) as { api_key: string }).api_key;
+}
+const key = process.env.LOAD_KEY || (await testTeam());
 const direct = { url: `${STANDIN}/chat/completions`, extra: { reasoning_effort: 'none' } };
 const gateway = `${GATEWAY}/v1/chat/completions`;
 

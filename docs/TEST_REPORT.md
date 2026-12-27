@@ -1,7 +1,10 @@
 # Test report
 
-Ten rounds of testing:
+Thirteen rounds of testing:
 
+- **27 December 2026, on a Mac with Docker and on GitHub.** Everything of that day in one release. Section "Release of 27 December".
+- **27 December 2026, on a Mac with Docker and on GitHub.** A/B routing and shadow traffic. Section "A/B routing and shadow traffic".
+- **27 December 2026, on a Mac with Docker and on GitHub.** Custom policies, sealed key pools and providers from the admin app. Section "Policies, key pools and providers".
 - **25 December 2026, on AWS.** The first deployment, checked from the internet. Section "Live on AWS".
 - **24 December 2026, night, on Linux without Docker.** The changes from the Mac merged, one more cache rule, and every suite again. Section "Merged code".
 - **24 December 2026, evening, on a Mac with Docker.** The cache threshold, combinations of settings, and every suite on the result. Section "Tuning".
@@ -12,6 +15,81 @@ Ten rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Release of 27 December
+
+The six changes of the day merged into one branch: policies and providers, A/B routing and shadow traffic, two fixes for outages, purging all caches, and cleaned up notes. **The provider stand-in answered, and nothing of this ran on AWS.**
+
+| Checked | Result |
+|---|---|
+| Unit, integration, end to end, failures | 617, 181, 223 and 11, all passed |
+| `pnpm check:kafka`, `scripts/smoke.sh`, CI on GitHub | 6 of 6, 22 of 22, all jobs green |
+| Upgrade from `2dcf344` with traffic, one gateway at a time as in `deploy.sh`, three times | 911 of 914 requests got a 200. Two 503 came while the provider stand-in itself was restarted. One came while the second gateway was replaced, and its cause is not known: it did not come back in the third upgrade or in 8 more replacements under traffic. No team setting changed its value |
+| Back to `2dcf344` on the same data | 40 of 40 requests answered, smoke test 22 of 22 |
+| Load, 500 streams each: plain, A/B test, shadow test at 100% | No failures, p95 of the added time 13.1, 12.2 and 12.1 ms |
+
+**Found on the way:** both Redis servers listened on the same port. When they restarted together they could swap addresses, and one gateway stayed connected to the cache. What it spent was missing in the shared counter until its next restart, so a team could have passed its budget. The ledger was right. `2dcf344` has the same setup. The cache now has a port of its own, so the wrong server refuses the connection, and a new failure test compares what each gateway spends with the shared counter. The swap itself came once and could not be repeated in 11 forced swaps.
+
+## A/B routing and shadow traffic, 27 December 2026
+
+Decisions D29 and D30, on top of the section below. **The provider stand-in answered, no real model was called.** Nothing of this ran on AWS.
+
+| Suite | Result |
+|---|---|
+| Unit | 609 of 609 |
+| Integration, in Docker | 180 of 180 |
+| End to end, in Docker | 222 of 222, none skipped. The full run before it had 2 failures, see below |
+| `pnpm check:kafka`, `scripts/smoke.sh` | 6 of 6, 22 of 22 |
+| Failures, in Docker | 10 of 10 |
+| CI on GitHub, Node 22 | All jobs green, failure tests included |
+| New worker with older gateways, and the worker of `2dcf344` with new gateways, by hand, before the last fixes | 30 of 30 requests charged and traced in both |
+| Back to `2dcf344` with a team on an A/B test and a shadow test running, by hand | 40 of 40 requests answered and charged. The team on the A/B test gets the order of `fastest`: the same requests cost 28 times more. End such tests before going back |
+
+**Load** (`pnpm loadtest`, 500 streams, 50 at a time, two runs each, in turns), overhead of the gateway:
+
+| Team | p50 | p95 | p99 |
+|---|---|---|---|
+| Plain | 5.9, 7.5 | 14.3, 16.9 | 23.0, 26.3 ms |
+| On an A/B test | 6.6, 7.3 | 15.8, 17.9 | 64.3, 29.4 ms |
+| Shadow test at 100% | 6.2, 6.9 | 15.0, 15.8 | 40.1, 24.4 ms |
+
+No stream failed. **Of 1,600 copies, 392 ran and 1,208 were skipped,** because only 10 run at a time on each gateway. That is on purpose: at such load the report covers a part of the requests, and the page shows how many.
+
+With a stand-in that answers in about 5 ms the gateways get far more requests per second. Nothing failed there either, but the p95 was 68 to 163 ms in twelve runs, for plain teams (68 to 101) as well. The old version was not measured at that speed.
+
+**Two failures in the first full run.** One was a wrong expectation in a new test. The other, the rate limit of a candidate, depends on a free machine: lint, types and unit tests ran at the same time, one gateway took Redis for away for a moment and skipped its copies as intended, so it never met the rate limit that the test needs. It passed in the next full run and twice on GitHub.
+
+**Not tested:** real providers, so nothing is known about the quality or the real price of a candidate. A shadow test while Redis is away and one that reaches its end date have unit tests only.
+
+## Policies, key pools and providers, 27 December 2026
+
+Decisions D26 to D28. **The provider stand-in answered, no real model was called.** Nothing of this ran on AWS.
+
+| Suite | Result |
+|---|---|
+| Unit | 544 of 544 (425 before) |
+| Integration, in Docker | 154 of 154 |
+| End to end, in Docker | 198 of 198, none skipped (137 before) |
+| `pnpm check:kafka`, `scripts/smoke.sh` | 6 of 6, 22 of 22 |
+| Failures, in Docker | 10 of 10 (8 before), after one test was moved, see below |
+| CI on GitHub, Node 22 | All jobs green, failure tests included |
+| Upgrade from `2dcf344` on the same data, one gateway at a time | 236 of 236 requests during it got a 200. No setting of a team changed |
+| Back to `2dcf344` on the new database | Starts and answers, smoke test 22 of 22. A team on a custom policy still gets answers. The old code orders its models as `fastest` |
+| The full key of a test provider | Not found in Postgres, Kafka, both Redis, ClickHouse, any container log or any answer of the admin API |
+
+**Load** (`pnpm loadtest`, 500 streams, 50 at a time, on a Mac that did other work too), overhead of the gateway:
+
+| Version | p50 | p95 | p99 |
+|---|---|---|---|
+| `2dcf344`, two runs | 6.8, 5.6 | 21.6, 13.6 | 241.2, 21.0 ms |
+| New | 6.0 | 12.8 | 17.3 ms |
+| New, with 10 more providers of 5 models each and a weighted policy, two runs | 6.2, 6.9 | 12.8, 13.2 | 18.7, 24.1 ms |
+
+**Not every run was that good.** The first run of the new version had 128 of 500 streams refused by the overload guard, all within 4.4 seconds. So both versions were started fresh again and again: the old one had refused streams in 2 of 9 such runs (133 of 500, 52 of 300), the new one in 3 of 11 (27, 22 and 55 of 500), and single runs of both had a p95 far above 50 ms. Another set of containers and image builds ran on the same Mac in part of that time. Measured in turns, quiet runs needed 10.8 and 11.0 seconds of CPU per gateway on the old version and 11.8 to 12.1 on the new one. The new one had 50 more models to read from Redis every second in these runs. **This Mac cannot show more than that: no difference beyond the noise in the added time, and up to a tenth more CPU with 50 more models.**
+
+**Found on the way:** the worker could stop charging when Kafka restarted and Postgres went away a few seconds later, until it was restarted. Nothing was lost, the events waited in Kafka. `2dcf344` does it too (1 of 4 tries). The new test for stored keys had put these two outages next to each other, so it was moved. The fix is a change of its own.
+
+**Not tested:** real providers behind this (keys, checks and prices were tried with the stand-in only), Kubernetes beyond rendering the files, and a provider that changes its DNS name to a private address while it is in use (tried with a name that points to this computer from the start).
 
 ## Live on AWS, 25 December 2026
 
@@ -362,10 +440,10 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 | M8 | Refund agent through the gateway, traces visible | Passed | `e2e/platform`; `agent.int`: pays once when called ten times at once |
 | G1 | Admin app | Passed | `admin.int`, 21 tests over its API and pages |
 | G2 | 50 streams, overhead p95 under 50 ms | Passed | Numbers below |
-| G3 | Shadow traffic | Not built | |
+| G3 | Shadow traffic | Built on 27 December, see the top of this page | |
 | Bonus | MCP server | Passed | `e2e/mcp`: answers "which team spent the most yesterday?" |
 | Bonus | Hindi personal data | Passed | `shared/test/pii`: Devanagari digits, dictated digit words |
-| Bonus | A/B routing with online metrics | Not built | |
+| Bonus | A/B routing with online metrics | Built on 27 December, see the top of this page | |
 | Engineering | Tests, docs, load test | Passed | |
 | Engineering | Deployment | Not built | Files exist, nothing is deployed |
 

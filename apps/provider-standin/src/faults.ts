@@ -1,13 +1,14 @@
 import { type Json, isObject } from './json.ts';
 
-export type Provider = 'openai' | 'anthropic';
-export type Route = 'chat' | 'embeddings';
+/** `openai`, `anthropic`, or the id of a provider that an admin added. */
+export type Provider = string;
+export type Route = 'chat' | 'embeddings' | 'models';
 
 export const MODES = ['error', 'timeout', 'slow', 'break_stream', 'stream_error', 'bad_key', 'no_credit', 'rate_limit', 'model_not_found'] as const;
 export type Mode = (typeof MODES)[number];
 
 export interface Fault {
-  provider: Provider | 'all';
+  provider: Provider;
   mode: Mode;
   /** HTTP status for `error` and `no_credit`. */
   status?: number;
@@ -33,7 +34,7 @@ export class FaultBoard {
     // A typo such as "retry_after" must not silently test nothing.
     const unknown = Object.keys(body).find((k) => !FIELDS.has(k));
     if (unknown) return `unknown field "${unknown}", use: ${[...FIELDS].join(', ')}`;
-    if (!['openai', 'anthropic', 'all'].includes(String(body.provider))) return 'provider must be openai, anthropic or all';
+    if (!/^[a-z][a-z0-9-]{1,30}$/.test(String(body.provider))) return 'provider must be openai, anthropic, all or the id of an added provider';
     if (body.mode !== 'ok' && !MODES.includes(body.mode as Mode)) return `mode must be ok, ${MODES.join(', ')}`;
     for (const name of ['status', 'count', 'delay_ms', 'retry_after_s']) {
       if (body[name] !== undefined && typeof body[name] !== 'number') return `${name} must be a number`;

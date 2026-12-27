@@ -48,7 +48,7 @@ export async function runTurn(
   signal: AbortSignal,
 ): Promise<TurnResult> {
   const { config, tools, traces } = deps;
-  const session = new GatewaySession(config.promptName, config.variables, input.promptVersion);
+  const session = new GatewaySession(config.promptName, config.variables, input.promptVersion, input.conversationId);
   const spans: AgentSpan[] = [];
   const used: ToolUse[] = [];
   const startMs = Date.now();
