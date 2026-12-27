@@ -119,7 +119,9 @@ const caps = modelCapsSchema.omit({ forcedToolChoice: true, alwaysThinks: true }
 const usd = z.number().min(0).max(10_000);
 const price = z.strictObject({ input: usd, output: usd, cached: usd.optional(), cache_write: usd.optional() });
 const providerFields = { name: text(60), base_url: z.string().trim().min(1).max(300), settings: providerSettingsSchema.strict() };
-export const createProviderBody = z.strictObject({ id: text(31), ...providerFields, settings: providerFields.settings.default({}) });
+/** Only an id: a provider of the list. With an address: only where CUSTOM_PROVIDERS is on. */
+export const createProviderBody = z.strictObject({ id: text(31), ...providerFields }).partial({ name: true, base_url: true, settings: true });
+export const revisionBody = z.strictObject({ expected_revision: z.number().int() });
 const teamIds = z.array(text(100)).max(500).default([]);
 export const patchProviderBody = z
   .strictObject({ ...providerFields, access: z.enum(['chosen', 'all']), enabled: z.boolean(), teams: z.strictObject({ add: teamIds, remove: teamIds }) })

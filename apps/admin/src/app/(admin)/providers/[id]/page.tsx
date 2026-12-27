@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { AccessForm, DeleteProvider, Models, ProviderSettingsForm, ProviderSwitch, Steps } from '@/components/provider-forms.tsx';
+import { AccessForm, DeleteProvider, ListedSettings, Models, ProviderSettingsForm, ProviderSwitch, Steps } from '@/components/provider-forms.tsx';
 import { KeyPool } from '@/components/provider-keys.tsx';
 import { Badge } from '@/components/ui.tsx';
 import { AutoRefresh } from '@/components/widgets.tsx';
@@ -37,14 +37,15 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
           {added && <DeleteProvider p={p} admin={admin} />}
         </div>
       </div>
-      {added && <Steps p={p} />}
+      {added && (p.allowed ? <Steps p={p} /> : <p className="note warn">This provider is not on the list of providers, so nothing is sent to it on this server. You can delete it.</p>)}
       <KeyPool provider={p} admin={admin} ready={keyStorageReady()} />
       {added && (
         <>
           <Models p={p} admin={admin} />
           <div className="grid2">
+            {p.list && <ListedSettings p={p} />}
             {/* A new key when saved values change, so a form never keeps showing an outdated one. */}
-            <ProviderSettingsForm key={JSON.stringify([p.name, p.base_url, p.settings])} p={p} admin={admin} />
+            {!p.list && <ProviderSettingsForm key={JSON.stringify([p.name, p.base_url, p.settings])} p={p} admin={admin} />}
             <AccessForm key={JSON.stringify([p.access, p.teams])} p={p} all={choices} admin={admin} />
           </div>
         </>

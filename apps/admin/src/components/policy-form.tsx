@@ -1,5 +1,6 @@
 'use client';
 import type { PolicyDefinition } from '@tomato/shared';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { PolicyView, Preview } from '@/lib/policies.ts';
@@ -11,6 +12,7 @@ interface Model {
   id: string;
   provider: string;
 }
+type Later = Model & { reason: string };
 type Kind = PolicyDefinition['kind'];
 const WEIGHTS = [
   ['cost', 'Cost'],
@@ -18,7 +20,7 @@ const WEIGHTS = [
   ['quality', 'Quality'],
 ] as const;
 
-export function PolicyForm({ policy, models, role }: { policy: PolicyView | null; models: Model[]; role: string }) {
+export function PolicyForm({ policy, models, later, role }: { policy: PolicyView | null; models: Model[]; later: Later[]; role: string }) {
   const d = policy?.definition;
   const limited = d && d.kind !== 'split' ? d : null;
   const { send, busy, error } = useSend();
@@ -89,7 +91,7 @@ export function PolicyForm({ policy, models, role }: { policy: PolicyView | null
                 <option value="split">A/B test of two models</option>
               </select>
             </label>
-            {kind === 'split' && <Arms arms={arms} models={models} change={setArms} />}
+            {kind === 'split' && <Arms arms={arms} models={models} later={later} change={setArms} />}
             {kind === 'scored' && (
               <div className="field" role="group" aria-label="Weights">
                 <span>Weights, together 100</span>
@@ -107,7 +109,8 @@ export function PolicyForm({ policy, models, role }: { policy: PolicyView | null
                 </label>
               </div>
             )}
-            {needsList && <ModelList list={list} models={models} ordered={kind === 'ordered'} max={kind === 'ordered' ? 10 : 50} change={setList} move={move} />}
+            {needsList && <ModelList list={list} models={models} later={later} ordered={kind === 'ordered'} max={kind === 'ordered' ? 10 : 50} change={setList} move={move} />}
+            {(needsList || kind === 'split') && <NotYet later={later} />}
             {kind !== 'split' && (
               <>
             <div className="fields">
@@ -159,7 +162,7 @@ interface ArmValues {
 const splitProblem = ({ a, b, percent }: ArmValues): string | null =>
   !a || !b ? 'Choose two models.' : a === b ? 'Choose two different models.' : !Number.isInteger(percent) || percent < 1 || percent > 99 ? 'The share is a whole number from 1 to 99.' : null;
 
-function Arms({ arms, models, change }: { arms: ArmValues; models: Model[]; change: (a: ArmValues) => void }) {
+function Arms({ arms, models, later, change }: { arms: ArmValues; models: Model[]; later: Later[]; change: (a: ArmValues) => void }) {
   const select = (side: 'a' | 'b', label: string) => (
     <label className="field">
       <span>{label}</span>
@@ -170,6 +173,7 @@ function Arms({ arms, models, change }: { arms: ArmValues; models: Model[]; chan
             {m.id} ({m.provider})
           </option>
         ))}
+        <NotYetOptions later={later.filter((m) => m.id !== arms[side])} />
       </select>
     </label>
   );
@@ -190,7 +194,7 @@ function Arms({ arms, models, change }: { arms: ArmValues; models: Model[]; chan
   );
 }
 
-function ModelList({ list, models, ordered, max, change, move }: { list: string[]; models: Model[]; ordered: boolean; max: number; change: (l: string[]) => void; move: (i: number, by: number) => void }) {
+function ModelList({ list, models, later, ordered, max, change, move }: { list: string[]; models: Model[]; later: Later[]; ordered: boolean; max: number; change: (l: string[]) => void; move: (i: number, by: number) => void }) {
   const left = models.filter((m) => !list.includes(m.id));
   const providerOf = (id: string) => models.find((m) => m.id === id)?.provider;
   return (
@@ -222,7 +226,7 @@ function ModelList({ list, models, ordered, max, change, move }: { list: string[
           ))}
         </ol>
       )}
-      {left.length > 0 && list.length < max && (
+      {left.length + later.length > 0 && list.length < max && (
         <select aria-label="Add a model" value="" onChange={(e) => e.target.value && change([...list, e.target.value])}>
           <option value="">Add a model…</option>
           {left.map((m) => (
@@ -230,11 +234,38 @@ function ModelList({ list, models, ordered, max, change, move }: { list: string[
               {m.id} ({m.provider})
             </option>
           ))}
+          <NotYetOptions later={later} />
         </select>
       )}
     </div>
   );
 }
+
+/** Greyed out below the others, so that a model that is only not ready yet does not look as if it did not exist. */
+const NotYetOptions = ({ later }: { later: Later[] }) =>
+  later.length === 0 ? null : (
+    <optgroup label="Cannot be chosen yet">
+      {later.map((m) => (
+        <option key={m.id} value={m.id} disabled>
+          {m.id} ({m.provider}): {m.reason}
+        </option>
+      ))}
+    </optgroup>
+  );
+/** A list item of a select cannot hold a link, so the way to the missing step is here. */
+const NotYet = ({ later }: { later: Later[] }) =>
+  later.length === 0 ? null : (
+    <div className="small muted">
+      Cannot be chosen yet:
+      <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+        {later.map((m) => (
+          <li key={m.id}>
+            {m.id}: <Link href={`/providers/${m.provider}`}>{m.reason}</Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 
 /** Asks the server a moment after the last change. The order comes from the function the gateways use. */
 function PreviewCard({ definition }: { definition: PolicyDefinition | null }) {

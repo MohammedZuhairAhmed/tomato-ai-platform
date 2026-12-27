@@ -4,7 +4,7 @@ import {
 import { BroadcastConsumer, type Incoming } from '@tomato/kafka';
 import {
   ApiError, type BudgetStatus, budgetStatusSchema, BUILT_IN, type Catalogue, catalogueFrom, compileDetector, CONFIG_TOPICS, GLOBAL_KEY, globalConfigSchema, type KeyConfig, keyConfigSchema, type PolicyConfig, policyConfigSchema,
-  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type ProviderConfig, providerConfigSchema, type RateCard, rateCardSchema, type TeamConfig, teamConfigSchema, TOPICS,
+  type PiiDetector, type PromptConfig, type PromptVersion, promptConfigSchema, type ProviderConfig, providerConfigSchema, type RateCard, rateCardSchema, type TeamConfig, teamConfigSchema, TOPICS, withList,
 } from '@tomato/shared';
 import { open, sealContext } from '@tomato/shared/sealing';
 import { log } from './logger.ts';
@@ -149,7 +149,8 @@ export class ConfigStore {
    * What is gone or paused stops at once. A key that is new here is read from Postgres, which can take a
    * moment or fail. Until then the keys that still count go on.
    */
-  private async applyProvider(p: ProviderConfig): Promise<void> {
+  private async applyProvider(from: ProviderConfig): Promise<void> {
+    const p = withList(from);
     const running = this.reading.get(p.id);
     // The same state again, from Kafka and from Postgres at the same moment. A second read would make the first one give up.
     if (running?.revision === p.revision) return running.done;

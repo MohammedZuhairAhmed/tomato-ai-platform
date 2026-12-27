@@ -1,9 +1,10 @@
 /** Custom routing policies: lists, the live preview, and what a team may not use of them. */
 import 'server-only';
-import { and, asc, eq, isNull, loadCatalogue, loadPricing, policyUsers, schema } from '@tomato/db';
+import { and, asc, eq, inArray, isNull, loadCatalogue, loadPricing, policyUsers, schema } from '@tomato/db';
 import { readLatencies } from '@tomato/redis';
 import { ApiError, blendedUsd, type Catalogue, eachProviderFirst, isPolicyId, type LeftOutReason, orderModels, POLICIES, type Policy, type PolicyDefinition, policyModels, rankStandard, selectCard } from '@tomato/shared';
 import { db, redis } from './clients.ts';
+import { listProviders } from './providers.ts';
 
 const { routingPolicies, teams } = schema;
 
@@ -59,6 +60,35 @@ export interface PolicyOption {
   /** Models of the policy that this team may not use. */
   blocked: string[];
 }
+export interface ModelChoices {
+  models: { id: string; provider: string }[];
+  /** Models that exist and cannot be chosen yet, with what is missing. */
+  later: { id: string; provider: string; reason: string }[];
+}
+export async function modelChoices(): Promise<ModelChoices> {
+  const [providers, catalogue] = await Promise.all([listProviders(), loadCatalogue(db())]);
+  const models = catalogue.policyModels.map((m) => ({ id: m.id, provider: m.provider }));
+  const later = providers.flatMap((p) => {
+    const key = p.keys.some((k) => k.state === 'in_use' || k.state === 'spare');
+    return p.models
+      .filter((m) => !catalogue.find(m.id))
+      .map((m) => ({ id: m.id, provider: p.id, reason: !p.allowed ? 'not on the list of providers' : !key ? 'needs a key' : !(m.check?.ok && m.check_is_current) ? 'not checked yet' : 'switched off' }));
+  });
+  return { models, later };
+}
+
+/** Teams that use the policy and may not use one of its providers. They skip those models. */
+export async function teamsThatSkip(policy: PolicyView): Promise<{ id: string; name: string; providers: string[] }[]> {
+  const named = policyModels(policy.definition);
+  if (!named || policy.teams.length === 0) return [];
+  const [catalogue, rows] = await Promise.all([loadCatalogue(db()), db().select({ id: teams.id, allowed: teams.allowedProviders }).from(teams).where(inArray(teams.id, policy.teams.map((t) => t.id)))]);
+  const wanted = [...new Set(named.flatMap((m) => catalogue.find(m)?.provider ?? []))];
+  return policy.teams.flatMap((t) => {
+    const blocked = wanted.filter((p) => !catalogue.mayUse(rows.find((r) => r.id === t.id)?.allowed ?? null, p));
+    return blocked.length ? [{ ...t, providers: blocked }] : [];
+  });
+}
+
 /** For the selects of a team. Without a team: what a new one would be allowed. */
 export async function policyOptions(allowed: string[] | null = null): Promise<PolicyOption[]> {
   const [list, catalogue] = await Promise.all([listPolicies(), loadCatalogue(db())]);

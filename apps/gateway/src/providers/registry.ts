@@ -1,4 +1,4 @@
-import { envBool, envStr, type ProviderConfig, type ProviderName } from '@tomato/shared';
+import { envBool, envStr, isAllowedProvider, type ProviderConfig, type ProviderName } from '@tomato/shared';
 import { checkUrl } from '@tomato/shared/address';
 import type { Agent } from 'undici';
 import { log } from '../logger.ts';
@@ -26,7 +26,7 @@ export class Adapters {
 
   /** Makes what is new, replaces what has another address or other settings, and leaves the rest alone. */
   sync(providers: readonly ProviderConfig[]): void {
-    const wanted = new Map(providers.filter((p) => p.kind === 'openai_compatible' && !p.deleted && !this.isBuiltIn(p.id)).map((p) => [p.id, p]));
+    const wanted = new Map(providers.filter((p) => p.kind === 'openai_compatible' && !p.deleted && isAllowedProvider(p) && !this.isBuiltIn(p.id)).map((p) => [p.id, p]));
     for (const id of this.added.keys()) if (!wanted.has(id)) this.drop(id);
     for (const p of wanted.values()) {
       const made = JSON.stringify([p.base_url, p.name, p.settings]);

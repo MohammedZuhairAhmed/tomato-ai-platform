@@ -56,7 +56,9 @@ async function limit(s: Services): Promise<void> {
 
 const TOOL = { type: 'function' as const, function: { name: 'check', description: 'Call this once', parameters: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false } } };
 const FORMAT = { type: 'json_schema' as const, json_schema: { name: 'check', strict: true, schema: TOOL.function.parameters } };
-const request = (content: string, over: Partial<ChatRequest> = {}): ChatRequest => ({ model: 'check', messages: [{ role: 'user', content }], max_completion_tokens: settings.check.maxTokens, ...over });
+const request = (model: ModelInfo, content: string, over: Partial<ChatRequest> = {}): ChatRequest => ({
+  model: 'check', messages: [{ role: 'user', content }], max_completion_tokens: model.caps.alwaysThinks ? settings.check.maxTokensThinking : settings.check.maxTokens, ...over,
+});
 
 class Check {
   constructor(
@@ -77,20 +79,20 @@ class Check {
     if ('blocked' in key) return [fail('key', key.reason === 'not configured' ? 'There is no key for this provider yet' : `No key can be used right now: ${key.reason}`)];
     const opts: CallOptions = { signal: this.signal, apiKey: key.key };
 
-    const steps = [await this.step('plain answer', () => this.plain(model, request('Reply with the word OK.'), opts))];
+    const steps = [await this.step('plain answer', () => this.plain(model, request(model, 'Reply with the word OK.'), opts))];
     // The others would fail for the same reason, and each of them costs money.
     const rest = (name: string, run: () => Promise<void>) => (steps[0]?.ok ? this.step(name, run) : Promise.resolve(fail(name, 'Not tried, because the plain answer failed')));
     steps.push(await rest('stream', () => this.stream(model, opts)));
     if (model.caps.tools) {
       steps.push(await rest('tools', async () => {
-        const call = (await this.plain(model, request('Call the tool check with ok = true.', { tools: [TOOL], tool_choice: { type: 'function', function: { name: 'check' } } } as Partial<ChatRequest>), opts)).tool_calls?.[0];
+        const call = (await this.plain(model, request(model, 'Call the tool check with ok = true.', { tools: [TOOL], tool_choice: { type: 'function', function: { name: 'check' } } } as Partial<ChatRequest>), opts)).tool_calls?.[0];
         if (call?.function.name !== 'check') throw new Error('The model answered without calling the tool');
         parseObject(call.function.arguments, 'The arguments of the tool call are not valid JSON');
       }));
     }
     if (model.caps.jsonSchema) {
       steps.push(await rest('JSON schema', async () => {
-        const { content } = await this.plain(model, request('Return JSON with ok = true.', { response_format: FORMAT } as Partial<ChatRequest>), opts);
+        const { content } = await this.plain(model, request(model, 'Return JSON with ok = true.', { response_format: FORMAT } as Partial<ChatRequest>), opts);
         if (typeof parseObject(content ?? '', 'The answer is not valid JSON').ok !== 'boolean') throw new Error('The answer does not match the schema');
       }));
     }
@@ -105,7 +107,7 @@ class Check {
     const card = this.s.config.card();
     const own = this.p.kind === 'builtin' ? catalogueOf(this.s).policyModels.filter((m) => m.provider === this.p.id) : this.p.models.map((m) => toModelInfo(this.p.id, m));
     const [cheapest] = own.filter((m) => card.models[m.id]).sort((a, b) => blendedUsd(a.id, card) - blendedUsd(b.id, card));
-    if (cheapest) return [await this.step(`small answer from ${cheapest.id}`, () => this.plain(cheapest, request('Reply with the word OK.'), opts))];
+    if (cheapest) return [await this.step(`small answer from ${cheapest.id}`, () => this.plain(cheapest, request(cheapest, 'Reply with the word OK.'), opts))];
     const step = await this.step('list of models', () => (this.adapter as unknown as OpenAiFormatAdapter).listModels(opts), (e) => e.kind !== 'bad_key' && e.kind !== 'no_credit' && e.kind !== 'timeout' && (e.detail.status ?? 500) < 500);
     return [step];
   }
@@ -120,7 +122,7 @@ class Check {
   private async stream(model: ModelInfo, opts: CallOptions): Promise<void> {
     let usage: Usage | undefined;
     // The adapter fails by itself when a stream ends without usage.
-    for await (const c of this.adapter.chatStream(request('Reply with the word OK.'), model, opts)) usage = c.usage ?? usage;
+    for await (const c of this.adapter.chatStream(request(model, 'Reply with the word OK.'), model, opts)) usage = c.usage ?? usage;
     if (usage) this.charge(model, usage);
   }
   private charge(model: ModelInfo, usage: Usage): void {

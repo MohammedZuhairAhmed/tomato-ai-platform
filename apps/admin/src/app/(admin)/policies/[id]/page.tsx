@@ -1,4 +1,3 @@
-import { loadCatalogue } from '@tomato/db';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -9,8 +8,7 @@ import { Badge, Card } from '@/components/ui.tsx';
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { abReport } from '@/lib/ab-report.ts';
 import { requireUser } from '@/lib/auth.ts';
-import { db } from '@/lib/clients.ts';
-import { getPolicy, previewStandard, type StandardPolicy, standardPolicies } from '@/lib/policies.ts';
+import { getPolicy, modelChoices, previewStandard, type StandardPolicy, standardPolicies, teamsThatSkip } from '@/lib/policies.ts';
 import { parseRange } from '@/lib/ranges.ts';
 
 export const metadata: Metadata = { title: 'Policy' };
@@ -49,7 +47,7 @@ export default async function PolicyPage({ params, searchParams }: { params: Pro
   const q = await searchParams;
   const range = parseRange(q.range, Date.now(), '24h');
   const report = await abReport(policy, Number(q.version) || null, range);
-  const models = (await loadCatalogue(db())).policyModels.map((m) => ({ id: m.id, provider: m.provider }));
+  const [{ models, later }, skipping] = await Promise.all([modelChoices(), teamsThatSkip(policy)]);
   return (
     <>
       <div className="head">
@@ -82,19 +80,24 @@ export default async function PolicyPage({ params, searchParams }: { params: Pro
           'No team uses this policy yet. Choose it in the settings of a team.'
         ) : (
           <>
-            Used by{' '}
-            {policy.teams.map((t, i) => (
-              <span key={t.id}>
-                {i > 0 && ', '}
-                <Link href={`/teams/${t.id}`}>{t.name}</Link>
-              </span>
-            ))}
-            . A change reaches them in about a second.
+            Used by <Teams teams={policy.teams} />. A change reaches them in about a second.
           </>
         )}
       </p>
+      {skipping.length > 0 && (
+        <div className="note warn">
+          These teams may not use every provider of this policy, so its models there are skipped for them:{' '}
+          {skipping.map((t, i) => (
+            <span key={t.id}>
+              {i > 0 && ', '}
+              <Link href={`/teams/${t.id}`}>{t.name}</Link> (not {t.providers.join(', ')})
+            </span>
+          ))}
+          .
+        </div>
+      )}
       {(policy.definition.kind === 'split' || (report?.versions.length ?? 0) > 0) && <AbReportCard policy={policy} report={report} range={range.key} role={role} />}
-      <PolicyForm key={policy.revision} policy={policy} models={models} role={role} />
+      <PolicyForm key={policy.revision} policy={policy} models={models} later={later} role={role} />
     </>
   );
 }
