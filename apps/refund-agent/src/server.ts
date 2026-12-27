@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Db } from '@tomato/db';
+import { sha256 } from '@tomato/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { type ChatEvent, handleMessage } from './chat.ts';
@@ -43,10 +44,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/healthz', async () => ({ status: 'ok' }));
 
+  // Once: the files are part of the image.
+  const version = Promise.all(Object.keys(ASSETS).map(publicFile)).then((f) => sha256(f.join('')).slice(0, 8), () => '');
   app.get('/', async (_req, reply) => {
     // The page is still useful without samples when the database is slow or down.
     const samples = await loadSamples(deps.db, deps.config.policy).catch(() => []);
-    return reply.type('text/html; charset=utf-8').send(renderPage(samples, MAX_MESSAGE_LENGTH));
+    return reply.type('text/html; charset=utf-8').send(renderPage(samples, MAX_MESSAGE_LENGTH, await version));
   });
 
   for (const [name, type] of Object.entries(ASSETS)) {

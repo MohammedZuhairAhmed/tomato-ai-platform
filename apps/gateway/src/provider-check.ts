@@ -79,7 +79,10 @@ class Check {
     if ('blocked' in key) return [fail('key', key.reason === 'not configured' ? 'There is no key for this provider yet' : `No key can be used right now: ${key.reason}`)];
     const opts: CallOptions = { signal: this.signal, apiKey: key.key };
 
-    const steps = [await this.step('plain answer', () => this.plain(model, request(model, 'Reply with the word OK.'), opts))];
+    const steps = [await this.step('plain answer', async () => {
+      const m = await this.plain(model, request(model, 'Reply with the word OK.'), opts);
+      if (!m.content?.trim() && !m.refusal) throw new Error('The answer is empty. If this model thinks before it answers, edit it and tick "Always thinks first", or "Switch reasoning off" if it can do that');
+    })];
     // The others would fail for the same reason, and each of them costs money.
     const rest = (name: string, run: () => Promise<void>) => (steps[0]?.ok ? this.step(name, run) : Promise.resolve(fail(name, 'Not tried, because the plain answer failed')));
     steps.push(await rest('stream', () => this.stream(model, opts)));
@@ -126,7 +129,7 @@ class Check {
     if (usage) this.charge(model, usage);
   }
   private charge(model: ModelInfo, usage: Usage): void {
-    chargePlatform(this.s, { traceId: this.traceId }, { provider: this.p.id, model: model.id, usage, estimated: false, open: false });
+    chargePlatform(this.s, { traceId: this.traceId }, { provider: this.p.id, model: model.id, usage, estimated: false, open: false }, 'check');
   }
 
   /** `harmless`: a failure that says nothing about the key, for providers without a list of models. */
@@ -159,6 +162,8 @@ function explain(e: unknown): string {
   if (e.kind === 'bad_key') return 'The provider does not accept this key';
   if (e.kind === 'no_credit') return `The account has no credit: ${message}`;
   if (e.kind === 'model_missing') return `The provider does not know this model: ${message}`;
+  if (e.kind === 'caller' && message.includes('reasoning_effort')) return `The provider refused the request. Edit the model and tick "Switch reasoning off", then check again. It said: ${message}`;
+  if (e.kind === 'caller' && message.includes('tool_choice')) return `The provider refused the request. Edit the model and untick "A tool call can be forced", then check again. It said: ${message}`;
   if (e.kind === 'caller') return `The provider refused the request: ${message}`;
   return message;
 }

@@ -525,6 +525,16 @@ export async function createPrompt(
   });
 }
 
+/** Only for people who look at the list. It goes neither to a gateway nor to a model. */
+export async function describePrompt(db: Db, promptId: string, description: string, actor: Actor): Promise<void> {
+  requireRole(actor, ['editor', 'admin'], 'change prompts');
+  await db.transaction(async (tx) => {
+    const before = await lockPrompt(tx, promptId);
+    await tx.update(prompts).set({ description }).where(eq(prompts.id, promptId));
+    await audit(tx, actor, 'prompt.describe', promptId, { before: { description: before.description }, after: { description } });
+  });
+}
+
 const insertVersion = (tx: Tx, promptId: string, version: number, template: string, notes: string, actor: Actor) =>
   tx.insert(promptVersions).values({
     promptId,

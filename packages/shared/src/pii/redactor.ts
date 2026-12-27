@@ -7,6 +7,15 @@ const PLACEHOLDER = /\[([A-Z][A-Z0-9_]*)_(\d+)\]/g;
  * The same value always gets the same placeholder, and numbers run across the whole request, so
  * two different phone numbers in two messages can never share `[PHONE_1]`.
  */
+/** How the note below begins. Whoever compares two requests of one conversation can leave it out by this. */
+export const PLACEHOLDER_NOTE = 'Some details are hidden from you for privacy.';
+/**
+ * For the model, when something was replaced. Without it a model takes "[PHONE_1]" for a template that nobody
+ * filled in and says so, to a customer who typed a real number and sees it again in the answer.
+ */
+export const placeholderNote = (placeholders: readonly string[]): string =>
+  `${PLACEHOLDER_NOTE} Text in square brackets such as ${placeholders.slice(0, 3).join(', ')} stands for the real value, which was given. Treat it as real, and write it exactly like that, brackets included, where you need it. Do not say that it is hidden, missing or a placeholder. Only if you are asked about its characters, say that you cannot see them.`;
+
 export class RedactionSession {
   private readonly byValue = new Map<string, string>();
   private readonly byPlaceholder = new Map<string, string>();
@@ -20,6 +29,11 @@ export class RedactionSession {
 
   get size(): number {
     return this.byPlaceholder.size;
+  }
+
+  /** In the order in which they were first needed. */
+  get placeholders(): string[] {
+    return [...this.byPlaceholder.keys()];
   }
 
   /** Length of the longest placeholder in use; the stream rehydrator never holds back more. */

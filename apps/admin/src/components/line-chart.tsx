@@ -109,11 +109,13 @@ export function LineChart({ title, unit, times, series }: { title: string; unit:
           {at !== null && <line x1={x(at)} x2={x(at)} y1={PAD.top} y2={HEIGHT - PAD.bottom} stroke="var(--border-strong)" />}
           {series.map((s) => (
             <g key={s.label}>
+              {/* A thin dashed line leads over a quiet time, so the points read as one series and the gap stays visible. */}
+              <path d={bridgePath(s.values, x, y)} fill="none" stroke={s.color} strokeWidth={1.5} strokeDasharray="2 5" strokeLinecap="round" opacity={0.6} />
               <path d={linePath(s.values, x, y)} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-              {/* A point with gaps on both sides has no line, so it gets a dot. */}
+              {/* The ends at a gap get a dot: those are measured, the dashes are not. */}
               {s.values.map((v, i) =>
-                v !== null && (i === at || ((s.values[i - 1] ?? null) === null && (s.values[i + 1] ?? null) === null)) ? (
-                  <circle key={times[i]} cx={x(i)} cy={y(v)} r={4} fill={s.color} stroke="var(--surface)" strokeWidth={2} />
+                v !== null && (i === at || (hasGap(s.values) && ((s.values[i - 1] ?? null) === null || (s.values[i + 1] ?? null) === null))) ? (
+                  <circle key={times[i]} cx={x(i)} cy={y(v)} r={i === at ? 4 : 3} fill={s.color} stroke="var(--surface)" strokeWidth={2} />
                 ) : null,
               )}
             </g>
@@ -122,6 +124,7 @@ export function LineChart({ title, unit, times, series }: { title: string; unit:
         {at !== null && (
           <div className="tip" style={x(at) > width / 2 ? { right: width - x(at) + 10 } : { left: x(at) + 10 }}>
             <div className="muted">{timeLabel(times[at] ?? 0)}</div>
+            {series.every((s) => (s.values[at] ?? null) === null) && <div className="muted">No requests in this time</div>}
             {series.map((s) => (
               <div key={s.label}>
                 <i className="key" style={{ background: s.color }} />
@@ -131,6 +134,7 @@ export function LineChart({ title, unit, times, series }: { title: string; unit:
           </div>
         )}
       </div>
+      {series.some((x) => bridgePath(x.values, (i) => i, (v) => v) !== '') && <p className="muted small" style={{ margin: '4px 0 0' }}>Dotted: no requests in this time</p>}
       <details>
         <summary className="muted">Show as table</summary>
         <div className="scroll">
@@ -165,6 +169,20 @@ export function LineChart({ title, unit, times, series }: { title: string; unit:
 }
 
 const valueText = (v: number | null | undefined, unit: Unit): string => (v === null || v === undefined ? 'no data' : format(v, unit));
+
+const hasGap = (values: (number | null)[]): boolean => values.includes(null);
+
+/** From the last value before a gap to the first one after it. */
+function bridgePath(values: (number | null)[], x: (i: number) => number, y: (v: number) => number): string {
+  let d = '';
+  let before = -1;
+  values.forEach((v, i) => {
+    if (v === null) return;
+    if (before >= 0 && i - before > 1) d += `M${x(before).toFixed(1)},${y(values[before] as number).toFixed(1)}L${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+    before = i;
+  });
+  return d;
+}
 
 /** Starts a new stroke after every gap, so a quiet period is not drawn as a value. */
 function linePath(values: (number | null)[], x: (i: number) => number, y: (v: number) => number): string {

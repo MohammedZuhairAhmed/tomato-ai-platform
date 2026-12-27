@@ -1,6 +1,6 @@
 import { keys } from '@tomato/redis';
 import { type ChatResult, EMBEDDING_MODEL, makeUsage } from '@tomato/shared';
-import { type CacheKey, cacheKey, sameMeaningAllowed } from '../cache/keys.ts';
+import { type CacheKey, cacheKey, cacheSkip, sameMeaningAllowed } from '../cache/keys.ts';
 import type { CachedAnswer } from '../cache/semantic.ts';
 import type { RequestContext } from '../context.ts';
 import type { OpenAiAdapter } from '../providers/openai.ts';
@@ -18,7 +18,10 @@ export interface CacheMiss {
 /** Exact text first (Redis, about 1 ms), then meaning (embedding + pgvector). Any problem is a miss. */
 export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: CachedAnswer } | { miss: CacheMiss | null }> {
   const key = cacheKey(ctx, s.config.cacheEpoch(ctx.team));
-  if (!key) return { miss: null };
+  if (!key) {
+    ctx.cacheSkip = cacheSkip(ctx);
+    return { miss: null };
+  }
   ctx.cache = 'miss';
   const span = ctx.tracer.start('cache.lookup');
 
@@ -35,8 +38,12 @@ export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: C
     return { miss: { key, vector: embedding } };
   }
   const waiting = performance.now();
-  const vector = await embedding;
+  const vector = await atMost(embedding, settings.timeouts.embeddingMs);
   ctx.externalMs += performance.now() - waiting;
+  if (vector === TOO_SLOW) {
+    span.end('ok', { 'tomato.cache': 'miss', 'tomato.cache_embedding': `slower than ${settings.timeouts.embeddingMs} ms` });
+    return { miss: { key, vector: embedding } };
+  }
   const near = vector && (await s.semantic.nearest(ctx.team.id, key, vector).catch(() => null));
   const similarity: Record<string, number> = near ? { 'tomato.cache_similarity': Number(near.similarity.toFixed(4)) } : {};
   if (near && near.similarity >= ctx.team.cache.threshold && sameMeaningAllowed(key, near) && owned(ctx, near.answer) && offered(ctx, s, near.answer)) {
@@ -47,6 +54,20 @@ export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: C
   }
   span.end('ok', { 'tomato.cache': 'miss', ...similarity });
   return { miss: { key, vector: embedding } };
+}
+
+const TOO_SLOW = Symbol('too slow');
+/** The promise goes on. Only the waiting ends. */
+async function atMost<T>(work: Promise<T>, ms: number): Promise<T | typeof TOO_SLOW> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<typeof TOO_SLOW>((done) => {
+    timer = setTimeout(() => done(TOO_SLOW), ms);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function hit(ctx: RequestContext, s: Services, layer: 'exact' | 'semantic', answer: CachedAnswer): { hit: CachedAnswer } {
@@ -77,16 +98,17 @@ async function embed(ctx: RequestContext, s: Services, question: string): Promis
   const credential = s.credentials.pick(provider);
   if ('blocked' in credential) return null;
   const span = ctx.tracer.start('cache.embed', { 'gen_ai.request.model': EMBEDDING_MODEL.id });
+  const signal = AbortSignal.timeout(settings.timeouts.embeddingMaxMs);
   try {
-    const signal = AbortSignal.timeout(settings.timeouts.embeddingMs);
     const { vector, tokens } = await (s.adapters.get(provider) as OpenAiAdapter).embed(question, { apiKey: credential.key, signal });
-    chargePlatform(s, ctx, { provider, model: EMBEDDING_MODEL.id, usage: makeUsage(tokens, 0), estimated: false, open: false });
+    chargePlatform(s, ctx, { provider, model: EMBEDDING_MODEL.id, usage: makeUsage(tokens, 0), estimated: false, open: false }, 'cache');
     span.end('ok', { 'gen_ai.usage.input_tokens': tokens });
     return vector;
   } catch (err) {
     // Slow or failing embeddings only cost the semantic layer, never the request.
-    span.end('error');
-    ctx.log.warn({ err }, 'embedding failed, the semantic cache was not asked');
+    const reason = signal.aborted ? `slower than ${settings.timeouts.embeddingMaxMs} ms` : (err as Error).message;
+    span.end('error', { 'error.message': reason });
+    ctx.log.warn({ reason, ...(signal.aborted ? {} : { err }) }, 'embedding failed, this answer is not in the semantic cache');
     return null;
   }
 }

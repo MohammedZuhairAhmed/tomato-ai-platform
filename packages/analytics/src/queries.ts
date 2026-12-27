@@ -29,6 +29,7 @@ const METRICS = `
   countIf(status = 429 AND ${CALLED}) AS limited,
   quantileIf(0.5)(latency_ms, status < 400 AND ${CALLED}) AS p50_ms,
   quantileIf(0.95)(latency_ms, status < 400 AND ${CALLED}) AS p95_ms,
+  quantileIf(0.5)(overhead_ms, status < 400 AND cache != 'hit' AND ${CALLED}) AS overhead_p50_ms,
   quantileIf(0.95)(overhead_ms, status < 400 AND cache != 'hit' AND ${CALLED}) AS overhead_p95_ms,
   sumIf(requests.cost_mc, ${PAID}) AS cost_mc,
   sumIf(requests.cost_mc, payer_id != '' AND ${PAID}) AS eval_cost_mc,
@@ -44,6 +45,8 @@ export interface Metrics {
   limited: number;
   p50_ms: number | null;
   p95_ms: number | null;
+  /** The gateway's own time, without the provider. Cache hits are left out, because they are faster still. */
+  overhead_p50_ms: number | null;
   overhead_p95_ms: number | null;
   /** What was paid. For a team this includes its evals. */
   cost_mc: number;
@@ -83,7 +86,7 @@ export async function byTeam(ch: ClickHouseClient, r: Range): Promise<(Metrics &
   return [...own, ...only].sort((a, b) => Number(b.cost_mc) - Number(a.cost_mc) || b.requests - a.requests);
 }
 const NOTHING: Metrics = {
-  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
+  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p50_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
   cache_hits: 0, cache_misses: 0, fallbacks: 0,
 };
 
@@ -271,9 +274,15 @@ export interface ShadowCopy {
   reason: string;
   shadow_ms: number;
   shadow_cost_mc: number;
+  shadow_tokens_in: number;
+  shadow_tokens_out: number;
+  /** When it was sent: after the caller had the real answer. */
+  start_ms: number;
+  /** Empty when the team does not store answers. */
+  answer: string;
 }
 export const shadowOfTrace = (ch: ClickHouseClient, traceId: string): Promise<ShadowCopy[]> =>
-  rows(ch, "SELECT test_id, span_id, shadow_provider, shadow_model, outcome, reason, shadow_ms, shadow_cost_mc FROM shadow_results FINAL WHERE trace_id = {trace:String} AND outcome != 'skipped' ORDER BY ts LIMIT 50", { trace: traceId });
+  rows(ch, "SELECT test_id, span_id, shadow_provider, shadow_model, outcome, reason, shadow_ms, shadow_cost_mc, shadow_tokens_in, shadow_tokens_out, toUnixTimestamp64Milli(ts) AS start_ms, answer FROM shadow_results FINAL WHERE trace_id = {trace:String} AND outcome != 'skipped' ORDER BY ts LIMIT 50", { trace: traceId });
 
 /** Tokens a team used at providers in a period, for an estimate. */
 export const tokensOfTeam = async (ch: ClickHouseClient, r: Range): Promise<{ tokens_in: number; tokens_out: number; requests: number }> =>

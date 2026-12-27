@@ -68,7 +68,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
       <TeamPrompts teamId={team.id} evals={detail.evals} />
       {team.shadow && new Date(team.shadow.ends_at) > new Date() && (
         <p className="note">
-          A <Link href={`/policies/shadow/${team.shadow.id}`}>shadow test</Link> is running: copies of {team.shadow.percent}% of this team's requests go to {team.shadow.model}, with placeholders in place of personal data, until <LocalTime at={team.shadow.ends_at} />.
+          A <Link href={`/policies/shadow/${team.shadow.id}`}>shadow test</Link> is running: copies of {team.shadow.percent}% of this team's requests go to {team.shadow.model}, with personal data replaced, until <LocalTime at={team.shadow.ends_at} />.
         </p>
       )}
       <div className="grid2">

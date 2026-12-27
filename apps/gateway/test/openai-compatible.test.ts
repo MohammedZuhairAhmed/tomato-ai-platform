@@ -36,6 +36,20 @@ describe('what is sent', () => {
     const body = toCompatibleBody(full, model('m', { sampling: false, stop: false, reasoningEffort: true }), false, {});
     expect(Object.keys(body).sort()).toEqual(['max_tokens', 'messages', 'model', 'reasoning_effort', 'seed', 'tool_choice', 'tools']);
   });
+  it('switches reasoning off where a model needs that: always with tools or temperature, otherwise unless it is asked for', () => {
+    const m = model('gpt-6-luna', { reasoningOff: true, reasoningEffort: true });
+    const effort = (o: Partial<ChatRequest>, x = m) => toCompatibleBody(chat('x', o), x, false, {}).reasoning_effort;
+    expect([effort({}), effort({ reasoning_effort: 'low' }), effort({ reasoning_effort: 'low', tools: [TOOL] }), effort({ reasoning_effort: 'low', temperature: 0.2 })]).toEqual(['none', 'low', 'none', 'none']);
+    expect(effort({ reasoning_effort: 'low' }, model('m', { reasoningOff: true }))).toBe('none');
+    expect(effort({ tools: [TOOL] }, model('m'))).toBeUndefined();
+  });
+  it('asks for a tool in words where a call cannot be forced, and leaves room for thinking', () => {
+    const m = model('claude-opus-5-6', { forcedToolChoice: false, alwaysThinks: true });
+    const send = (tool_choice: unknown) => toCompatibleBody(chat('x', { tools: [TOOL], tool_choice, max_tokens: 100 } as Partial<ChatRequest>), m, false, {});
+    expect(send({ type: 'function', function: { name: 'get_weather' } })).toMatchObject({ tool_choice: 'auto', max_tokens: 2148, messages: [{ role: 'system', content: 'You must answer by calling the tool "get_weather".' }, { role: 'user', content: 'x' }] });
+    expect((send('required').messages as unknown[])).toHaveLength(2);
+    for (const c of ['auto', 'none']) expect(send(c)).toMatchObject({ tool_choice: c, messages: [{ role: 'user' }] });
+  });
   it('calls a developer message a system message', () => {
     expect(toCompatibleBody(chat('', { messages: [{ role: 'developer', content: 'a' }, { role: 'user', content: 'b' }] }), model('m'), false, {}).messages).toEqual([{ role: 'system', content: 'a' }, { role: 'user', content: 'b' }]);
   });

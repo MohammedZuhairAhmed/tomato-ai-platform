@@ -19,16 +19,20 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
     <>
       <div className="tiles">
         <Tile label="Requests" value={fmtInt(t.requests)} sub={`${fmtInt(t.limited)} answered 429`} />
-        <Tile label="Spend" value={formatInr(t.cost_mc)} sub={fmtCredits(t.cost_mc)} />
-        <Tile label="p50 latency" value={fmtMs(t.p50_ms)} sub="successful requests" />
-        <Tile label="p95 latency" value={fmtMs(t.p95_ms)} sub="successful requests" />
-        <Tile label="Gateway overhead p95" value={fmtMs(t.overhead_p95_ms)} sub="provider time excluded" />
+        {d.platform ? (
+          <Tile label="Total bill" value={formatInr(Number(t.cost_mc) + d.platform.total_mc)} sub={`teams ${formatInr(Number(t.cost_mc))} + platform ${formatInr(d.platform.total_mc)}`} />
+        ) : (
+          <Tile label="Spend" value={formatInr(t.cost_mc)} sub={fmtCredits(t.cost_mc)} />
+        )}
+        <Tile label="Customer wait, p50" value={fmtMs(t.p50_ms)} sub="half were faster, model included" />
+        <Tile label="Customer wait, p95" value={fmtMs(t.p95_ms)} sub="95 of 100 were faster, model included" />
+        <Tile label="Our own time, p95" value={fmtMs(t.overhead_p95_ms)} sub={`goal under 50 ms · p50 ${fmtMs(t.overhead_p50_ms)} · model excluded`} />
         <Tile label="Error rate" value={fmtPct(errorRateOf(t))} sub={`${fmtInt(t.errors)} with status 5xx`} />
         <Tile label="Cache hit rate" value={fmtPct(hitRateOf(t))} sub={`${fmtInt(t.cache_hits)} of ${fmtInt(t.cache_hits + t.cache_misses)}`} />
         <Tile label="Fallbacks" value={fmtInt(t.fallbacks)} sub="another provider answered" />
       </div>
       <div className="grid3">
-        <Card title="Latency">
+        <Card title="Customer wait">
           <LineChart
             title="Latency over time"
             unit="ms"
@@ -50,7 +54,7 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
             ]}
           />
         </Card>
-        <Card title="Spend">
+        <Card title={d.platform ? 'Spend of the teams' : 'Spend'}>
           <LineChart title="Spend over time" unit="inr" times={times} series={[{ label: 'Spend', color: 'var(--series-1)', values: d.series.map((p) => p.cost_mc) }]} />
         </Card>
       </div>
@@ -66,7 +70,7 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
 function TeamTable({ d }: { d: Dashboard }) {
   return (
     <Card title="By team" flush>
-      {d.teams.length === 0 ? (
+      {d.teams.length === 0 && !d.platform?.total_mc ? (
         <Empty>No requests in this time range.</Empty>
       ) : (
         <div className="scroll">
@@ -106,10 +110,52 @@ function TeamTable({ d }: { d: Dashboard }) {
                 </tr>
               ))}
             </tbody>
+            {d.platform && <PlatformRows p={d.platform} teamsMc={Number(d.totals.cost_mc)} />}
           </table>
         </div>
       )}
     </Card>
+  );
+}
+
+/** Makes the table add up to the bill. No team asked for these calls, so no team pays for them. */
+function PlatformRows({ p, teamsMc }: { p: NonNullable<Dashboard['platform']>; teamsMc: number }) {
+  const parts: [string, number, React.ReactNode][] = [
+    ['Shadow tests', p.shadow_mc, <>Copies of questions to a model that is being tried. <Link href="/policies/shadow">Shadow tests</Link></>],
+    ['Embeddings', p.cache_mc, 'To find an earlier question that means the same, for the cache'],
+    ['Checks', p.check_mc, <>Test calls for a new key or model. <Link href="/providers">Providers</Link></>],
+  ];
+  if (p.other_mc > 0) parts.push(['Not labelled', p.other_mc, 'Shadow tests and checks from before they were counted apart']);
+  return (
+    <tfoot>
+      <tr>
+        <th scope="row">Platform's own cost</th>
+        <td className="r">
+          <Money mc={p.total_mc} />
+        </td>
+        <td colSpan={7} className="muted small">
+          Paid by the platform, not by a team
+        </td>
+      </tr>
+      {parts.map(([name, mc, about]) => (
+        <tr key={name} className="part">
+          <th scope="row">{name}</th>
+          <td className="r">{mc > 0 ? <Money mc={mc} /> : <span className="muted">₹0</span>}</td>
+          <td colSpan={7} className="muted small">
+            {about}
+          </td>
+        </tr>
+      ))}
+      <tr>
+        <th scope="row">Total bill</th>
+        <td className="r">
+          <b>
+            <Money mc={teamsMc + p.total_mc} />
+          </b>
+        </td>
+        <td colSpan={7} />
+      </tr>
+    </tfoot>
   );
 }
 

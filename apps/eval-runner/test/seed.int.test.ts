@@ -1,7 +1,7 @@
 /** The seed on an empty database, then again after an admin changed things. */
 import { randomUUID } from 'node:crypto';
 import { createDb, schema, setBudget, SYSTEM, updateTeam } from '@tomato/db';
-import { seed } from '@tomato/db/seed';
+import { refreshDemoOrders, seed } from '@tomato/db/seed';
 import { envStr } from '@tomato/shared';
 import { count, eq, sql } from '@tomato/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -71,5 +71,16 @@ describe('seed', () => {
     const days = async (id: string) => (Date.now() - ((await db.select().from(demoOrders).where(eq(demoOrders.id, id)))[0]?.deliveredAt?.getTime() ?? 0)) / 86_400_000;
     expect(Math.floor(await days('ORD-48227'))).toBe(1);
     expect(Math.floor(await days('ORD-48213'))).toBe(100);
+
+    // A day later the order can be refunded again. The refunds that belong to the examples stay.
+    const examples = async () => (await db.select().from(demoRefunds)).filter((r) => r.id.startsWith('refund_seed_')).length;
+    const before = await examples();
+    await db.update(demoOrders).set({ refundedAt: new Date() }).where(eq(demoOrders.id, 'ORD-48213'));
+    await db.update(demoRefunds).set({ createdAt: new Date(Date.now() - 25 * 3_600_000) }).where(eq(demoRefunds.id, 'refund_x'));
+    await refreshDemoOrders(db);
+    expect(await db.select().from(demoRefunds).where(eq(demoRefunds.id, 'refund_x'))).toEqual([]);
+    expect((await db.select().from(demoOrders).where(eq(demoOrders.id, 'ORD-48213')))[0]?.refundedAt).toBeNull();
+    expect(Math.floor(await days('ORD-48213'))).toBe(2);
+    expect([before > 0, await examples()]).toEqual([true, before]);
   });
 });

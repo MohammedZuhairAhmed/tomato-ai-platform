@@ -106,7 +106,8 @@ export const startShadowBody = z.strictObject({
   model: text(100),
   percent: shadowShare.default(5),
   daily_limit_inr: z.number().min(0.01).max(10_000).default(20),
-  hours: z.number().int().min(1).max(168).default(24),
+  /** Quarter hours, so 0.25 is 15 minutes. */
+  hours: z.number().min(0.25).max(168).multipleOf(0.25).default(24),
   confirm: z.literal(true, 'Confirm that prompts of this team go to a second company'),
 });
 export const estimateShadowBody = z.strictObject({ team_id: text(100), model: text(100), percent: shadowShare });
@@ -117,7 +118,7 @@ export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSc
 /** The value is never repeated in an error message, so every rule about it has a text of its own. */
 const secret = z.string('Enter the key').trim().regex(/^[\x21-\x7e]{8,500}$/, 'A key has 8 to 500 characters and no spaces');
 export const addProviderKeyBody = z.strictObject({ name: text(60), org: text(60), key: secret, paused: z.boolean().default(false) });
-const caps = modelCapsSchema.omit({ forcedToolChoice: true, alwaysThinks: true }).strict();
+const caps = modelCapsSchema.partial({ forcedToolChoice: true, alwaysThinks: true }).strict();
 const usd = z.number().min(0).max(10_000);
 const price = z.strictObject({ input: usd, output: usd, cached: usd.optional(), cache_write: usd.optional() });
 const providerFields = { name: text(60), base_url: z.string().trim().min(1).max(300), settings: providerSettingsSchema.strict() };
@@ -151,6 +152,7 @@ export const createPromptBody = z.strictObject({
   make_live: z.boolean().default(false),
   team_id: text(100).nullish(),
 });
+export const describePromptBody = z.strictObject({ description: z.string().trim().max(500) });
 export const addVersionBody = z.strictObject({ template, notes: z.string().trim().max(500).default('') });
 
 const revokeFields = { mode: z.enum(['block', 'redirect']), migration_note: z.string().trim().max(1000).nullish() };

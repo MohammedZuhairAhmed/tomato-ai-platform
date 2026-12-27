@@ -29,7 +29,8 @@
 - **Usage events have their own id.** The trace id can come from the caller (`traceparent`). Deduplicating on it would let a caller repeat it and pay once.
 - **Settling happens before the last byte.** The spend counter and the exact cache entry are written first, so the caller's very next request sees both.
 - **The embedding call waits for a reason.** It starts together with a cheap "is there anything to compare with?" query. If there is nothing, the request goes on at once.
-- **`x-tomato-cache` is only `hit` or `miss`.** A request that may not use the cache says `miss`. The trace says why.
+- **A request waits 500 ms for an embedding, and the call may take 2 seconds.** After the wait the request goes on without the semantic cache, but its answer is still stored when the embedding arrives. Until 27 December the call was cut off at 500 ms, so with a slow provider such answers were never found by other words.
+- **`x-tomato-cache` is only `hit` or `miss`.** A request that may not use the cache says `miss`, and `x-tomato-cache-reason` says why. A caller has to know two values only.
 - **`x-tomato-fallback` is true only when the provider differs** from the policy's first choice, not when a second key or a second model of the same provider answered.
 - **`fastest` tries an unmeasured model 5% of the time.** Otherwise a provider that became faster would never be noticed.
 - **On a price tie, `cheapest` takes the model with the higher quality rank.** Today that is `claude-haiku-5-5` before `gpt-6-luna`.
@@ -41,12 +42,19 @@
 - **`must_match` takes plain words.** A dot is a dot. A pattern has to be asked for with `{"pattern": "..."}`.
 - **The part for evals is checked by the runner, the budget by the gateway.** A run can pass its part by what is under way. It cannot pass the team's budget by more than any other request could.
 - **Lowering a budget lowers the part for evals with it,** if it would be larger. A part that somebody names and that is too large is refused.
-- **The dashboard shows money by who paid and everything else by who called.** A team that only paid for evals has a row with no requests.
+- **A new policy does not try models outside its list.** Somebody who names two models expects those two. When both belong to one provider, the preview says that there is no fallback.
+- **An A/B test has a number of its own.** The end of a test is a version of the policy too, so people saw tests 1, 3 and 5. Numbers and winners are read from the audit log. The page also says which version a trace shows.
+- **The reason of a platform cost is a new field of the event, not a new value of `purpose`.** During a deploy an old worker meets events of a new gateway. It ignores a field it does not know, but a value it does not know would send the charge to the dead letters.
+- **A tool of an app that sends no spans is derived when the page is shown,** and not stored. The gateway only knows when the model asked and when the result came back, and the page says so. A shadow copy gets its row in the same way.
+- **An eval run waits for Postgres twice, 2 and 10 seconds.** Longer would hold up the other runs. The calls that were open are paid twice, at most four.
+- **A visitor's refund counts for a day.** The demo is public. Without an end, every order would be refunded one day, and the best example would be gone.
+- **A model is told what a placeholder is.** Without a word about it, models took `[PHONE_1]` for a template that nobody had filled in and said so, to a customer who had typed a real number and saw it again in the answer. The note is added only when something was replaced, after the instructions of the caller.
+- **The dashboard shows money by who paid and everything else by who called.** A team that only paid for evals has a row with no requests. What the platform pays for itself (embeddings of the cache, shadow traffic, checks of providers and keys) belongs to no request and no team, so it has a row of its own from the ledger. Teams plus that row are the total bill.
 - **A deleted eval pack keeps its row,** and a new import for the same prompt continues its revision numbers.
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
 
 - **A gateway can answer `overloaded` with few requests open.** Then its one core is busy, for example with very long prompts. `gateway_loop_lag_ms` in `/metrics` shows it, `MAX_LOOP_LAG_MS` sets the limit and `0` switches it off.
-- **Providers of the list, read on their own pages on 27 December 2026.** Groq takes a JSON schema neither with streaming nor with tools, so its models count as having none. Its cached input costs half. DeepSeek's pages disagree on `reasoning_effort: "none"`, so the gateway sends `thinking: {"type": "disabled"}`, which both name. Its prices are those of peak hours: off-peak costs half, and a rate card has one price per model, so off-peak use is charged too high. Mistral's address for the OpenAI format is a public preview, and its pages do not say whether it takes `seed`, `stream_options` or a forced tool call there. `seed` is left out, the other two are part of the check. **None of the three has been called for real yet.**
+- **Providers of the list, read on their own pages on 27 December 2026.** Groq takes a JSON schema neither with streaming nor with tools, so its models count as having none. Its cached input costs half. DeepSeek's pages disagree on `reasoning_effort: "none"`, so the gateway sends `thinking: {"type": "disabled"}`, which both name. Its prices are those of peak hours: off-peak costs half, and a rate card has one price per model, so off-peak use is charged too high. Mistral's address for the OpenAI format is a public preview, and its pages do not say whether it takes `seed`, `stream_options` or a forced tool call there. `seed` is left out, the other two are part of the check. Groq was called with a real key on 27 December 2026: plain, streamed, with tools, and as the provider that is down. **Mistral and DeepSeek have not been called for real yet.** OpenAI (GPT-6) and Anthropic (Claude Opus 5.6) passed the same check on that day as providers added by address.
 - **A new address of a provider deletes its keys.** They were typed in for the old one. The locked text would not open for the new one either.
 - **A check counts for exactly the settings it tested.** Another upstream name, ability, address or name of the output limit switches the model off until the next check.
 - **An A/B test counts only fair requests.** One with tools, when one of the two models cannot do tools, is answered and not counted.
@@ -91,7 +99,7 @@ GPT-4o and GPT-4.1 models were not used because they shut down on 14 January 202
 
 | Provider | Rule | What the gateway does |
 |---|---|---|
-| OpenAI | GPT-6 takes tools and `temperature` only with `reasoning_effort: "none"` | Sends that |
+| OpenAI | GPT-6 takes tools and `temperature` only with `reasoning_effort: "none"` | Sends that. For a provider added by address it is an ability of the model, "Switch reasoning off" |
 | OpenAI | `stop`, `n`, penalties and `logit_bias` are refused | Cuts at `stop` itself; answers 400 for `n` above 1; leaves the others out and notes them on the trace |
 | OpenAI | No credit is a 429 with the code `insufficient_quota` | Treats it as an empty account, not as a rate limit |
 | Anthropic | `temperature` and `top_p` are refused | Leaves them out and notes them on the trace |

@@ -89,6 +89,10 @@ export async function teamsThatSkip(policy: PolicyView): Promise<{ id: string; n
   });
 }
 
+/** For the preview: what a policy leads to depends on the team. */
+export const teamNames = (): Promise<{ id: string; name: string }[]> =>
+  db().select({ id: teams.id, name: teams.name }).from(teams).where(and(isNull(teams.deletedAt), eq(teams.createdViaEvalHook, false))).orderBy(asc(teams.name)).limit(500);
+
 /** For the selects of a team. Without a team: what a new one would be allowed. */
 export async function policyOptions(allowed: string[] | null = null): Promise<PolicyOption[]> {
   const [list, catalogue] = await Promise.all([listPolicies(), loadCatalogue(db())]);

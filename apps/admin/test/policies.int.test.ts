@@ -1,7 +1,9 @@
 /** Custom routing policies through the admin API and its pages. */
 import { randomUUID } from 'node:crypto';
+import { createClickHouse, insertTraceEvents } from '@tomato/analytics';
 import { createDb, type Db, deletePolicy, inArray, schema, SYSTEM } from '@tomato/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { traceEvent } from './fixtures.ts';
 import { type Client, canRun, createUser, removeCreatedBy, signIn, startServer } from './helpers.ts';
 
 const PORT = 3021;
@@ -67,6 +69,34 @@ describe.skipIf(!canRun)('policies in the admin app', () => {
     const refused = await editor.call('DELETE', `/api/admin/policies/${p.id}`, {});
     expect(refused.status).toBe(409);
     expect(refused.json.error.message).toContain(t.name);
+  });
+  it('when an A/B test has ended, its page says which model answers now', async () => {
+    const split = { kind: 'split', arms: [{ model: 'gpt-6-luna', percent: 50 }, { model: 'claude-haiku-5-5', percent: 50 }], others: false };
+    const p = (await create(editor, { definition: split })).json.policy;
+    const ch = createClickHouse();
+    const event = traceEvent(`team_ab_${p.id}`, 'ab', { policy_id: p.id, policy_version: 1, arm: 'gpt-6-luna' });
+    try {
+      await insertTraceEvents(ch, [event]);
+      expect((await viewer.call('GET', `/policies/${p.id}`)).text).not.toContain('answers now');
+      expect((await editor.call('POST', `/api/admin/policies/${p.id}/end`, { model: 'claude-haiku-5-5', expected_revision: p.revision })).status).toBe(200);
+      const page = (await viewer.call('GET', `/policies/${p.id}`)).text;
+      expect(page).toContain('This test has ended');
+      expect(page).toContain('Start a new A/B test');
+      expect((await viewer.call('GET', '/policies')).text).toContain('A/B test ended');
+      expect(page).toMatch(/gpt-6-luna(<!-- -->)? only steps in when it fails/);
+      // The same policy can start another test. It is on the list before its first request, next to the old one.
+      const { policy } = (await viewer.call('GET', `/api/admin/policies/${p.id}`)).json;
+      expect((await editor.call('PATCH', `/api/admin/policies/${p.id}`, { definition: split, expected_revision: policy.revision })).status).toBe(200);
+      const again = (await viewer.call('GET', `/policies/${p.id}`)).text;
+      expect(again).toMatch(/Test 2: [^<]*\(running\)[\s\S]*Test 1: /);
+      expect(again).toContain('No data yet');
+      const old = (await viewer.call('GET', `/policies/${p.id}?version=1`)).text;
+      expect(old).toContain('was chosen');
+      expect(old).not.toContain('answers now');
+    } finally {
+      for (const table of ['requests', 'spans', 'payloads']) await ch.command({ query: `DELETE FROM ${table} WHERE trace_id = {id:String}`, query_params: { id: event.summary?.trace_id } });
+      await ch.close();
+    }
   });
   it('an old form cannot overwrite a newer change, and a wrong definition is a 400', async () => {
     const p = (await create(editor)).json.policy;

@@ -21,6 +21,7 @@
   --bad-bg: #fce8e8;
   --info-ink: #0f4a96;
   --info-bg: #e4effc;
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%23616161' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
   --radius: 8px;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 }
@@ -31,6 +32,7 @@
     --sunken: #222222;
     --border: #2e2e2e;
     --border-strong: #4a4a4a;
+    --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%23a3a3a3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
     --text: #efefef;
     --muted: #a3a3a3;
     --link: #84b9f3;
@@ -125,7 +127,15 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 input, select, textarea { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 9px; width: 100%; min-width: 0; }
 input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin: 2px 0 0; flex: none; accent-color: var(--series-1); }
 textarea { resize: vertical; }
-input:disabled, select:disabled, textarea:disabled { background: var(--sunken); color: var(--muted); }
+/* Two answers to compare: one pair fades out before the next fades in. */
+.pair.hidden { opacity: 0; }
+.picked .answer { border-color: var(--good-ink); }
+/* Every dropdown of the app. The browser's own arrow sticks to the edge and its box is lower than an input, so both are ours. */
+select {
+  appearance: none; height: calc(1.5em + 12px); padding-right: 32px; text-overflow: ellipsis;
+  background-image: var(--arrow); background-repeat: no-repeat; background-position: right 12px center; background-size: 10px 6px;
+}
+input:disabled, select:disabled, textarea:disabled { background-color: var(--sunken); color: var(--muted); }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 12px; }
 legend { padding: 0; font-weight: 500; margin-bottom: 6px; }
 .field { display: grid; gap: 4px; align-content: start; }
@@ -199,7 +209,16 @@ dialog > form, dialog > .stack { padding: 18px; display: grid; gap: 14px; }
 .track { position: relative; height: 10px; }
 .track i { position: absolute; top: 0; height: 10px; min-width: 2px; border-radius: 3px; background: var(--series-1); }
 .track i.other { background: var(--series-2); }
+.track i.copy { background: var(--muted); }
 .track i.err { background: var(--critical); }
+/* The messages of a model call: who on the left, what on the right. */
+.talk { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.talk > li { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 4px 14px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+.talk > li:last-child { border-bottom: 0; }
+.detail .talk .said { font: inherit; background: none; border: 0; padding: 0; }
+.spans .talk details, .spans .raw { border: 0; }
+.spans .talk summary, .spans .raw > summary, .spans .talk summary:hover, .spans .talk details[open] > summary, .spans .raw[open] > summary { display: block; padding: 0; background: none; color: var(--link); }
+.raw > .field { margin-top: 8px; }
 .detail { padding: 10px 14px 14px; display: grid; gap: 12px; background: var(--sunken); }
 .detail pre { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; max-height: 360px; overflow-y: auto; }
 dl.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 8px 16px; margin: 0; }
@@ -228,7 +247,15 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
   .spans summary .track { grid-column: 1 / -1; grid-row: 2; }
   input, select, textarea { font-size: 16px; } /* smaller text makes iOS zoom in on focus */
 }
+/* The place of a value that is still to come. A pill is as large as the badge that replaces it, so nothing moves. */
+.shimmer { display: inline-block; vertical-align: middle; width: 56px; height: 12px; border-radius: 4px; background: var(--border); }
+.shimmer.pill { width: 60px; height: 20px; border-radius: 99px; }
 @media (prefers-reduced-motion: no-preference) {
+  .shimmer { background: linear-gradient(90deg, var(--border) 30%, var(--border-strong) 50%, var(--border) 70%) 0 0 / 200% 100%; animation: shimmer 1.4s linear infinite; }
+  .pair { transition: opacity 0.2s ease; }
+  .filling .matrix-cell .badge { animation: arrive 0.25s ease-out; }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  @keyframes arrive { from { opacity: 0; transform: scale(0.9); } }
   .busy { opacity: 0.6; transition: opacity 0.15s; }
 }
 
@@ -238,6 +265,19 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .case > summary { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; padding: 8px 14px; cursor: pointer; }
 .case > summary:hover { background: var(--sunken); }
 .case-question { display: block; }
+/* What a sum above is made of. */
+.part > th { padding-left: 34px; font-weight: 400; }
+.result-row > * { height: 46px; vertical-align: middle; } /* the height of a row with a button */
+/* Run results: the case, then one column for each version and model. */
+.matrix { min-width: var(--matrix-width); }
+.matrix-row, .case > summary.matrix-row { display: grid; grid-template-columns: var(--columns); gap: 0; align-items: center; padding: 0 14px; }
+.matrix-row > * { padding: 8px 10px 8px 0; min-width: 0; }
+.matrix-row > .matrix-version, .matrix-row > .matrix-first { border-left: 2px solid var(--border-strong); padding-left: 10px; align-self: stretch; }
+.matrix-row > .matrix-cell { display: flex; align-items: center; }
+.matrix-row > .matrix-cell:not(.matrix-first), .matrix-models > span:not(:first-child):not(.matrix-first) { padding-left: 10px; }
+.matrix-head, .matrix-models { background: var(--sunken); }
+.matrix-models { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.matrix-row > span:first-child { max-width: 640px; }
 .scores { list-style: none; margin: 0; padding: 0; }
 .scores .ok { color: var(--good-ink); }
 .scores .no { color: var(--bad-ink); }

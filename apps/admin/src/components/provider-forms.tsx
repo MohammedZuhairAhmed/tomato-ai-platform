@@ -388,6 +388,9 @@ const ABILITIES = [
   ['sampling', 'temperature and top_p', true],
   ['stop', 'Stop sequences', true],
   ['reasoningEffort', 'reasoning_effort', false],
+  ['reasoningOff', 'Switch reasoning off (sends reasoning_effort: none). GPT-6 models need it for tools and temperature', false],
+  ['alwaysThinks', 'Always thinks first, so it gets more room than the limit of the caller. Claude Sonnet and Opus do', false],
+  ['forcedToolChoice', 'A tool call can be forced. Claude Sonnet and Opus refuse that', true],
 ] as const;
 
 export function Models({ p, admin }: { p: ProviderView; admin: boolean }) {

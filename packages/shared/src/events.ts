@@ -43,7 +43,13 @@ export const usageEventSchema = z.object({
   provisional_mc: z.number(),
   /** Set when a team pays for a run of its eval pack. Missing for ordinary requests. */
   purpose: z.literal('eval').optional(),
+  /**
+   * What the platform paid for itself. A field of its own, because a worker of an older release ignores a
+   * field it does not know, but would refuse a new value of `purpose`.
+   */
+  own_cost: z.enum(['cache', 'shadow', 'check']).optional(),
 });
+export type OwnCost = NonNullable<z.infer<typeof usageEventSchema>['own_cost']>;
 export type UsageEvent = z.infer<typeof usageEventSchema>;
 
 const periodSchema = z.enum(['daily', 'monthly']);

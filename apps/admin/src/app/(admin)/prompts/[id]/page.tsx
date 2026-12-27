@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { PackCard } from '@/components/pack-card.tsx';
-import { AddVersion, Promote, Revoke } from '@/components/prompt-forms.tsx';
+import { AddVersion, EditDescription, Promote, Revoke } from '@/components/prompt-forms.tsx';
 import { Badge, Card, Empty, errorRateOf, fmtInt, fmtMs, fmtPct, Unavailable } from '@/components/ui.tsx';
 import { ConfirmAction, LocalTime, QuerySelect } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
@@ -38,7 +38,9 @@ export default async function PromptPage({
       <div className="head">
         <div>
           <h1>{p.name}</h1>
-          <p className="muted small">{p.description}</p>
+          <div className="muted small row">
+            {p.description} <EditDescription promptId={p.id} description={p.description} disabled={role === 'viewer'} />
+          </div>
         </div>
         <div className="row">
           {p.critical && <Badge tone="info">eval gate required</Badge>}

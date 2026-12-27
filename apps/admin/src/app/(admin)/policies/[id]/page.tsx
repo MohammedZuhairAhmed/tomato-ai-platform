@@ -8,7 +8,7 @@ import { Badge, Card } from '@/components/ui.tsx';
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { abReport } from '@/lib/ab-report.ts';
 import { requireUser } from '@/lib/auth.ts';
-import { getPolicy, modelChoices, previewStandard, type StandardPolicy, standardPolicies, teamsThatSkip } from '@/lib/policies.ts';
+import { getPolicy, modelChoices, previewStandard, type StandardPolicy, standardPolicies, teamNames, teamsThatSkip } from '@/lib/policies.ts';
 import { parseRange } from '@/lib/ranges.ts';
 
 export const metadata: Metadata = { title: 'Policy' };
@@ -47,7 +47,7 @@ export default async function PolicyPage({ params, searchParams }: { params: Pro
   const q = await searchParams;
   const range = parseRange(q.range, Date.now(), '24h');
   const report = await abReport(policy, Number(q.version) || null, range);
-  const [{ models, later }, skipping] = await Promise.all([modelChoices(), teamsThatSkip(policy)]);
+  const [{ models, later }, skipping, teams] = await Promise.all([modelChoices(), teamsThatSkip(policy), teamNames()]);
   return (
     <>
       <div className="head">
@@ -96,8 +96,8 @@ export default async function PolicyPage({ params, searchParams }: { params: Pro
           .
         </div>
       )}
-      {(policy.definition.kind === 'split' || (report?.versions.length ?? 0) > 0) && <AbReportCard policy={policy} report={report} range={range.key} role={role} />}
-      <PolicyForm key={policy.revision} policy={policy} models={models} later={later} role={role} />
+      {(policy.definition.kind === 'split' || (report?.tests.length ?? 0) > 0) && <AbReportCard policy={policy} report={report} range={range.key} role={role} choices={{ models, later }} />}
+      <PolicyForm key={policy.revision} policy={policy} models={models} later={later} teams={teams} role={role} />
     </>
   );
 }

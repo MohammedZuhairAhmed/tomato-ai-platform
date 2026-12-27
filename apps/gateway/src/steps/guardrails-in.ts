@@ -1,4 +1,4 @@
-import { ApiError, type ChatMessage, contentText, matchBlockedTopic, RedactionSession } from '@tomato/shared';
+import { ApiError, type ChatMessage, contentText, matchBlockedTopic, placeholderNote, RedactionSession } from '@tomato/shared';
 import type { RequestContext } from '../context.ts';
 import type { Services } from '../services.ts';
 
@@ -23,10 +23,18 @@ export function guardrailsIn(ctx: RequestContext, s: Services): void {
     ctx.redaction = redaction;
     // Redaction runs first, so that the trace of a refused request is clean as well.
     if (topic) throw new ApiError('blocked_topic', `This team does not allow requests about "${topic}".`, { extra: { topic } });
+    if (redaction.size > 0) ctx.req = { ...ctx.req, messages: withNote(ctx.req.messages, placeholderNote(redaction.placeholders)) };
     span.end('ok', Object.fromEntries(Object.entries(redaction.counts).map(([k, n]) => [`tomato.redactions.${k}`, n])));
   } finally {
     span.end('error');
   }
+}
+
+/** After the instructions of the caller, which stay first and unchanged. */
+function withNote(messages: ChatMessage[], note: string): ChatMessage[] {
+  const first = messages.findIndex((m) => m.role !== 'system' && m.role !== 'developer');
+  const at = first === -1 ? messages.length : first;
+  return [...messages.slice(0, at), { role: 'system', content: note }, ...messages.slice(at)];
 }
 
 /** Only fields that are known here are passed on. An unknown one could carry anything. */

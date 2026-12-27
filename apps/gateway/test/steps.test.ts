@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { type BudgetStatus, inrToMc, periodKey, type UsageEvent } from '@tomato/shared';
 import { describe, expect, it } from 'vitest';
 import { BudgetGuard } from '../src/budget.ts';
-import { cacheKey, guardTokens, sameMeaningAllowed } from '../src/cache/keys.ts';
+import { cacheKey, cacheSkip, guardTokens, sameMeaningAllowed } from '../src/cache/keys.ts';
 import { UsageSpool } from '../src/events/spool.ts';
 import { spansFromOtlp } from '../src/otlp.ts';
 import type { Services } from '../src/services.ts';
@@ -30,6 +30,14 @@ describe('parsing', () => {
   });
   it.each([[{}, 'invalid_request'], [{ messages: [] }, 'invalid_request'], [{ ...chat('x'), n: 2 }, 'unsupported_parameter'], [{ ...chat('x'), logprobs: true }, 'unsupported_parameter'], [{ ...chat('x'), variables: { a: 1 } }, 'invalid_request']])(
     'refuses %j', (body, code) => expect(() => parse(body)).toThrow(expect.objectContaining({ code, status: 400 })));
+  it.each([
+    [{ model: 'auto' }, '"messages" is missing', 'messages'],
+    [{ messages: [{ content: 'x' }] }, '"messages.0.role" is missing', 'messages.0.role'],
+    [{ messages: 'x' }, 'Invalid request at "messages": Invalid input: expected array, received string', 'messages'],
+    [undefined, 'The request has no body. Send JSON with "messages"', null],
+    [null, 'The request has no body. Send JSON with "messages"', null],
+    ['x', 'Invalid request: Invalid input: expected object, received string', null],
+  ])('says in plain words what is wrong with %j', (body, message, param) => expect(() => parse(body)).toThrow(expect.objectContaining({ message, param })));
   it.each([['fail-provider=openai', 'openai'], [' Fail-Provider = Anthropic ', 'anthropic'], [undefined, null], ['', null]])('chaos %j', (h, p) => expect(parseChaos(h)).toBe(p));
   it.each(['fail-provider=gemini', 'fail-provider=mock', 'nonsense'])('unknown chaos %j is a 400', (h) => expect(() => parseChaos(h)).toThrow(expect.objectContaining({ code: 'unknown_chaos_provider' })));
 });
@@ -73,9 +81,21 @@ describe('guardrails before the provider', () => {
     guardrailsIn(c, services());
     const sent = JSON.stringify(c.req);
     for (const raw of ['help@tomato', '9876543210', 'ABCPE1234F', '2345 6789 0123']) expect(sent).not.toContain(raw);
-    expect(JSON.parse(c.req.messages[2]?.tool_calls?.[0]?.function.arguments as string)).toEqual({ phone: '[PHONE_1]' });
-    expect(JSON.parse(c.req.messages[3]?.content as string)).toEqual({ pan: '[PAN_1]', aadhaar: '[AADHAAR_1]' });
+    expect(JSON.parse(c.req.messages.find((m) => m.tool_calls)?.tool_calls?.[0]?.function.arguments as string)).toEqual({ phone: '[PHONE_1]' });
+    expect(JSON.parse(c.req.messages.find((m) => m.role === 'tool')?.content as string)).toEqual({ pan: '[PAN_1]', aadhaar: '[AADHAAR_1]' });
     expect(c.redaction.counts).toEqual({ EMAIL: 1, PHONE: 2, PAN: 1, AADHAAR: 1 });
+  });
+  it('tells the model what a placeholder is, after the instructions of the caller, and only when there is one', () => {
+    const run = (messages: object[]) => {
+      const c = context(chat('', { messages } as never));
+      guardrailsIn(c, services());
+      return c.req.messages;
+    };
+    const [rules, note, question] = run([{ role: 'system', content: 'Be kind.' }, { role: 'user', content: 'Call 9876543210, not ravi@example.com' }]);
+    expect([rules?.content, question?.content]).toEqual(['Be kind.', 'Call [PHONE_1], not [EMAIL_1]']);
+    expect(note).toMatchObject({ role: 'system', content: expect.stringContaining('such as [PHONE_1], [EMAIL_1] stands for the real value') });
+    expect(JSON.stringify(note)).not.toMatch(/9876543210|ravi/);
+    expect(run([{ role: 'user', content: 'How do I cook rice?' }])).toEqual([{ role: 'user', content: 'How do I cook rice?' }]);
   });
   it('blocks a topic in the message or in a prompt variable, after cleaning the trace', () => {
     const blocked = team({ blocked_topics: ['politics'] });
@@ -166,6 +186,17 @@ describe('cache keys', () => {
     ].map((c) => key(c)?.exact);
     expect(new Set(variants).size).toBe(variants.length);
     expect(key(context(chat(`  ${base}\n`, { stream: true })))?.exact).toBe(variants[0]);
+  });
+  it('names the reason when the cache is not used', () => {
+    const picture = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:x' } }] }] as never;
+    const off = team({ cache: { enabled: false, ttl_s: 60, threshold: 0.95 } });
+    expect([
+      context(chat(base)), context(chat(base), { chaos: 'openai' }), context(chat(base), { team: off }), context(chat(base, { temperature: 0.7 })),
+      context(chat(base, { tools: [{ type: 'function', function: { name: 'f' } }] })), context(chat(base, { messages: picture })), context(chat('  ')),
+    ].map(cacheSkip)).toEqual([null, 'chaos', 'cache-off', 'temperature', 'tools', 'attachments', 'no-question']);
+    const personal = context(chat(base));
+    personal.redaction.redact('call 98765 43210');
+    expect(cacheSkip(personal)).toBe('personal-data');
   });
   it.each([
     ['temperature above 0.3', context(chat(base, { temperature: 0.7 }))],

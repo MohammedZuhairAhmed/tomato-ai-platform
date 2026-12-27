@@ -4,13 +4,16 @@ import { PolicyTabs, Teams } from '@/components/policy-tabs.tsx';
 import { Badge, Card, Empty } from '@/components/ui.tsx';
 import { LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
-import { listPolicies, standardPolicies } from '@/lib/policies.ts';
+import { testsOf } from '@/lib/ab-report.ts';
+import type { AbTest } from '@/lib/ab-tests.ts';
+import { listPolicies, type PolicyView, standardPolicies } from '@/lib/policies.ts';
 
 export const metadata: Metadata = { title: 'Policies' };
 
 export default async function PoliciesPage() {
   const { role } = await requireUser();
   const [policies, standard] = await Promise.all([listPolicies(), standardPolicies()]);
+  const tests = await testsOf(policies);
   return (
     <>
       <div className="head">
@@ -78,7 +81,7 @@ export default async function PoliciesPage() {
                       <div className="muted small wrap">{p.description}</div>
                     </th>
                     <td>
-                      {p.definition.kind === 'split' ? <Badge tone="info">A/B test</Badge> : <Badge>{p.definition.kind === 'ordered' ? 'Fixed order' : 'Weighted'}</Badge>}
+                      <Kind d={p.definition} last={tests.get(p.id)?.[0]} />
                     </td>
                     <td>
                       <Teams teams={p.teams} />
@@ -93,6 +96,25 @@ export default async function PoliciesPage() {
           </div>
         )}
       </Card>
+    </>
+  );
+}
+
+/** The kind, and who answers. A test that has ended is a fixed order, which surprises whoever started it. */
+function Kind({ d, last }: { d: PolicyView['definition']; last: AbTest | undefined }) {
+  if (d.kind === 'scored') return <Badge>Weighted</Badge>;
+  if (d.kind === 'split') {
+    return (
+      <>
+        <Badge tone="info">A/B test</Badge>
+        <div className="muted small">{d.arms.map((a) => `${a.model} ${a.percent}%`).join(' / ')}</div>
+      </>
+    );
+  }
+  return (
+    <>
+      <Badge>Fixed order</Badge> {last?.state === 'ended' && last.winner === d.models[0] && <Badge tone="good" icon="✓">A/B test ended</Badge>}
+      <div className="muted small">{d.models[0]} answers first</div>
     </>
   );
 }

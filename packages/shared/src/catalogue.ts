@@ -21,6 +21,8 @@ export interface ModelCaps {
   jsonSchema: boolean;
   /** Accepts reasoning_effort. Only looked at for added providers. */
   reasoningEffort?: boolean;
+  /** Has to be told not to reason, or it refuses tools and temperature: GPT-6 behind an added provider. */
+  reasoningOff?: boolean;
 }
 
 export interface ModelInfo {

@@ -2,6 +2,7 @@
  * The only place that knows this app talks to the Tomato gateway instead of a plain OpenAI server:
  * a `fetch` that adds the prompt reference and the trace header, and reads the x-tomato-* headers.
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import { newTraceId, newSpanId } from '@tomato/shared';
 
 /** What the gateway told us about the last call of a turn. Shown under each answer. */
@@ -55,6 +56,11 @@ export class GatewaySession {
     let res: Response;
     try {
       res = await fetch(input, { ...init, headers, body: JSON.stringify(body) });
+      // Refused before any model was asked, so asking again costs nothing twice.
+      for (let i = 0; i < BUSY_TRIES && (await isBusy(res)); i++) {
+        await sleep(BUSY_WAIT_MS, undefined, { signal: init?.signal ?? undefined });
+        res = await fetch(input, { ...init, headers, body: JSON.stringify(body) });
+      }
     } catch (e) {
       if (!init?.signal?.aborted) this.error = new GatewayError(503, 'gateway_unreachable', (e as Error).message, null);
       throw e;
@@ -71,6 +77,11 @@ export class GatewaySession {
     return res;
   };
 }
+
+const BUSY_TRIES = 3;
+const BUSY_WAIT_MS = 1000;
+/** "Try again in a moment": this gateway has too much to do right now, or is just starting. */
+const isBusy = async (res: Response): Promise<boolean> => res.status === 503 && (await readError(res.clone())).code === 'overloaded';
 
 async function readError(res: Response): Promise<GatewayError> {
   const retryAfter = Number(res.headers.get('retry-after'));
