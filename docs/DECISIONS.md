@@ -1,6 +1,6 @@
 # Technical decisions made while building
 
-[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D25. This page records what changed while the code was written, and the facts about the providers that the code relies on.
+[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D28. This page records what changed while the code was written, and the facts about the providers that the code relies on.
 
 ## 1. Where the first design changed
 
@@ -19,6 +19,9 @@
 | D18 Aadhaar | Only numbers with a valid checksum | Every 12-digit number | Nine of ten made-up numbers fail the checksum and would have reached the provider |
 | D13 Usage never lost | The worker's position in a topic is in Postgres | The same, and `pnpm topics` forgets the position of a topic that had to be created again | Found by the stress test, which compares answers with charges: after Kafka lost its data, an old position skipped the first new messages |
 | D24 Provider keys | One key per provider | A small ordered pool | A revoked key or an empty account should not take a provider away |
+| D27 Labels | One form of label for every key | `openai-1-3f9a` for keys in the settings, `openai-9G5FAV-3f9a` for keys from the admin app | A key in the settings has no id, and alerts and tests know the old form |
+| D28 First key | Checked with a call to the cheapest model | Before there is a model, with the provider's list of models | The key comes before the model in the steps, so there is nothing to call yet. A provider without such a list passes, and the check of the first model tests the key |
+| D28 Keys in the settings | Shown without buttons | One button: "Switch on", only when the provider had refused the key | The table on the dashboard that had this button is gone, and somebody has to be able to end it |
 
 ## 2. Rules that are easy to miss
 
@@ -35,6 +38,10 @@
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
 
 - **A gateway can answer `overloaded` with few requests open.** Then its one core is busy, for example with very long prompts. `gateway_loop_lag_ms` in `/metrics` shows it, `MAX_LOOP_LAG_MS` sets the limit and `0` switches it off.
+- **A new address of a provider deletes its keys.** They were typed in for the old one. The locked text would not open for the new one either.
+- **A check counts for exactly the settings it tested.** Another upstream name, ability, address or name of the output limit switches the model off until the next check.
+- **The name of a model is used once,** also after it is deleted. Old charges carry it.
+- **A gateway remembers for up to 3 seconds that it took a key out of use.** Switching it on in the very moment it failed therefore takes that long.
 - **An id is never cleaned.** A trace id with ten digits in a row looks like a phone number. The gateway's log changed about one id in fifty until 24 December, and that line could no longer be found.
 - **The edge in Kubernetes asks gateways in turn,** not the least busy one. A pod that crashed has nothing open and would look like the best choice until DNS forgets it.
 
@@ -44,6 +51,9 @@
 - **Names and postal addresses** are not detected as personal data.
 - **A burst of simultaneous requests** can pass a nearly empty budget by what those requests cost. It is carried over as debt.
 - **The semantic cache** rests on a 0.90 similarity plus guards for numbers, signs, negations, look-alikes and short questions. With real embeddings none of 130 different questions got a wrong answer, but no similarity can guarantee that. Raise the threshold per team where a wrong answer is expensive, or switch the cache off there.
+- **An admin who means harm.** Whoever has an admin login can add a server of their own as a provider, choose teams for it, and read their prompts. The audit log shows it afterwards.
+- **A provider that counts wrong.** Charges rest on the token counts the provider reports. Impossible ones (negative, missing, not whole) are refused, too high ones are not noticed.
+- **An added provider that keeps or sells prompts.** Personal data is replaced before it is sent, everything else is not.
 - **The refund agent** has no login, so it cannot know whose order it is talking about.
 
 ## 4. Provider facts used by the code
@@ -100,4 +110,4 @@ Sources: the pricing and model pages on `developers.openai.com`; pricing, models
 
 ## 7. Not built
 
-Shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage.
+Rules by content or size of a request · keys that belong to one team · providers with a format of their own · prices in another currency than USD · changing the key pair on a schedule · shadow traffic (G3) · A/B routing · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage.

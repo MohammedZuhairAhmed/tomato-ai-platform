@@ -1,6 +1,6 @@
 /** Calls the gateway like any other team would, and waits when it says to wait. */
 import { setTimeout as sleep } from 'node:timers/promises';
-import { type ChatMessage, type ChatResult, findModel, newSpanId } from '@tomato/shared';
+import { BUILT_IN, type Catalogue, type ChatMessage, type ChatResult, newSpanId } from '@tomato/shared';
 
 export interface GatewayRequest {
   model: string;
@@ -25,6 +25,8 @@ const MAX_WAIT_S = 65;
 const CALL_TIMEOUT_MS = 60_000;
 
 export class GatewayClient {
+  /** Refreshed at the start of a run, so that models from the admin app are known. */
+  catalogue: Catalogue = BUILT_IN;
   private readonly url: string;
   private readonly apiKey: string;
   private readonly backoffMs: number;
@@ -82,7 +84,7 @@ export class GatewayClient {
 
     const result = body as ChatResult;
     // A fallback answer comes from another model. Scoring it would blame or praise the wrong one.
-    const otherModel = findModel(result.model) !== undefined && result.model !== request.model;
+    const otherModel = this.catalogue.find(result.model) !== undefined && result.model !== request.model;
     if (res.headers.get('x-tomato-fallback') === 'true' || otherModel) {
       return { error: `answered by ${result.model} instead of ${request.model} (fallback)`, waitS: null };
     }

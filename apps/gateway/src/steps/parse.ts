@@ -1,6 +1,5 @@
-import { ApiError, type ChatRequest, chatRequestSchema } from '@tomato/shared';
+import { ApiError, BUILT_IN, type ChatRequest, chatRequestSchema } from '@tomato/shared';
 import type { RequestContext } from '../context.ts';
-import { CHAOS_PROVIDERS } from '../providers/registry.ts';
 
 /** Fields that change the answer in a way this gateway cannot honour are refused, not ignored. */
 const UNSUPPORTED = ['logprobs', 'top_logprobs', 'functions', 'function_call', 'audio', 'web_search_options'] as const;
@@ -22,10 +21,10 @@ export function parseRequest(ctx: RequestContext, body: unknown): void {
   ctx.requestedModel = req.model;
 }
 
-/** `X-Tomato-Chaos: fail-provider=<name>`: that provider fails for this request only. */
-export function parseChaos(header: string | undefined): string | null {
+/** `X-Tomato-Chaos: fail-provider=<name>`: that provider fails for this request only. `known` are the names this team may use. */
+export function parseChaos(header: string | undefined, known: readonly string[] = BUILT_IN.openProviders): string | null {
   if (!header?.trim()) return null;
   const name = /^\s*fail-provider\s*=\s*([\w-]+)\s*$/i.exec(header)?.[1]?.toLowerCase();
-  if (name && CHAOS_PROVIDERS.includes(name)) return name;
-  throw new ApiError('unknown_chaos_provider', `X-Tomato-Chaos must be "fail-provider=<name>" with one of: ${CHAOS_PROVIDERS.join(', ')}`);
+  if (name && known.includes(name)) return name;
+  throw new ApiError('unknown_chaos_provider', `X-Tomato-Chaos must be "fail-provider=<name>" with one of: ${known.join(', ')}`);
 }

@@ -39,7 +39,7 @@ export function cacheKey(ctx: RequestContext, epoch: string): CacheKey | null {
     epoch,
     promptRef: ctx.prompt ? `${ctx.prompt.id}@${ctx.prompt.version}` : '',
     systemHash: sha256(JSON.stringify(messages.filter((m) => isSystem(m.role)).map((m) => contentText(m.content)))),
-    route: ctx.route,
+    route: ctx.policyRef ? `${ctx.route}#${ctx.policyRef}` : ctx.route,
     contextHash: sha256(JSON.stringify(messages.slice(0, -1).filter((m) => !isSystem(m.role)))),
     paramsHash: sha256(JSON.stringify({ ...params, temperature: temperature ?? null }, sortKeys)),
   };

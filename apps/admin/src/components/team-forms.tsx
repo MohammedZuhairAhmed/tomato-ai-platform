@@ -2,6 +2,7 @@
 import { MC_PER_INR } from '@tomato/shared/money';
 import { type ReactNode, useState } from 'react';
 import type { TeamDetail } from '@/lib/data.ts';
+import type { PolicyOption } from '@/lib/policies.ts';
 import { useSend } from './client.ts';
 import { KeyOnce } from './key-once.tsx';
 import { Card } from './ui.tsx';
@@ -14,15 +15,36 @@ const POLICIES = [
   ['best_quality', 'Best quality'],
 ] as const;
 
-export const PolicySelect = (p: { name?: string; defaultValue?: string; value?: string; label?: string; onChange?: (v: string) => void }) => (
+export const PolicySelect = (p: { name?: string; defaultValue?: string; value?: string; label?: string; custom: PolicyOption[]; onChange?: (v: string) => void }) => (
   <select name={p.name} defaultValue={p.defaultValue} value={p.value} aria-label={p.label} onChange={p.onChange && ((e) => p.onChange?.(e.target.value))}>
-    {POLICIES.map(([value, label]) => (
-      <option key={value} value={value}>
-        {label}
-      </option>
-    ))}
+    <optgroup label="Standard">
+      {POLICIES.map(([value, label]) => (
+        <option key={value} value={value}>
+          {label}
+        </option>
+      ))}
+    </optgroup>
+    {p.custom.length > 0 && (
+      <optgroup label="Custom">
+        {p.custom.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </optgroup>
+    )}
   </select>
 );
+
+/** A chosen policy that names models this team cannot reach still works, but not as it reads. */
+const BlockedModels = ({ chosen, custom }: { chosen: string[]; custom: PolicyOption[] }) =>
+  custom
+    .filter((c) => chosen.includes(c.id) && c.blocked.length > 0)
+    .map((c) => (
+      <p className="note warn small" key={c.id}>
+        This team cannot use {c.blocked.join(', ')} from the policy {c.name}. It is skipped.
+      </p>
+    ));
 
 /** Blank means "no limit", which the API spells null. */
 const optionalNumber = (f: FormData, name: string): number | null => {
@@ -71,7 +93,8 @@ export function PatchForm({
   );
 }
 
-export function RoutingForm({ team, role }: { team: Team; role: string }) {
+export function RoutingForm({ team, role, custom }: { team: Team; role: string; custom: PolicyOption[] }) {
+  const [policy, setPolicy] = useState<string>(team.routing.default);
   const [routes, setRoutes] = useState(Object.entries(team.routing.routes).map(([name, policy], id) => ({ id, name, policy: policy as string })));
   const change = (id: number, part: { name?: string; policy?: string }) => setRoutes(routes.map((r) => (r.id === id ? { ...r, ...part } : r)));
   return (
@@ -80,15 +103,15 @@ export function RoutingForm({ team, role }: { team: Team; role: string }) {
       title="Routing"
       role={role}
       allowed={role !== 'viewer'}
-      build={(f) =>
+      build={() =>
         new Set(routes.map((r) => r.name)).size < routes.length
           ? 'Two routes have the same name'
-          : { routing: { default: f.get('policy'), routes: Object.fromEntries(routes.map((r) => [r.name.trim(), r.policy])) } }
+          : { routing: { default: policy, routes: Object.fromEntries(routes.map((r) => [r.name.trim(), r.policy])) } }
       }
     >
       <label className="field">
         <span>Default policy</span>
-        <PolicySelect name="policy" defaultValue={team.routing.default} />
+        <PolicySelect value={policy} custom={custom} onChange={setPolicy} />
         <span className="muted small">Used for "auto" and every model name the gateway does not know.</span>
       </label>
       <div className="field">
@@ -97,7 +120,7 @@ export function RoutingForm({ team, role }: { team: Team; role: string }) {
         {routes.map((r) => (
           <div className="line" key={r.id}>
             <input aria-label="Route name" placeholder="e.g. triage" value={r.name} required onChange={(e) => change(r.id, { name: e.target.value })} />
-            <PolicySelect label="Route policy" value={r.policy} onChange={(policy) => change(r.id, { policy })} />
+            <PolicySelect label="Route policy" value={r.policy} custom={custom} onChange={(policy) => change(r.id, { policy })} />
             <button type="button" onClick={() => setRoutes(routes.filter((x) => x.id !== r.id))}>
               Remove
             </button>
@@ -109,6 +132,7 @@ export function RoutingForm({ team, role }: { team: Team; role: string }) {
           </button>
         </div>
       </div>
+      <BlockedModels chosen={[policy, ...routes.map((r) => r.policy)]} custom={custom} />
     </PatchForm>
   );
 }
@@ -189,7 +213,15 @@ export function CacheForm({ team, role, actions }: { team: Team; role: string; a
   );
 }
 
-export function FlagsForm({ team, role, providers }: { team: Team; role: string; providers: string[] }) {
+export interface ProviderOption {
+  id: string;
+  /** What a team without its own list may use. */
+  open: boolean;
+  enabled: boolean;
+}
+
+export function FlagsForm({ team, role, providers }: { team: Team; role: string; providers: ProviderOption[] }) {
+  const usual = providers.filter((p) => p.open).map((p) => p.id);
   const flags = [
     ['registry_only', 'Only registry prompts', 'Refuse system messages sent by the client.', team.registry_only],
     ['pii_rehydrate', 'Restore personal data in answers', 'Placeholders become the real values again, for the caller only.', team.pii_rehydrate],
@@ -213,8 +245,8 @@ export function FlagsForm({ team, role, providers }: { team: Team; role: string;
         }
         return {
           ...Object.fromEntries(flags.map(([name]) => [name, f.get(name) === 'on'])),
-          // All boxes ticked means "no restriction", so providers added later are allowed too.
-          allowed_providers: allowed.length === providers.length ? null : allowed,
+          // Exactly the usual ones means "no list", so a provider that is opened to all teams later is allowed too.
+          allowed_providers: allowed.length === usual.length && usual.every((p) => allowed.includes(p)) ? null : allowed,
           output_schema,
         };
       }}
@@ -233,12 +265,16 @@ export function FlagsForm({ team, role, providers }: { team: Team; role: string;
         <legend>Allowed providers</legend>
         <div className="row" style={{ gap: 16 }}>
           {providers.map((p) => (
-            <label className="check" key={p}>
-              <input name="provider" type="checkbox" value={p} defaultChecked={team.allowed_providers === null || team.allowed_providers.includes(p)} />
-              <span>{p}</span>
+            <label className="check" key={p.id}>
+              <input name="provider" type="checkbox" value={p.id} defaultChecked={team.allowed_providers === null ? p.open : team.allowed_providers.includes(p.id)} />
+              <span>
+                {p.id}
+                {!p.enabled && <span className="muted small"> off</span>}
+              </span>
             </label>
           ))}
         </div>
+        <p className="muted small">The prompts of this team are only sent to the providers that are ticked.</p>
       </fieldset>
       <label className="field">
         <span>Output JSON schema (optional)</span>

@@ -1,6 +1,6 @@
 import type { Db } from '@tomato/db';
 import type { LimiterScripts, Redis } from '@tomato/redis';
-import type { ProviderName } from '@tomato/shared';
+import { BUILT_IN, type Catalogue, type ProviderName } from '@tomato/shared';
 import type { BudgetGuard } from './budget.ts';
 import type { SemanticCache } from './cache/semantic.ts';
 import type { ConfigStore } from './config-store.ts';
@@ -31,3 +31,6 @@ export interface Services {
   localLimiter: LocalLimiter;
   retries: RetryBudget;
 }
+
+/** Providers and models as they are right now. Before any configuration is there: the built-in ones. */
+export const catalogueOf = (s: Services): Catalogue => s.config.catalogue ?? BUILT_IN;

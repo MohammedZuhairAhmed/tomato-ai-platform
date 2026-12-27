@@ -3,6 +3,7 @@ import { ApiError } from '@tomato/shared';
 import { readBody, route } from '@/lib/api.ts';
 import { db } from '@/lib/clients.ts';
 import { getTeam } from '@/lib/data.ts';
+import { refreshKnown } from '@/lib/providers.ts';
 import { patchTeamBody, reasonBody } from '@/lib/schemas.ts';
 
 type P = { id: string };
@@ -14,6 +15,7 @@ export const GET = route<P>(async ({ params }) => {
 });
 
 export const PATCH = route<P>(async ({ req, params, actor }) => {
+  await refreshKnown();
   const b = await readBody(req, patchTeamBody);
   const patch: TeamPatch = {
     name: b.name,

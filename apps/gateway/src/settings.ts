@@ -34,6 +34,10 @@ export const settings = {
   },
   retry: { maxPerProvider: 2, baseMs: 200, capMs: 2000, budgetRatio: 0.2, budgetFloor: 3, budgetWindowMs: 10_000 },
 
+  /** Test calls to providers for the admin app. They cost money, so there are few. */
+  check: { perMinute: envNum('PROVIDER_CHECKS_PER_MINUTE', 10), timeoutMs: 15_000, maxTokens: 16 },
+  internalToken: process.env.INTERNAL_TOKEN ?? '',
+
   hook: {
     maxRpm: envNum('EVAL_HOOK_MAX_RPM', 2000),
     maxBudgetInr: envNum('EVAL_HOOK_MAX_BUDGET_INR', 1000),

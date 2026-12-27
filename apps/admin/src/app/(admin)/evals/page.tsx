@@ -5,14 +5,13 @@ import { RunStatus } from '@/components/run-status.tsx';
 import { Card, Empty, fmtPct } from '@/components/ui.tsx';
 import { AutoRefresh, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
-import { getPrompt, listDatasets, listPrompts, listRuns } from '@/lib/data.ts';
-import { chatModels } from '@/lib/schemas.ts';
+import { evalModels, getPrompt, listDatasets, listPrompts, listRuns } from '@/lib/data.ts';
 
 export const metadata: Metadata = { title: 'Evals' };
 
 export default async function EvalsPage({ searchParams }: { searchParams: Promise<{ prompt?: string }> }) {
   const { role } = await requireUser();
-  const [runs, datasets, prompts] = await Promise.all([listRuns(), listDatasets(), listPrompts()]);
+  const [runs, datasets, prompts, models] = await Promise.all([listRuns(), listDatasets(), listPrompts(), evalModels()]);
   const wanted = (await searchParams).prompt;
   const selected = prompts.find((p) => p.id === wanted) ?? prompts.find((p) => p.critical) ?? prompts[0];
   const detail = selected ? await getPrompt(selected.id) : null;
@@ -29,7 +28,8 @@ export default async function EvalsPage({ searchParams }: { searchParams: Promis
           promptId={detail.id}
           versions={detail.versions.map((v) => ({ version: v.version, live: v.version === detail.live_version }))}
           datasets={datasets}
-          models={chatModels()}
+          models={models.usable}
+          blocked={models.blocked}
           disabled={role === 'viewer'}
         />
       ) : (

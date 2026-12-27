@@ -1,12 +1,12 @@
 /** Read side for the gateway: the whole config at boot, and one key's config on a cache miss. */
 import {
-  type BudgetStatus, GLOBAL_KEY, type GlobalConfig, type KeyConfig, type PromptConfig, type PromptVersion, type RateCard, type TeamConfig,
+  type BudgetStatus, GLOBAL_KEY, type GlobalConfig, type KeyConfig, type PolicyConfig, type PromptConfig, type PromptVersion, type ProviderConfig, type RateCard, type TeamConfig,
 } from '@tomato/shared';
-import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { toStatus } from './balance.ts';
 import type { Db } from './client.ts';
-import { toKeyConfig, toTeamConfig } from './control.ts';
-import { apiKeys, balances, platformSettings, prompts, promptVersions, rateCards, teams } from './schema.ts';
+import { loadProviders, toKeyConfig, toPolicyConfig, toRateCard, toTeamConfig } from './control.ts';
+import { apiKeys, balances, platformSettings, prompts, promptVersions, providerKeys, rateCards, routingPolicies, teams } from './schema.ts';
 
 export interface TeamBundle {
   key: KeyConfig;
@@ -21,15 +21,9 @@ export interface Snapshot {
   pricing: RateCard[];
   budgets: BudgetStatus[];
   global: GlobalConfig;
+  policies: PolicyConfig[];
+  providers: ProviderConfig[];
 }
-
-const toRateCard = (r: typeof rateCards.$inferSelect): RateCard => ({
-  pricing_version: r.pricingVersion,
-  effective_from: r.effectiveFrom.toISOString(),
-  fx_usd_inr: r.fxUsdInr,
-  markup: r.markup,
-  models: r.models,
-});
 
 /** One status per team, in one pass: looking through all balances for each team took seconds with 10,000 teams. */
 function statuses(teamIds: string[], rows: (typeof balances.$inferSelect)[]): BudgetStatus[] {
@@ -41,6 +35,8 @@ function statuses(teamIds: string[], rows: (typeof balances.$inferSelect)[]): Bu
 export async function loadPricing(db: Db): Promise<RateCard[]> {
   return (await db.select().from(rateCards)).map(toRateCard);
 }
+
+export const loadPolicies = async (db: Db): Promise<PolicyConfig[]> => (await db.select().from(routingPolicies)).map(toPolicyConfig);
 
 export async function loadPrompts(db: Db): Promise<PromptConfig[]> {
   const rows = await db
@@ -62,13 +58,15 @@ export async function loadPrompts(db: Db): Promise<PromptConfig[]> {
  */
 export async function loadSnapshot(db: Db): Promise<Snapshot> {
   const live = and(isNull(teams.deletedAt), eq(teams.createdViaEvalHook, false));
-  const [teamRows, keyRows, promptConfigs, pricing, balanceRows, settings] = await Promise.all([
+  const [teamRows, keyRows, promptConfigs, pricing, balanceRows, settings, policies, providers] = await Promise.all([
     db.select().from(teams).where(live),
     db.select({ k: apiKeys }).from(apiKeys).innerJoin(teams, eq(teams.id, apiKeys.teamId)).where(live),
     loadPrompts(db),
     loadPricing(db),
     db.select({ b: balances }).from(balances).innerJoin(teams, eq(teams.id, balances.teamId)).where(live),
     db.select().from(platformSettings).where(eq(platformSettings.key, GLOBAL_KEY)),
+    loadPolicies(db),
+    loadProviders(db),
   ]);
   return {
     teams: teamRows.map(toTeamConfig),
@@ -81,6 +79,8 @@ export async function loadSnapshot(db: Db): Promise<Snapshot> {
       revision: settings[0]?.revision ?? 1,
       cache_epoch: (settings[0]?.value as { cache_epoch?: number } | undefined)?.cache_epoch ?? 1,
     },
+    policies,
+    providers,
   };
 }
 
@@ -122,6 +122,13 @@ export async function loadPromptVersion(db: Db, promptId: string, version: numbe
     .from(promptVersions)
     .where(and(eq(promptVersions.promptId, promptId), eq(promptVersions.version, version)));
   return v ? { version: v.version, template: v.template, variables: v.variables } : null;
+}
+
+/** The sealed text of keys a gateway does not have yet. The only place that reads it. */
+export async function loadSealedKeys(db: Db, ids: string[]): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db.select({ id: providerKeys.id, sealed: providerKeys.sealed }).from(providerKeys).where(and(inArray(providerKeys.id, ids), isNotNull(providerKeys.sealed), isNull(providerKeys.removedAt)));
+  return new Map(rows.map((r) => [r.id, r.sealed as string]));
 }
 
 export const activeTeam = and(isNull(teams.deletedAt), or(isNull(teams.expiresAt), gt(teams.expiresAt, new Date())));

@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, type ChatChunk, type ChatResult, makeUsage, mcToCredits } from '@tomato/shared';
 import { createContext, type RequestContext } from './context.ts';
 import { metrics } from './metrics.ts';
-import type { Services } from './services.ts';
+import { catalogueOf, type Services } from './services.ts';
 import { settings } from './settings.ts';
 import { admit, estimateTokens } from './steps/admit.ts';
 import { authenticate } from './steps/auth.ts';
@@ -42,7 +42,7 @@ export async function chatCompletions(request: FastifyRequest, reply: FastifyRep
     const teamSlot = `t:${ctx.team.id}`;
     if (!s.slots.tryTake(teamSlot, settings.limits.inFlightPerTeam)) throw overloaded(`This team already has ${settings.limits.inFlightPerTeam} requests running.`);
     try {
-      ctx.chaos = parseChaos(header(request, 'x-tomato-chaos'));
+      ctx.chaos = parseChaos(header(request, 'x-tomato-chaos'), catalogueOf(s).chaosProviders(ctx.team.allowed_providers));
       parseRequest(ctx, request.body);
       capOutput(ctx);
       await resolvePrompt(ctx, s);

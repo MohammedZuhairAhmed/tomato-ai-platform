@@ -1,10 +1,10 @@
 import { keys } from '@tomato/redis';
-import { type ChatResult, EMBEDDING_MODEL, findModel, makeUsage } from '@tomato/shared';
+import { type ChatResult, EMBEDDING_MODEL, makeUsage } from '@tomato/shared';
 import { type CacheKey, cacheKey, sameMeaningAllowed } from '../cache/keys.ts';
 import type { CachedAnswer } from '../cache/semantic.ts';
 import type { RequestContext } from '../context.ts';
 import type { OpenAiAdapter } from '../providers/openai.ts';
-import type { Services } from '../services.ts';
+import { catalogueOf, type Services } from '../services.ts';
 import { settings } from '../settings.ts';
 import { chargePlatform } from './finalize.ts';
 
@@ -24,9 +24,9 @@ export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: C
 
   const raw = await s.cacheRedis.get(keys.exactCache(ctx.team.id, key.exact)).catch(() => null);
   const exact = raw ? (JSON.parse(raw) as CachedAnswer) : null;
-  if (exact && owned(ctx, exact)) {
+  if (exact && owned(ctx, exact) && offered(ctx, s, exact)) {
     span.end('ok', { 'tomato.cache': 'exact' });
-    return hit(ctx, 'exact', exact);
+    return hit(ctx, s, 'exact', exact);
   }
 
   const embedding = embed(ctx, s, key.question);
@@ -39,20 +39,20 @@ export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: C
   ctx.externalMs += performance.now() - waiting;
   const near = vector && (await s.semantic.nearest(ctx.team.id, key, vector).catch(() => null));
   const similarity: Record<string, number> = near ? { 'tomato.cache_similarity': Number(near.similarity.toFixed(4)) } : {};
-  if (near && near.similarity >= ctx.team.cache.threshold && sameMeaningAllowed(key, near) && owned(ctx, near.answer)) {
+  if (near && near.similarity >= ctx.team.cache.threshold && sameMeaningAllowed(key, near) && owned(ctx, near.answer) && offered(ctx, s, near.answer)) {
     s.semantic.hit(near.id);
     saveExact(ctx, s, key, near.answer);
     span.end('ok', { 'tomato.cache': 'semantic', ...similarity });
-    return hit(ctx, 'semantic', near.answer);
+    return hit(ctx, s, 'semantic', near.answer);
   }
   span.end('ok', { 'tomato.cache': 'miss', ...similarity });
   return { miss: { key, vector: embedding } };
 }
 
-function hit(ctx: RequestContext, layer: 'exact' | 'semantic', answer: CachedAnswer): { hit: CachedAnswer } {
+function hit(ctx: RequestContext, s: Services, layer: 'exact' | 'semantic', answer: CachedAnswer): { hit: CachedAnswer } {
   ctx.cache = 'hit';
   ctx.cacheLayer = layer;
-  ctx.served = findModel(answer.model) ?? null;
+  ctx.served = catalogueOf(s).find(answer.model) ?? null;
   ctx.redactedOutput = answer.content;
   return { hit: answer };
 }
@@ -64,10 +64,16 @@ function owned(ctx: RequestContext, a: CachedAnswer): boolean {
   return false;
 }
 
+/** A model that was switched off, or that this team may not use any more, does not go on answering from the cache. */
+function offered(ctx: RequestContext, s: Services, a: CachedAnswer): boolean {
+  const catalogue = catalogueOf(s);
+  return a.provider === 'mock' || (catalogue.find(a.model) !== undefined && catalogue.mayUse(ctx.team.allowed_providers, a.provider));
+}
+
 async function embed(ctx: RequestContext, s: Services, question: string): Promise<string | null> {
   const provider = EMBEDDING_MODEL.provider;
   // A team that may not use this provider must not have its questions sent there either.
-  if (!(ctx.team.allowed_providers?.includes(provider) ?? true) || s.breakers.state(provider) !== 'closed' || s.shared.hasFault(provider)) return null;
+  if (!catalogueOf(s).mayUse(ctx.team.allowed_providers, provider) || s.breakers.state(provider) !== 'closed' || s.shared.hasFault(provider)) return null;
   const credential = s.credentials.pick(provider);
   if ('blocked' in credential) return null;
   const span = ctx.tracer.start('cache.embed', { 'gen_ai.request.model': EMBEDDING_MODEL.id });
@@ -102,7 +108,7 @@ export async function store(ctx: RequestContext, s: Services, miss: CacheMiss | 
   if (!miss || !ctx.served || !content || choice.finish_reason !== 'stop' || choice.message.tool_calls || choice.message.refusal) return;
   if (ctx.repaired || ctx.outputValid === false) return;
   // The key names what was asked for. An answer from a stand-in model must not live on under that name.
-  if (ctx.fallback || (ctx.requestedModel !== ctx.served.id && findModel(ctx.requestedModel))) return;
+  if (ctx.fallback || (ctx.requestedModel !== ctx.served.id && catalogueOf(s).find(ctx.requestedModel))) return;
   // A model can make up something that looks like personal data. That is not kept.
   if (s.config.detector(ctx.team).find(content).length) return;
   const answer: CachedAnswer = {

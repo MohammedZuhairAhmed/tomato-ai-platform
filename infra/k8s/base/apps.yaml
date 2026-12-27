@@ -18,7 +18,14 @@ spec:
           image: tomato/admin:local
           ports: [{ name: http, containerPort: 3000 }]
           envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
-          env: [{ name: PORT, value: '3000' }]
+          # Only the gateways may have these, and every pod gets the whole secret.
+          env:
+            - { name: PORT, value: '3000' }
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
           startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 2, failureThreshold: 60 }
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, failureThreshold: 6 }
@@ -51,6 +58,14 @@ spec:
           image: tomato/refund-agent:local
           ports: [{ name: http, containerPort: 3001 }]
           envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          # Only the gateways may have these, and every pod gets the whole secret.
+          env:
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
+            - { name: INTERNAL_TOKEN, value: '' }
           startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 2, failureThreshold: 60 }
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, failureThreshold: 6 }
@@ -82,6 +97,14 @@ spec:
           image: tomato/mcp-server:local
           ports: [{ name: http, containerPort: 3002 }]
           envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          # Only the gateways may have these, and every pod gets the whole secret.
+          env:
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
+            - { name: INTERNAL_TOKEN, value: '' }
           startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 2, failureThreshold: 60 }
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, failureThreshold: 6 }
@@ -113,6 +136,14 @@ spec:
           image: tomato/eval-runner:local
           ports: [{ name: http, containerPort: 9202 }]
           envFrom: [{ secretRef: { name: tomato-secrets } }, { configMapRef: { name: tomato-config } }]
+          # Only the gateways may have these, and every pod gets the whole secret.
+          env:
+            - { name: PROVIDER_KEYS_PRIVATE, value: '' }
+            - { name: OPENAI_API_KEYS, value: '' }
+            - { name: OPENAI_API_KEY, value: '' }
+            - { name: ANTHROPIC_API_KEYS, value: '' }
+            - { name: ANTHROPIC_API_KEY, value: '' }
+            - { name: INTERNAL_TOKEN, value: '' }
           startupProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 2, failureThreshold: 60 }
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, failureThreshold: 6 }

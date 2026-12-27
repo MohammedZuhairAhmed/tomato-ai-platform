@@ -15,9 +15,9 @@ Where things live and how one request travels. Read the files in this order and 
 | 5 Redaction, topics | `steps/guardrails-in.ts`, `packages/shared/src/pii/` | After this step only placeholders exist |
 | 6 Limits, budget | `steps/admit.ts`, `budget.ts`, `packages/redis/src/scripts.ts` | The one Lua call |
 | 7 Cache | `steps/cache.ts`, `cache/keys.ts`, `cache/semantic.ts` | `keys.ts` is where wrong answers are prevented |
-| 8 Route | `steps/route.ts` | Policy to ordered list of models |
+| 8 Route | `steps/route.ts`, `packages/shared/src/policy.ts` | Policy to ordered list of models. `orderModels` is shared with the preview in the admin app |
 | 9 Execute | `steps/execute.ts` | Keys, retries, fallback, breaker, timeouts |
-| 10 Provider | `providers/openai.ts`, `providers/anthropic.ts` | Translation both ways, streaming |
+| 10 Provider | `providers/openai.ts`, `providers/anthropic.ts`, `providers/openai-compatible.ts` | Translation both ways, streaming |
 | 11 Stream out | `steps/stream.ts` | SSE, placeholders split over chunks, slow readers |
 | 12 Repair | `steps/guardrails-out.ts` `enforceSchema` | One repair call, then a 502 |
 | 13 Settle | `steps/finalize.ts` `settleRequest` | Spend counter, before the last byte |
@@ -40,6 +40,11 @@ Where things live and how one request travels. Read the files in this order and 
 |---|---|
 | Breaker rules | `packages/redis/src/breaker-rules.ts` (numbers), `scripts.ts` (Redis), `apps/gateway/src/resilience/breaker.ts` (without Redis) |
 | Provider key pool | `apps/gateway/src/providers/credentials.ts` |
+| Which providers and models exist | `packages/shared/src/catalogue.ts` (`Catalogue`), `provider-config.ts`; replaced as a whole in `config-store.ts` |
+| Locking and opening provider keys | `packages/shared/src/sealing.ts`: `seal` in the admin app, `open` in the gateway, nobody else |
+| Is this address allowed? | `packages/shared/src/address.ts` |
+| Adapters of added providers | `apps/gateway/src/providers/registry.ts` |
+| Test calls for the admin app | `apps/gateway/src/provider-check.ts` |
 | Error classes: whose fault is it? | `apps/gateway/src/providers/http.ts`, `types.ts` |
 | All numbers in one place | `apps/gateway/src/settings.ts` |
 

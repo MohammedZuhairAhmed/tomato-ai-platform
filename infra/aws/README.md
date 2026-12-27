@@ -80,7 +80,8 @@ On the AWS free plan, `m7i-flex.large` is the allowed machine type with enough m
 | | |
 |---|---|
 | Logs | CloudWatch, group `/tomato/services`, 14 days. Search for a trace id to follow one request |
-| Change a key | `infra/aws/secrets.sh OPENAI_API_KEYS`, then `gh workflow run deploy.yml` |
+| Change a key in the settings | `infra/aws/secrets.sh OPENAI_API_KEYS`, then `gh workflow run deploy.yml` |
+| Add a key without a deploy | In the admin app, under Providers. Needs the key pair, once: `infra/aws/secrets.sh PROVIDER_KEYS` (with Node), then a deploy. An existing pair is never replaced. Without it everything else works, and the admin app says that key storage is not set up |
 | Go back by hand | `git revert` the commit and push |
 | Backups | Every night and before every deploy, in the bucket `BackupBucket`, 14 days |
 | Restore | The machine can only add backups, not read them. Make a link with `aws s3 presign` on your computer, open a shell on the machine, download it and use `pg_restore --clean` in the postgres container |

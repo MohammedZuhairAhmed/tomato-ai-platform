@@ -1,4 +1,4 @@
-import type { BudgetPeriodState, PiiConfig, RateCard, Routing } from '@tomato/shared';
+import type { BudgetPeriodState, CheckResult, ModelCaps, PiiConfig, PolicyDefinition, ProviderSettings, RateCard, Routing } from '@tomato/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, vector,
@@ -145,6 +145,81 @@ export const rateCards = pgTable('rate_cards', {
   models: jsonb('models').$type<RateCard['models']>().notNull(),
   createdAt: at('created_at').notNull().defaultNow(),
 });
+
+// ---------- Providers, their models and keys, and routing policies ----------
+// Never deleted for good: the ledger, traces and the audit log point to them.
+
+/** The two built-in rows come from the migration. They hold keys, nothing else about them can change. */
+export const providers = pgTable('providers', {
+  /** The chaos header takes `[a-z0-9-]`, and breaker scopes use ":", so ids keep to that. */
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  kind: text('kind').$type<'builtin' | 'openai_compatible'>().notNull(),
+  baseUrl: text('base_url'),
+  access: text('access').$type<'chosen' | 'all'>().notNull().default('chosen'),
+  enabled: boolean('enabled').notNull().default(false),
+  settings: jsonb('settings').$type<ProviderSettings>().notNull().default({}),
+  revision: big('revision').notNull().default(1),
+  createdAt: at('created_at').notNull().defaultNow(),
+  deletedAt: at('deleted_at'),
+});
+
+export const providerModels = pgTable(
+  'provider_models',
+  {
+    /** The name callers use. Never given to another model, because old charges carry it. */
+    id: text('id').primaryKey(),
+    providerId: text('provider_id').notNull().references(() => providers.id),
+    /** The name the provider uses. */
+    upstreamId: text('upstream_id').notNull(),
+    qualityRank: integer('quality_rank').notNull(),
+    defaultTtfbMs: integer('default_ttfb_ms').notNull(),
+    caps: jsonb('caps').$type<ModelCaps>().notNull(),
+    enabled: boolean('enabled').notNull().default(false),
+    checkedAt: at('checked_at'),
+    checkResult: jsonb('check_result').$type<CheckResult>(),
+    createdAt: at('created_at').notNull().defaultNow(),
+    deletedAt: at('deleted_at'),
+  },
+  (t) => [index('provider_models_provider_idx').on(t.providerId)],
+);
+
+export const providerKeys = pgTable(
+  'provider_keys',
+  {
+    id: text('id').primaryKey(),
+    providerId: text('provider_id').notNull().references(() => providers.id),
+    /** What the admin typed. Shown in the admin app only. */
+    name: text('name').notNull(),
+    /** What appears in traces, logs, alerts and Redis. */
+    label: text('label').notNull(),
+    org: text('org').notNull(),
+    position: integer('position').notNull(),
+    /** Only a gateway can open it. Null once the key is removed. Never leaves this table by any other way. */
+    sealed: text('sealed'),
+    enabled: boolean('enabled').notNull().default(true),
+    createdBy: text('created_by').notNull(),
+    createdAt: at('created_at').notNull().defaultNow(),
+    removedAt: at('removed_at'),
+  },
+  (t) => [index('provider_keys_provider_idx').on(t.providerId)],
+);
+
+export const routingPolicies = pgTable(
+  'routing_policies',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    definition: jsonb('definition').$type<PolicyDefinition>().notNull(),
+    revision: big('revision').notNull().default(1),
+    createdBy: text('created_by').notNull(),
+    updatedAt: at('updated_at').notNull().defaultNow(),
+    deletedAt: at('deleted_at'),
+  },
+  // The name of a deleted policy may be used again.
+  (t) => [uniqueIndex('routing_policies_name_idx').on(t.name).where(sql`${t.deletedAt} is null`)],
+);
 
 // ---------- Prompt registry ----------
 
@@ -409,5 +484,9 @@ export const demoEscalations = pgTable('demo_escalations', {
 export type TeamRow = typeof teams.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type PromptRow = typeof prompts.$inferSelect;
+export type PolicyRow = typeof routingPolicies.$inferSelect;
+export type ProviderRow = typeof providers.$inferSelect;
+export type ProviderModelRow = typeof providerModels.$inferSelect;
+export type ProviderKeyRow = typeof providerKeys.$inferSelect;
 export type BalanceRow = typeof balances.$inferSelect;
 export type { BudgetPeriodState };

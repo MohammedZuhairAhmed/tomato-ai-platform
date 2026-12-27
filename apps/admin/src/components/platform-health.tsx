@@ -1,5 +1,6 @@
 import type { User } from '@/lib/auth.ts';
 import { type Health, health, listProviderKeys, type ProviderHealth, type ProviderKeyState } from '@/lib/ops.ts';
+import Link from 'next/link';
 import { FaultButton } from './fault-button.tsx';
 import { Badge, Card, Empty, fmtInt, Unavailable } from './ui.tsx';
 import { ConfirmAction, LocalTime } from './widgets.tsx';
@@ -34,6 +35,11 @@ const explain = (p: ProviderHealth): string =>
         : 'Skipped while it cools down.';
 
 function Providers({ h, keys, role }: { h: Health; keys: readonly ProviderKeyState[]; role: User['role'] }) {
+  // A pause that is over stays in Redis until the key fails again.
+  const out = keys.filter(({ state }) => {
+    const until = (state as { until?: number | null } | null)?.until;
+    return until == null || until > Date.now();
+  });
   return (
     <Card title="Providers and circuit breakers" flush>
       <div className="scroll">
@@ -48,7 +54,9 @@ function Providers({ h, keys, role }: { h: Health; keys: readonly ProviderKeySta
           <tbody>
             {h.providers.map((p) => (
               <tr key={p.provider}>
-                <th scope="row">{p.provider}</th>
+                <th scope="row">
+                  <Link href={`/providers/${p.provider}`}>{p.provider}</Link>
+                </th>
                 <td>
                   <BreakerBadge p={p} /> <span className="muted small">{explain(p)}</span>
                   {p.changed_at && (
@@ -86,41 +94,18 @@ function Providers({ h, keys, role }: { h: Health; keys: readonly ProviderKeySta
           </tbody>
         </table>
       </div>
-      {keys.length > 0 && (
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Provider key out of use</th>
-                <th>State</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {keys.map((k) => (
-                <tr key={`${k.provider}/${k.label}`}>
-                  <th scope="row">
-                    {k.provider} <span className="mono">{k.label}</span>
-                  </th>
-                  <td className="mono wrap">{typeof k.state === 'string' ? k.state : JSON.stringify(k.state)}</td>
-                  <td className="r">
-                    <ConfirmAction
-                      label="Enable"
-                      title={`Use key ${k.label} again?`}
-                      text="Gateways will try this key on the next request. If the provider still rejects it, it is taken out again."
-                      confirm="Enable key"
-                      path={`/api/admin/provider-keys/${encodeURIComponent(k.provider)}/${encodeURIComponent(k.label)}/enable`}
-                      done="Key enabled"
-                      disabled={role !== 'admin'}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {out.length > 0 && (
+        <p className="note warn" style={{ margin: 14 }}>
+          {out.length === 1 ? 'One provider key is' : `${out.length} provider keys are`} out of use:{' '}
+          {out.map((k, i) => (
+            <span key={`${k.provider}/${k.label}`}>
+              {i > 0 && ', '}
+              <Link href={`/providers/${k.provider}`} className="mono">
+                {k.label}
+              </Link>
+            </span>
+          ))}
+        </p>
       )}
     </Card>
   );
