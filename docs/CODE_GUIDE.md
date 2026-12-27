@@ -47,6 +47,7 @@ Where things live and how one request travels. Read the files in this order and 
 | Adapters of added providers | `apps/gateway/src/providers/registry.ts` |
 | A/B tests: who is on which side | `packages/shared/src/split.ts`; chosen in `steps/route.ts` `choosePolicy`, compared in `packages/analytics/src/queries.ts` `splitReport` |
 | Shadow copies | `apps/gateway/src/shadow.ts`, called at the end of `finalize`. Reports and the blind comparison: `apps/admin/src/lib/shadow.ts` |
+| Numbers and winners of A/B tests | `apps/admin/src/lib/ab-tests.ts`, read from the audit log |
 | Test calls for the admin app | `apps/gateway/src/provider-check.ts` |
 | Error classes: whose fault is it? | `apps/gateway/src/providers/http.ts`, `types.ts` |
 | All numbers in one place | `apps/gateway/src/settings.ts` |
@@ -58,6 +59,7 @@ Where things live and how one request travels. Read the files in this order and 
 | Where the trace id comes from | `packages/shared/src/ids.ts` `incomingTrace` |
 | The log format, and what is cleaned | `packages/shared/src/log.ts`; the gateway writes it through `apps/gateway/src/logger.ts` |
 | The line for each request | `apps/gateway/src/steps/finalize.ts` `logRequest`; for each failed provider call `steps/execute.ts` |
+| The tree on the page of a trace: tool calls of apps without spans, shadow copies | `apps/admin/src/lib/conversation.ts`, `span-tree.ts` |
 | Everything about one id | `scripts/trace.ts`, `packages/analytics/src/queries.ts` `findTraceId` |
 | Load up to the limit | `scripts/stress.ts` |
 | Tests for production scale | `scripts/load/`: `run.ts` has the tests, `generator.ts` sends, `lib.ts` measures. See [LOAD_TESTS.md](LOAD_TESTS.md) |
@@ -69,7 +71,7 @@ Where things live and how one request travels. Read the files in this order and 
 | App | Start reading at |
 |---|---|
 | `apps/admin` | `src/lib/api.ts` (login and roles for every route), `src/app/(admin)/` (pages), `packages/db/src/control.ts` (what the buttons do) |
-| `apps/eval-runner` | `src/worker.ts`, `run.ts`, `play-case.ts`, `players/` (one for each kind of pack). The file format is `packages/shared/src/eval-pack.ts`, changing a pack and the gate `packages/db/src/packs.ts` |
+| `apps/eval-runner` | `src/worker.ts`, `run.ts`, `play-case.ts`, `players/` (one for each kind of pack), `outage.ts` (waiting for the database). The file format is `packages/shared/src/eval-pack.ts`, changing a pack and the gate `packages/db/src/packs.ts` |
 | `apps/refund-agent` | `src/tools.ts` (the server checks every refund again), `policy.ts` |
 | `apps/mcp-server` | `src/server.ts` |
 | `apps/provider-standin` | its `README.md` |

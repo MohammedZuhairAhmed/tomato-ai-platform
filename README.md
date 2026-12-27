@@ -10,6 +10,10 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 
 > **All data here is synthetic:** orders, customers, phone numbers, eval cases, prompts. With `USE_STANDIN=true` (the default) the model answers are invented too, by a local server that speaks the OpenAI and Anthropic wire formats. No account, no key, no cost.
 
+[![Watch the walkthrough, 14 minutes](docs/walkthrough.jpg)](https://mohammedzuhairahmed.github.io/tomato-ai-platform/walkthrough.mp4)
+
+**[Watch the walkthrough](https://mohammedzuhairahmed.github.io/tomato-ai-platform/walkthrough.mp4)** (14 minutes, with sound and subtitles, plays in the browser; the file is [here](docs/walkthrough.mp4)): the problem, every part of the platform, one request from start to end, and what happens when things break.
+
 | Read | For |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | What it does, how and why, with diagrams |
@@ -23,7 +27,7 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 
 ## Check it in ten minutes
 
-For graders, on the live link. The login is in the submission, not here. It has the role `editor`: it can write prompts, run evals, promote a version that passed, change policies and read every trace. It cannot touch budgets, keys or providers.
+For graders, on the live link. The logins are in the submission, not here: `admin`, `editor` and `viewer`. The editor can write prompts, run evals, promote a version that passed, change policies and read every trace. Budgets, keys, providers and outage drills need the admin. Others use the same site, so please end a drill and undo a changed limit.
 
 Paste this first. It makes a team of your own with a key and a budget of ₹50:
 
@@ -53,7 +57,7 @@ KEY=$(new_key '{"rpm":60,"budget_inr":50}')
 | G1 | Teams → `refund-agent` and → `support` | Two teams with their own prompts, eval packs and budgets. Each page shows what the team's evals cost and which part of the budget is for them |
 | G2 | [Load test](#load-test) | The numbers and how to run it again. It is not run against the live link |
 | G3 | Policies → Shadow tests | The page and its reports. Starting one needs an admin, because it sends a team's prompts to a second company |
-| Bonus | Policies → new policy → A/B test, and [MCP server](#use-it) | Two models side by side with a comparison. The MCP server needs its token |
+| Bonus | Policies → new policy → A/B test, and [MCP server](#use-it) | Two models side by side with a comparison. The MCP server is live at `https://13-206-0-240.sslip.io/mcp`, and its token is in the submission too: ask "Which team spent the most yesterday?" |
 
 ## First run on a Mac
 
@@ -297,4 +301,4 @@ pnpm dev                                     # everything in watch mode, gateway
 
 One machine on AWS runs the same Compose file. After the first setup, every push to `main` that passes CI goes live by itself, and goes back by itself if the new version is not healthy. No AWS key is stored in GitHub. The setup, the costs and how to take it down: [infra/aws/README.md](infra/aws/README.md). First deployed on 25 December 2026; what was checked is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
-Decide which admin logins you want to publish: an admin login lets anyone change prompts and budgets. The setup makes one for `admin`, one for `editor` and one for `viewer`. The one for `editor` is made for graders.
+Decide which admin logins you want to publish: an admin login lets anyone change prompts and budgets. The setup makes one for `admin`, one for `editor` and one for `viewer`. The `editor` one is enough for most checks.

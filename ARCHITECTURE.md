@@ -1108,6 +1108,7 @@ scripts/smoke.sh
 - Secrets: `.env` (gitignored) locally, SSM Parameter Store in AWS; `gitleaks` in a pre-commit hook and CI.
 - Admin: hashed passwords, roles, audit log; risky actions admin-only with reasons.
 - Custom regex runs on RE2 to prevent ReDoS.
+- **Known package warnings:** on 27 December 2026 `pnpm audit --prod` names one package, `tar`, 22 times. It comes with the Kafka client, which uses it to unpack its own download while the images are built. No running service calls it. The fixed version is a new major one that the client does not allow yet.
 - The eval hook is protected by its own limits (§6.2), its own daily spend cap and provider spend caps.
 - Not public: `/metrics`, health details and all stores are only reachable inside the Docker network; the MCP server needs a token.
 - The refund agent is a public demo without a login. Whoever knows an order id can ask for its refund. The server checks window, amount and earlier refunds itself and pays each order at most once, but it cannot know who is asking. A real one would sit behind the customer's login.

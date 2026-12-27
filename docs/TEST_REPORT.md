@@ -190,7 +190,7 @@ Decisions D26 to D28. **The provider stand-in answered, no real model was called
 
 ## Live on AWS, 25 December 2026
 
-Commit `c44c456` on one `m7i-flex.large` in Mumbai, at https://13-206-0-240.sslip.io. **The provider stand-in answered, not OpenAI or Anthropic.** The real models have not been called from there.
+Commit `c44c456` on one `m7i-flex.large` in Mumbai, at https://13-206-0-240.sslip.io. **On that day the provider stand-in answered, not OpenAI or Anthropic.** The real models came on 27 December, see below.
 
 | Checked | Result |
 |---|---|
@@ -205,6 +205,24 @@ Commit `c44c456` on one `m7i-flex.large` in Mumbai, at https://13-206-0-240.ssli
 Found on the way: `secrets.sh` could not save anything with AWS CLI 2.44, because the CLI finds no JSON in a pipe given as `--cli-input-json`. Fixed in `c44c456`.
 
 Not tried on AWS: going back after a bad release, restoring a backup, load, and the admin pages after signing in.
+
+### With the real models, 27 December 2026, 23:06
+
+Commit `b3802f4`, the first release there with the real OpenAI and Anthropic. Everything was called over the internet.
+
+| Checked | Result |
+|---|---|
+| `scripts/smoke.sh` | 22 of 22 |
+| gpt-6-luna, gpt-6-sol, claude-haiku-5-5, claude-sonnet-5-6 | Each answered |
+| Stream, tool call, tool call in a stream, JSON schema | Passed |
+| Chaos header for each provider, plain and streamed | 4 of 4 answered by the other provider |
+| 12 requests at once against a limit of 5 a minute | Exactly 5 passed, over two gateways |
+| Budget of ₹0, blocked topic, wrong key | 429, 400, 401 |
+| The same question again, and from another team | Hit, and miss |
+| A phone number | Came back to the caller, and the cache was not used |
+| Refund agent, its five examples | Eligible, refused, handed to a person, already refunded, asked for the order number: all as the page says |
+
+Not tried there: load, an eval run, and the admin pages after signing in.
 
 ## Merged code, 24 December 2026, night
 
