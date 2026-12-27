@@ -106,7 +106,8 @@ export const startShadowBody = z.strictObject({
   model: text(100),
   percent: shadowShare.default(5),
   daily_limit_inr: z.number().min(0.01).max(10_000).default(20),
-  hours: z.number().int().min(1).max(168).default(24),
+  /** Quarter hours, so 0.25 is 15 minutes. */
+  hours: z.number().min(0.25).max(168).multipleOf(0.25).default(24),
   confirm: z.literal(true, 'Confirm that prompts of this team go to a second company'),
 });
 export const estimateShadowBody = z.strictObject({ team_id: text(100), model: text(100), percent: shadowShare });

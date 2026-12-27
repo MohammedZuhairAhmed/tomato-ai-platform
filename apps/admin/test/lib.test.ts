@@ -8,7 +8,7 @@ import { tally } from '../src/lib/eval-progress.ts';
 import { bestVersion } from '../src/lib/eval-winner.ts';
 import { clientIp, sameOrigin, secureCookie } from '../src/lib/origin.ts';
 import { fillBuckets, parseRange } from '../src/lib/ranges.ts';
-import { faultBody, patchTeamBody, startRunBody } from '../src/lib/schemas.ts';
+import { faultBody, patchTeamBody, startRunBody, startShadowBody } from '../src/lib/schemas.ts';
 import { balance } from '../src/lib/weights.ts';
 import { isPublicTrace, orderSpans } from '../src/lib/span-tree.ts';
 
@@ -189,6 +189,11 @@ it('niceTicks covers the maximum with round steps', () => {
 });
 
 describe('request bodies', () => {
+  it('a shadow test runs for quarter hours, from 15 minutes to a week', () => {
+    const ok = (hours: number) => startShadowBody.safeParse({ team_id: 't', model: 'm', percent: 5, daily_limit_inr: 5, hours, confirm: true }).success;
+    expect([0.25, 0.5, 1.75, 24, 168].map(ok)).toEqual([true, true, true, true, true]);
+    expect([0, 0.1, 0.3, 168.25, -1].map(ok)).toEqual([false, false, false, false, false]);
+  });
   const ok = (b: unknown) => patchTeamBody.safeParse(b).success;
   it('refuses an empty patch and unknown fields', () => {
     expect(ok({})).toBe(false);

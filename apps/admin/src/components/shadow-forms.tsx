@@ -70,7 +70,8 @@ function StartShadowForm({ choices, close }: { choices: ShadowChoices; close: ()
         </label>
         <label className="field">
           <span>Ends after (hours)</span>
-          <input name="hours" type="number" min={1} max={168} step={1} defaultValue={24} required />
+          <input name="hours" type="number" min={0.25} max={168} step={0.25} defaultValue={24} required />
+          <span className="muted small">0.25 is 15 minutes, 168 is a week</span>
         </label>
       </div>
       {model && <Estimate teamId={teamId} model={model.id} percent={percent} />}
