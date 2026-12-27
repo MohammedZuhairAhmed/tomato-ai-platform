@@ -1,7 +1,8 @@
 # Test report
 
-Twelve rounds of testing:
+Thirteen rounds of testing:
 
+- **27 December 2026, on a Mac with Docker and on GitHub.** Everything of that day in one release. Section "Release of 27 December".
 - **27 December 2026, on a Mac with Docker and on GitHub.** A/B routing and shadow traffic. Section "A/B routing and shadow traffic".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Custom policies, sealed key pools and providers from the admin app. Section "Policies, key pools and providers".
 - **25 December 2026, on AWS.** The first deployment, checked from the internet. Section "Live on AWS".
@@ -14,6 +15,20 @@ Twelve rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Release of 27 December
+
+The six changes of the day merged into one branch: policies and providers, A/B routing and shadow traffic, two fixes for outages, purging all caches, and cleaned up notes. **The provider stand-in answered, and nothing of this ran on AWS.**
+
+| Checked | Result |
+|---|---|
+| Unit, integration, end to end, failures | 617, 181, 223 and 11, all passed |
+| `pnpm check:kafka`, `scripts/smoke.sh`, CI on GitHub | 6 of 6, 22 of 22, all jobs green |
+| Upgrade from `2dcf344` with traffic, one gateway at a time as in `deploy.sh`, twice | 601 of 604 requests got a 200. The other 3 came while the provider stand-in itself was restarted. No team setting changed its value |
+| Back to `2dcf344` on the same data | 40 of 40 requests answered, smoke test 22 of 22 |
+| Load, 500 streams each: plain, A/B test, shadow test at 100% | No failures, p95 of the added time 13.1, 12.2 and 12.1 ms |
+
+**Found on the way:** both Redis servers listened on the same port. When they restarted together they could swap addresses, and one gateway stayed connected to the cache. What it spent was missing in the shared counter until its next restart, so a team could have passed its budget. The ledger was right. `2dcf344` has the same setup. The cache now has a port of its own, so the wrong server refuses the connection, and a new failure test compares what each gateway spends with the shared counter. The swap itself came once and could not be repeated in 11 forced swaps.
 
 ## A/B routing and shadow traffic, 27 December 2026
 
