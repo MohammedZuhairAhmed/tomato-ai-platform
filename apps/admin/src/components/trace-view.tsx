@@ -2,19 +2,22 @@ import type { ShadowCopy, TraceRow } from '@tomato/analytics';
 import type { LedgerLine } from '@tomato/db';
 import { formatInr } from '@tomato/shared/money';
 import Link from 'next/link';
-import { readable, type TreeSpan, type Turn, turnsOf, withTools } from '@/lib/conversation.ts';
+import { readable, type TreeSpan, type Turn, turnsOf, withCopies, withTools } from '@/lib/conversation.ts';
 import { orderSpans, type SpanNode } from '@/lib/span-tree.ts';
 import { Badge, Card, Empty, fmtCredits, fmtInt, fmtMs } from './ui.tsx';
 import { LocalTime } from './widgets.tsx';
 
 /** One trace: a card per gateway request, then every span as a waterfall. Opening a row needs no script. */
 export function TraceView({ requests, spans, charges = [], copies = [], isPublic = false }: { requests: TraceRow[]; spans: Parameters<typeof orderSpans>[0]; charges?: LedgerLine[]; copies?: ShadowCopy[]; isPublic?: boolean }) {
-  const nodes = orderSpans(withTools(spans));
+  const all = withCopies(withTools(spans), copies);
+  const nodes = orderSpans(all);
   const start = Math.min(...spans.map((s) => s.start_ms));
-  const total = Math.max(1, ...spans.map((s) => s.start_ms + s.duration_ms - start));
+  const lasts = (list: typeof spans) => Math.max(1, ...list.map((s) => s.start_ms + s.duration_ms - start));
+  /** The bars have room for the copies, and the time in the title is only what the caller waited for. */
+  const total = lasts(all);
   return (
     <>
-      <Card title={`Timeline, ${fmtMs(spans.length ? total : null)}`} flush>
+      <Card title={`Timeline, ${fmtMs(spans.length ? lasts(spans) : null)}`} flush>
         {nodes.length === 0 ? (
           <Empty>No spans are stored for this trace.</Empty>
         ) : (
@@ -27,9 +30,6 @@ export function TraceView({ requests, spans, charges = [], copies = [], isPublic
       </Card>
       {requests.map((r) => (
         <RequestCard key={r.request_id} r={r} isPublic={isPublic} />
-      ))}
-      {copies.map((c) => (
-        <ShadowBox key={`${c.test_id}/${c.span_id}`} c={c} />
       ))}
       {charges.length > 0 && <Charges lines={charges} />}
     </>
@@ -67,36 +67,6 @@ function TurnRow({ t }: { t: Turn }) {
         <pre className="said">{readable(call ? t.args : t.text)}</pre>
       </div>
     </li>
-  );
-}
-
-/** Apart from the timeline: it ran after the answer, and the caller never saw it. */
-function ShadowBox({ c }: { c: ShadowCopy }) {
-  return (
-    <Card title="Shadow copy" actions={c.outcome === 'ok' ? <Badge tone="good" icon="✓">ok</Badge> : <Badge tone="warn" icon="!">{c.reason}</Badge>}>
-      <dl className="kv">
-        <div>
-          <dt>Sent to</dt>
-          <dd>
-            {c.shadow_model} ({c.shadow_provider})
-          </dd>
-        </div>
-        <div>
-          <dt>Time</dt>
-          <dd>{c.outcome === 'ok' ? fmtMs(c.shadow_ms) : '–'}</dd>
-        </div>
-        <div>
-          <dt>Cost, paid by the platform</dt>
-          <dd>{formatInr(Number(c.shadow_cost_mc))}</dd>
-        </div>
-        <div>
-          <dt>Test</dt>
-          <dd>
-            <Link href={`/policies/shadow/${c.test_id}`}>Report</Link>
-          </dd>
-        </div>
-      </dl>
-    </Card>
   );
 }
 
@@ -145,6 +115,7 @@ function SpanRow({ s, start, total }: { s: SpanNode<TreeSpan>; start: number; to
           <span className="caret" aria-hidden="true" />
           <span title={s.name}>{s.name}</span>
           {s.tool && <Badge tone="info">tool</Badge>}
+          {s.copy && <Badge>not seen by the caller</Badge>}
           {s.service !== 'gateway' && <Badge>{s.service}</Badge>}
           {failed && (
             <Badge tone="bad" icon="✕">
@@ -154,7 +125,7 @@ function SpanRow({ s, start, total }: { s: SpanNode<TreeSpan>; start: number; to
         </span>
         <span className="track" aria-hidden="true">
           <i
-            className={failed ? 'err' : s.service === 'gateway' ? '' : 'other'}
+            className={failed ? 'err' : s.copy ? 'copy' : s.service === 'gateway' ? '' : 'other'}
             style={{ left: `${Math.min(99.5, ((s.start_ms - start) / total) * 100)}%`, width: `${(s.duration_ms / total) * 100}%` }}
           />
         </span>
@@ -163,7 +134,11 @@ function SpanRow({ s, start, total }: { s: SpanNode<TreeSpan>; start: number; to
         </span>
       </summary>
       <div className="detail">
-        {s.note && <p className="muted small">{s.note}</p>}
+        {s.note && (
+          <p className="muted small">
+            {s.note} {s.copy && <Link href={s.copy.href}>Open the shadow test</Link>}
+          </p>
+        )}
         {turns && (
           <div className="field">
             <span>Messages (personal data removed)</span>

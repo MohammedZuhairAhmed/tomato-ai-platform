@@ -274,9 +274,15 @@ export interface ShadowCopy {
   reason: string;
   shadow_ms: number;
   shadow_cost_mc: number;
+  shadow_tokens_in: number;
+  shadow_tokens_out: number;
+  /** When it was sent: after the caller had the real answer. */
+  start_ms: number;
+  /** Empty when the team does not store answers. */
+  answer: string;
 }
 export const shadowOfTrace = (ch: ClickHouseClient, traceId: string): Promise<ShadowCopy[]> =>
-  rows(ch, "SELECT test_id, span_id, shadow_provider, shadow_model, outcome, reason, shadow_ms, shadow_cost_mc FROM shadow_results FINAL WHERE trace_id = {trace:String} AND outcome != 'skipped' ORDER BY ts LIMIT 50", { trace: traceId });
+  rows(ch, "SELECT test_id, span_id, shadow_provider, shadow_model, outcome, reason, shadow_ms, shadow_cost_mc, shadow_tokens_in, shadow_tokens_out, toUnixTimestamp64Milli(ts) AS start_ms, answer FROM shadow_results FINAL WHERE trace_id = {trace:String} AND outcome != 'skipped' ORDER BY ts LIMIT 50", { trace: traceId });
 
 /** Tokens a team used at providers in a period, for an estimate. */
 export const tokensOfTeam = async (ch: ClickHouseClient, r: Range): Promise<{ tokens_in: number; tokens_out: number; requests: number }> =>

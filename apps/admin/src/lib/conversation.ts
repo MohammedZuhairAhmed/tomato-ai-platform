@@ -1,4 +1,5 @@
-import type { TraceSpan } from '@tomato/analytics';
+import type { ShadowCopy, TraceSpan } from '@tomato/analytics';
+import { formatInr } from '@tomato/shared/money';
 
 export type Turn =
   | { kind: 'text'; role: string; text: string }
@@ -12,7 +13,7 @@ interface Message {
 }
 
 /** A span of the tree. `note` says what is special about a tool that only the gateway saw. */
-export type TreeSpan = TraceSpan & { tool?: boolean; note?: string; pending?: boolean };
+export type TreeSpan = TraceSpan & { tool?: boolean; note?: string; pending?: boolean; copy?: { href: string } };
 
 const parse = (text: string): unknown => {
   try {
@@ -99,6 +100,34 @@ export function withTools(spans: TraceSpan[]): TreeSpan[] {
     }
   }
   return [...spans.map((s) => (own.has(s.span_id) ? { ...s, tool: true } : s)), ...added].sort((a, b) => a.start_ms - b.start_ms || b.duration_ms - a.duration_ms);
+}
+
+/** Puts each shadow copy after the request it was made from. It is nobody's answer, so it is a row beside it and not a part of it. */
+export function withCopies(spans: TreeSpan[], copies: ShadowCopy[]): TreeSpan[] {
+  const rows = copies.map((c): TreeSpan => {
+    const of = spans.find((s) => s.span_id === c.span_id);
+    return {
+      span_id: `${c.span_id}/copy/${c.test_id}`,
+      parent_span_id: of?.parent_span_id ?? '',
+      name: 'shadow copy',
+      service: 'gateway',
+      team_id: of?.team_id ?? '',
+      start_ms: Number(c.start_ms),
+      duration_ms: c.shadow_ms,
+      status: c.outcome === 'ok' ? 'ok' : 'error',
+      attributes: {
+        'Sent to': `${c.shadow_model} (${c.shadow_provider})`, Tokens: `${c.shadow_tokens_in} in, ${c.shadow_tokens_out} out`, 'Cost, paid by the platform': formatInr(Number(c.shadow_cost_mc)),
+        ...(c.outcome === 'ok' ? {} : { Failed: c.reason }),
+      },
+      input: '',
+      output: c.answer,
+      truncated: false,
+      pending: c.outcome !== 'ok',
+      note: 'A copy of this request, sent after the caller had the real answer. The caller never saw this one.',
+      copy: { href: `/policies/shadow/${c.test_id}` },
+    };
+  });
+  return [...spans, ...rows].sort((a, b) => a.start_ms - b.start_ms || b.duration_ms - a.duration_ms);
 }
 
 /** `{"order_id":"A"}` as `order_id: A`. Text that is no plain object stays as it is. */

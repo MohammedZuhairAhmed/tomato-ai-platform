@@ -2,7 +2,7 @@ import type { TraceSpan } from '@tomato/analytics';
 import { describe, expect, it } from 'vitest';
 import { niceTicks } from '../src/components/ticks.ts';
 import { abTests } from '../src/lib/ab-tests.ts';
-import { readable, turnsOf, withTools } from '../src/lib/conversation.ts';
+import { readable, turnsOf, withCopies, withTools } from '../src/lib/conversation.ts';
 import { diffLines } from '../src/lib/diff.ts';
 import { tally } from '../src/lib/eval-progress.ts';
 import { bestVersion } from '../src/lib/eval-winner.ts';
@@ -108,6 +108,13 @@ describe('tools in the span tree', () => {
     const a = span('a', 1000, [ask], JSON.stringify({ content: null, tool_calls: both }));
     const b = span('b', 1500, [ask, { role: 'assistant', content: null, tool_calls: both }, { role: 'tool', content: 'one' }, { role: 'tool', content: 'two' }], 'Done.');
     expect(withTools([a, b]).filter((s) => s.tool).map((s) => [s.name, s.output])).toEqual([['get_order', 'one'], ['get_menu', 'two']]);
+  });
+  it('a shadow copy stands after its request, beside it and not in it', () => {
+    const copy = { test_id: 'shadow_1', span_id: 'a', shadow_provider: 'openai', shadow_model: 'm', outcome: 'ok', reason: '', shadow_ms: 300, shadow_cost_mc: 1000, shadow_tokens_in: 5, shadow_tokens_out: 7, start_ms: 1101, answer: 'Hi' };
+    const tree = withCopies([first, span('late', 5000, [ask], 'x')], [copy]);
+    expect(tree.map((s) => s.name)).toEqual(['gateway.request', 'shadow copy', 'gateway.request']);
+    expect(tree[1]).toMatchObject({ parent_span_id: 'root', start_ms: 1101, duration_ms: 300, status: 'ok', output: 'Hi', copy: { href: '/policies/shadow/shadow_1' } });
+    expect(withCopies([first], [{ ...copy, outcome: 'failed', reason: 'timeout', answer: '' }])[1]).toMatchObject({ status: 'error', pending: true, attributes: { Failed: 'timeout' } });
   });
   it('turnsOf: the messages in order, with the name of the tool at its result', () => {
     expect(turnsOf(second)).toEqual([
