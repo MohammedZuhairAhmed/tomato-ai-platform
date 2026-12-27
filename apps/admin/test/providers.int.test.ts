@@ -9,7 +9,7 @@ let pool: ReturnType<typeof createDb>['pool'];
 const stops: (() => Promise<void>)[] = [];
 let admin: Client;
 let viewer: Client;
-/** The same users on a server without a key pair. */
+/** The same users on a server like the live one: only providers of the list, and here without a key pair. */
 let bare: Client;
 const users: { id: string; email: string }[] = [];
 const made: string[] = [];
@@ -25,7 +25,7 @@ describe.skipIf(!canRun || Boolean(process.env.ADMIN_TEST_URL))('providers in th
   beforeAll(async () => {
     ({ db, pool } = createDb({ name: 'admin-providers-test' }));
     // No gateway answers these servers, also when a whole system is running beside the tests.
-    const [normal, without] = await Promise.all([startServer(3022, { GATEWAY_URL: 'http://127.0.0.1:1' }), startServer(3023, { PROVIDER_KEYS_PUBLIC: '', INTERNAL_TOKEN: '' })]);
+    const [normal, without] = await Promise.all([startServer(3022, { GATEWAY_URL: 'http://127.0.0.1:1' }), startServer(3023, { PROVIDER_KEYS_PUBLIC: '', INTERNAL_TOKEN: '', CUSTOM_PROVIDERS: 'false' })]);
     stops.push(normal.stop, without.stop);
     for (const role of ['admin', 'viewer'] as const) users.push(await createUser(db, role));
     const emailOf = (i: number) => (users[i] as { email: string }).email;
@@ -75,6 +75,31 @@ describe.skipIf(!canRun || Boolean(process.env.ADMIN_TEST_URL))('providers in th
     expect(row?.sealed).toMatch(/^v1\./);
     const everything = [r.text, JSON.stringify(row), (await admin.call('GET', `/api/admin/providers/${id}`)).text, (await admin.call('GET', `/providers/${id}`)).text, (await admin.call('GET', '/api/admin/audit')).text];
     for (const text of everything) for (const part of [key, key.slice(-12)]) expect(text).not.toContain(part);
+  });
+  it('the live setup only takes a provider of the list, and shows no form for an address', async () => {
+    const own = await bare.call('POST', '/api/admin/providers', { id: `t-${randomUUID().slice(0, 8)}`, name: 'Acme AI', base_url: 'https://api.acme.example/v1' });
+    expect([own.status, own.json.error.message]).toEqual([400, expect.stringContaining('An address cannot be typed in')]);
+    expect((await bare.call('GET', '/providers')).text).not.toContain('Add by address');
+    expect((await admin.call('GET', '/providers')).text).toContain('Add by address');
+    const { list } = (await viewer.call('GET', '/api/admin/providers')).json;
+    expect(list.map((p: { id: string }) => p.id)).toEqual(['groq', 'mistral', 'deepseek']);
+    expect((await viewer.call('POST', '/api/admin/providers', { id: 'groq' })).status).toBe(403);
+  });
+  it('a provider with a typed-in address is off on such a server, says so, and can be deleted', async () => {
+    const { id } = await create();
+    const page = await bare.call('GET', `/providers/${id}`);
+    expect(page.text).toContain('is not on the list of providers');
+    const { provider } = (await bare.call('GET', `/api/admin/providers/${id}`)).json;
+    expect((await bare.call('PATCH', `/api/admin/providers/${id}`, { enabled: true, expected_revision: provider.revision })).status).toBe(409);
+    expect((await bare.call('DELETE', `/api/admin/providers/${id}`, {})).status).toBeLessThan(300);
+  });
+  it('a model that is not ready is on the policy page with what is missing', async () => {
+    const { id } = await create();
+    const name = `m-${randomUUID().slice(0, 8)}`;
+    await admin.call('POST', `/api/admin/providers/${id}/models`, model(name));
+    const text = (await admin.call('GET', '/policies/new')).text;
+    expect(text).toContain(name);
+    expect(text).toContain('needs a key');
   });
   it('on a server without a key pair the page says so, and everything else works', async () => {
     const page = await bare.call('GET', '/providers/openai');

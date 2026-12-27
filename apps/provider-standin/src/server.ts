@@ -2,6 +2,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import { claudeFault, claudeKey, claudeMessages, claudeMissingKey, newRequestId } from './anthropic.ts';
 import { claudeError, validateMessagesRequest } from './anthropic-validate.ts';
 import { COMPAT_PATH, validateCompat } from './compat.ts';
+import { errorOf, isListed, validateListed } from './listed.ts';
 import { type Fault, FaultBoard, type Provider, type Route } from './faults.ts';
 import { isObject, parseJson } from './json.ts';
 import { commonHeaders, missingKey, openaiChat, openaiEmbeddings, openaiFault } from './openai.ts';
@@ -28,7 +29,7 @@ export function createStandin(pace: Pace = { ttfbMs: 5, chunkMs: 1 }): Server {
     if (raw.length > MAX_BODY_BYTES) throw provider !== 'anthropic' ? openaiError(413, 'Request body too large.') : claudeError(413, 'request_too_large', 'Request exceeds the maximum size');
 
     const key = provider !== 'anthropic' ? (req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? '') : claudeKey(req.headers);
-    if (!key) throw provider !== 'anthropic' ? missingKey() : claudeMissingKey();
+    if (!key) throw provider !== 'anthropic' ? errorOf(provider, missingKey()) : claudeMissingKey();
 
     const model = isObject(body) ? String(body.model ?? '') : '';
     const fault = faults.take({ provider, route, key, model });
@@ -36,7 +37,7 @@ export function createStandin(pace: Pace = { ttfbMs: 5, chunkMs: 1 }): Server {
     if (fault?.mode === 'timeout') return; // Never answers. The socket stays open until the client gives up.
     await wait(fault?.mode === 'slow' ? (fault.delay_ms ?? DEFAULT_SLOW_MS) : pace.ttfbMs + (fault?.delay_ms ?? 0), res);
     const error = fault && (provider !== 'anthropic' ? openaiFault(fault, model, key) : claudeFault(fault, model));
-    if (error) throw error;
+    if (error) throw errorOf(provider, error);
 
     const compat = path.startsWith('/compat/');
     if (route === 'models') return sendJson(res, 200, { object: 'list', data: [{ id: 'any-name-works', object: 'model', created: 0, owned_by: provider }] }, commonHeaders());
@@ -45,7 +46,8 @@ export function createStandin(pace: Pace = { ttfbMs: 5, chunkMs: 1 }): Server {
       res.writeHead(302, { location: '/openai/v1/chat/completions' }).end();
       return;
     }
-    const valid = compat ? validateCompat(body) : provider === 'anthropic' ? validateMessagesRequest(req.headers, body) : route === 'chat' ? validateChat(body) : validateEmbeddings(body);
+    const played = compat && isListed(provider) ? validateListed(provider, body) : undefined;
+    const valid = played ? played.body : compat ? validateCompat(body) : provider === 'anthropic' ? validateMessagesRequest(req.headers, body) : route === 'chat' ? validateChat(body) : validateEmbeddings(body);
     if (breaksWithoutStream(fault, valid.stream === true)) {
       // The headers promise more bytes than will ever come.
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': '5000' });
@@ -54,7 +56,7 @@ export function createStandin(pace: Pace = { ttfbMs: 5, chunkMs: 1 }): Server {
       res.destroy();
       return;
     }
-    const context = { body: valid, key, res, pace, cache, fault, noUsage: compat && model === 'no-usage' };
+    const context = { body: valid, key, res, pace, cache, fault, noUsage: compat && model === 'no-usage', played };
     if (provider === 'anthropic') await claudeMessages(context);
     else if (route === 'chat') await openaiChat(context);
     else openaiEmbeddings(context);

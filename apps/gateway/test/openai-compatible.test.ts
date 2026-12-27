@@ -1,10 +1,11 @@
 /** The adapter for added providers, against the strict stand-in over real HTTP. */
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { type ChatRequest, findModel, type ModelInfo, type ProviderConfig } from '@tomato/shared';
+import { type ChatRequest, findModel, type ModelInfo, PROVIDER_LIST, type ProviderConfig, toModelInfo } from '@tomato/shared';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startStandin, type Standin } from '../../provider-standin/test/helpers.ts';
 import { createPool, keepKeysOut, withoutKey } from '../src/providers/http.ts';
+import { fromOpenAiUsage } from '../src/providers/openai.ts';
 import { OpenAiCompatibleAdapter, toCompatibleBody } from '../src/providers/openai-compatible.ts';
 import { Adapters } from '../src/providers/registry.ts';
 import type { CallOptions } from '../src/providers/types.ts';
@@ -164,5 +165,35 @@ describe('connections', () => {
     const closed = pool.close();
     expect((await running).model).toBe('acme-small');
     await closed;
+  });
+});
+
+describe('the providers of the list', () => {
+  const listed = PROVIDER_LIST.flatMap((p) => p.models.map((m) => [m.id, p, toModelInfo(p.id, { id: m.id, upstream_id: m.upstreamId, quality_rank: 1, default_ttfb_ms: 1, caps: m.caps, enabled: true })] as const));
+  const of = (p: (typeof PROVIDER_LIST)[number]) => keepKeysOut(new OpenAiCompatibleAdapter({ id: p.id, name: p.name, settings: {} }, `${standin.url}/compat/${p.id}/v1`, createPool(5)));
+  /** Everything a caller could send that one of them refuses. */
+  const awkward = { max_tokens: 20, seed: 7, reasoning_effort: 'high', parallel_tool_calls: true, temperature: 0.3, stop: ['END'] } as Partial<ChatRequest>;
+  const named = [{ role: 'developer', content: 'Be short', name: 'boss' }, { role: 'user', content: 'What is the weather in Pune?', name: 'ann' }] as ChatRequest['messages'];
+
+  it.each(listed)('%s: plain, streamed and with a forced tool, whatever fields the caller sends', async (_id, p, m) => {
+    const plain = await of(p).chat(chat('', { ...awkward, messages: named }), m, opts());
+    expect(plain).toMatchObject({ model: m.id, choices: [{ message: { content: expect.stringMatching(/\w/) } }] });
+    const chunks = await collect(of(p).chatStream(chat('', { ...awkward, messages: named }), m, opts()));
+    expect(chunks.at(-1)?.usage?.completion_tokens).toBeGreaterThan(0);
+    const tool = await of(p).chat(chat('', { ...awkward, messages: named, tools: [TOOL], tool_choice: { type: 'function', function: { name: 'get_weather' } } } as Partial<ChatRequest>), m, opts());
+    expect(tool.choices[0]?.message.tool_calls?.[0]?.function.name).toBe('get_weather');
+  });
+  it('a caller cannot switch the reasoning on', () => {
+    for (const [, p, m] of listed) expect(toCompatibleBody(chat('x', awkward), m, false, {}, p.quirks)).toMatchObject(m.always ?? {});
+  });
+  it('names in messages stay where they are allowed', () => {
+    const names = (id: string) => {
+      const [, p, m] = listed.find(([x]) => x === id) as (typeof listed)[number];
+      return (toCompatibleBody(chat('', { messages: named }), m, false, {}, p.quirks).messages as { name?: string }[]).map((x) => x.name);
+    };
+    expect([names('gpt-oss-20b'), names('deepseek-flash')]).toEqual([[undefined, undefined], ['boss', 'ann']]);
+  });
+  it("DeepSeek's own word for cached tokens counts", () => {
+    expect(fromOpenAiUsage({ prompt_tokens: 100, completion_tokens: 5, prompt_cache_hit_tokens: 64 }).prompt_tokens_details.cached_tokens).toBe(64);
   });
 });
