@@ -32,7 +32,7 @@ export function PolicyForm({ policy, models, later, role }: { policy: PolicyView
   /** Only for weighted policies: a fixed order always has a list. */
   const [every, setEvery] = useState(d?.kind !== 'scored' || d.models === null);
   const [weights, setWeights] = useState(d?.kind === 'scored' ? d.weights : { cost: 50, speed: 25, quality: 25 });
-  const [others, setOthers] = useState(d?.others ?? true);
+  const [others, setOthers] = useState(d?.others ?? false);
   const [usd, setUsd] = useState(limited?.max_usd_per_m?.toString() ?? '');
   const [ms, setMs] = useState(limited?.max_first_byte_ms?.toString() ?? '');
   const [arms, setArms] = useState(() => (d?.kind === 'split' ? { a: d.arms[0].model, b: d.arms[1].model, percent: d.arms[0].percent } : { a: models[0]?.id ?? '', b: models[1]?.id ?? '', percent: 80 }));
@@ -131,7 +131,7 @@ export function PolicyForm({ policy, models, later, role }: { policy: PolicyView
               <span>
                 Then try all other models the team may use
                 <br />
-                <span className="muted small">Cheapest first, after the policy's own. Keeps the team running when these models fail.</span>
+                <span className="muted small">Cheapest first, after the policy's own. Without this, a request fails when all models of the policy fail.</span>
               </span>
             </label>
           </fieldset>
