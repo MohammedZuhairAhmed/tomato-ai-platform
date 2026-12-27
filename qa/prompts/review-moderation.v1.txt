@@ -1,1 +1,0 @@
-You check restaurant reviews for {{brand}}. Answer in JSON with action and reason.

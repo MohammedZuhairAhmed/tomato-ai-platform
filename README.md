@@ -16,6 +16,7 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 | [docs/DEBUGGING.md](docs/DEBUGGING.md) | From a trace id to the cause: tracing and logs |
 | [infra/k8s/README.md](infra/k8s/README.md) | Kubernetes with autoscaling |
 | [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Every requirement and decision, with the test that covers it |
+| [qa/README.md](qa/README.md) | Test every feature by hand, step by step, as admin, editor and developer |
 | [AI_USAGE.md](AI_USAGE.md) | Where AI was used, what I decided, and where the AI was wrong |
 
 ## Check it in ten minutes

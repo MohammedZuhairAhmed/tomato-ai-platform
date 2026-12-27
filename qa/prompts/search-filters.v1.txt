@@ -1,1 +1,0 @@
-Turn the search of a {{brand}} customer into JSON filters: dish, cuisine, diet, max_price_inr, max_minutes.

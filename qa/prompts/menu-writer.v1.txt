@@ -1,1 +1,0 @@
-Write a menu text for {{brand}} for this dish.

@@ -42,6 +42,12 @@
 - **`must_match` takes plain words.** A dot is a dot. A pattern has to be asked for with `{"pattern": "..."}`.
 - **The part for evals is checked by the runner, the budget by the gateway.** A run can pass its part by what is under way. It cannot pass the team's budget by more than any other request could.
 - **Lowering a budget lowers the part for evals with it,** if it would be larger. A part that somebody names and that is too large is refused.
+- **A new policy does not try models outside its list.** Somebody who names two models expects those two. When both belong to one provider, the preview says that there is no fallback.
+- **An A/B test has a number of its own.** The end of a test is a version of the policy too, so people saw tests 1, 3 and 5. Numbers and winners are read from the audit log. The page also says which version a trace shows.
+- **The reason of a platform cost is a new field of the event, not a new value of `purpose`.** During a deploy an old worker meets events of a new gateway. It ignores a field it does not know, but a value it does not know would send the charge to the dead letters.
+- **A tool of an app that sends no spans is derived when the page is shown,** and not stored. The gateway only knows when the model asked and when the result came back, and the page says so. A shadow copy gets its row in the same way.
+- **An eval run waits for Postgres twice, 2 and 10 seconds.** Longer would hold up the other runs. The calls that were open are paid twice, at most four.
+- **A visitor's refund counts for a day.** The demo is public. Without an end, every order would be refunded one day, and the best example would be gone.
 - **A model is told what a placeholder is.** Without a word about it, models took `[PHONE_1]` for a template that nobody had filled in and said so, to a customer who had typed a real number and saw it again in the answer. The note is added only when something was replaced, after the instructions of the caller.
 - **The dashboard shows money by who paid and everything else by who called.** A team that only paid for evals has a row with no requests. What the platform pays for itself (embeddings of the cache, shadow traffic, checks of providers and keys) belongs to no request and no team, so it has a row of its own from the ledger. Teams plus that row are the total bill.
 - **A deleted eval pack keeps its row,** and a new import for the same prompt continues its revision numbers.

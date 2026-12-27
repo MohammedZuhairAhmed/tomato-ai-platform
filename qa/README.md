@@ -1,22 +1,15 @@
 # Test the platform as one of its teams
 
-You play three people: the **admin** who runs the platform, the **editor** of a product team who owns a prompt, and the **developer** of that team who calls the gateway with curl. Everything runs on your Mac. Nothing in `packs/` and `prompts/` is loaded: you do that yourself, as a team would.
+You play three people: the **admin** who runs the platform, the **editor** of a product team who owns a prompt, and the **developer** of that team who calls the gateway with curl. Everything runs on your Mac. The prompt and its eval pack are not loaded: you do that yourself, as a team would.
 
 | | |
 |---|---|
 | Admin app | http://localhost:8000, logins in the [README](../README.md#first-run-on-a-mac) |
 | Gateway | http://localhost:8000/v1 |
-| [test-matrix.csv](test-matrix.csv) | 94 tests by feature, with columns for your result |
-| [agent-scores.csv](agent-scores.csv) | Points from 1 to 5 for each agent, version 1 against version 2 |
-| [prompts/](prompts) and [packs/](packs) | Five use cases: a prompt in two versions, and its eval pack |
+| [prompts/](prompts) and [packs/](packs) | One use case, `order-assistant`: a prompt in three versions, and its eval pack |
+| [helpers.sh](helpers.sh) and [real-keys.sh](real-keys.sh) | Short commands for this guide, and the switch between real models and the stand-in |
 
-| Use case | Team to create | Kind |
-|---|---|---|
-| `order-assistant` | `customer-care` | Agent with 4 tools |
-| `review-moderation` | `customer-care` | JSON answer |
-| `rider-assistant` | `rider-support` | Agent with 4 tools, several steps |
-| `search-filters` | `catalogue` | JSON answer, Hindi and Hinglish |
-| `menu-writer` | `catalogue` | Text, partly judged by a second model |
+The team is called `customer-care`, and its prompt is an agent with four tools. What a day with this guide found is in the [test report](../docs/TEST_REPORT.md#a-day-as-one-of-its-teams-27-december-2026-evening).
 
 All commands run in the folder of the repository and need `jq`, which macOS has.
 
@@ -30,7 +23,6 @@ source qa/helpers.sh
 |---|---|
 | The journey of one team | 1 to 7: team, first calls, prompt, eval pack, run, agent, breaking it |
 | Every other feature | 8 prompts · 9 providers · 10 policies · 11 A/B test · 12 shadow traffic · 13 guardrails · 14 budgets and keys · 15 refund agent · 16 MCP · 17 failures · 18 roles and audit log |
-| Before you submit | 19 |
 
 The names of demo teams and policies can be used once. To repeat a step, delete them in the app first, or start again from zero.
 
@@ -223,7 +215,6 @@ ask -H "X-Tomato-Bill-Team: team_support" -d '{"model":"auto","messages":[{"role
 api admin GET /teams/$TEAM | jq '{balances: [.balances[] | {period, spent_inr: (.spent_mc / 1000000)}], evals_this_month_inr: (.evals.spent.monthly / 1000000)}'
 ```
 
-Then do the same with another use case and another team. Write every result into `test-matrix.csv`.
 
 ## 8. Prompts: compare, roll back, revoke
 
@@ -281,6 +272,8 @@ Try to break it:
 - Another team, which you did not add: refused.
 - Switch the provider off while you use it. Then delete it: the team's list loses it, and its old charges stay in the ledger.
 
+OpenAI and Anthropic by address, and Groq from the list, passed this with real keys on 27 December 2026. Claude Sonnet and Opus need "Always thinks first" ticked and "A tool call can be forced" not ticked.
+
 The first part with curl. The made-up key has to be refused, and without a key there is no check:
 
 <!-- run -->
@@ -297,8 +290,10 @@ api admin DELETE /providers/groq -d '{}' | jq -c .
 As the editor, Policies → "New policy". For each kind look at "The order right now" while you change something: does it do what you expect?
 
 1. **Fixed order:** `claude-haiku-5-5`, then `gpt-6-luna`. Choose it on the team's page under Routing.
-2. **Weighted mix:** all on cost, then all on quality. Then a price limit of 1 USD: the large models are left out, with the reason.
-3. **A named route** on the team's page: route `triage` with the policy "Cheapest". Callers send `"model":"triage"`.
+2. **Weighted mix:** all on cost, then all on quality. The other two weights follow by themselves. Then a price limit of 1 USD: the large models are left out, with the reason.
+3. **A named route** on the team's page: route `triage` with the policy "Cheapest". Callers send `"model":"triage"`. A misspelled name is no error: it uses the default policy of the team.
+
+The list above the order says for which team it is. The same policy can lead to other models in another team, because each team has its own list of providers.
 
 <!-- run -->
 ```bash
@@ -335,8 +330,9 @@ api viewer GET "/policies/$AB/report?range=1h" | jq '[.report.sides[] | {arm, re
 Then in the app, Policies → `luna-or-haiku`:
 
 1. The two sides with speed, errors and cost, and a warning that there are too few requests. Is that clear?
-2. Change the share to 80 : 20. A new version starts, and most callers keep their side.
-3. "Use gpt-6-luna for everyone" ends the test. Ask again as `customer-7`.
+2. Change the share to 80 : 20. Test 2 starts, and most callers keep their side.
+3. "Use gpt-6-luna for everyone" ends the test, and the page says who answers now. Ask again as `customer-7`.
+4. "Start a new A/B test" makes test 3. An older test still shows its own winner.
 
 It measures speed, errors and cost. Whether the answers are good needs an eval run.
 
@@ -360,9 +356,9 @@ Check:
 
 1. **Callers notice nothing:** the answers come from `claude-haiku-5-5`, as fast as before the test.
 2. **The report** (open the test in the app): speed, cost and errors of both, and what it would have cost with the other model.
-3. **"Compare answers":** two answers without names. Vote for a few, then the names appear. Is it a fair blind test?
-4. **Who paid:** team `platform`, not `shadow-demo`. Look at both team pages.
-5. **A trace** of one of these requests shows the copy as well.
+3. **"Compare answers":** two answers without names. Vote for a few. The names appear after each vote, then the next pair comes by itself. Is it a fair blind test?
+4. **Who paid:** team `platform`, not `shadow-demo`. The dashboard has a row for it under the teams.
+5. **A trace** of one of these requests has the copy as a row after the real answer.
 6. **End test.** Within a second there are no more copies, and the report stays.
 
 ## 13. Guardrails of a team
@@ -449,15 +445,6 @@ for who in viewer editor; do echo "$who:"; for r in "POST /prompts {\"name\":\"x
 ```
 
 The editor really makes a prompt called `x-editor` here. Expected: the viewer gets `forbidden` everywhere, the editor only for the last three. Then sign in as the viewer and click through every page: everything can be read, no button changes anything. Audit log: every change of today, with who, what and why.
-
-## 19. Before you submit
-
-- [ ] Every "High" row in `test-matrix.csv` has a result, and no open bug has severity 1 or 2
-- [ ] Fixes are merged, and the live site has the new version
-- [ ] Every row of "Check it in ten minutes" in the [README](../README.md#check-it-in-ten-minutes), on the **live** site
-- [ ] You signed in there as `editor@tomato.test`, and `ticket-triage` still has version 1 live, so that graders can promote version 2
-- [ ] The submission has: the live link, the repository, the editor login
-- [ ] The repository can be opened by the graders
 
 ## Start again from zero
 

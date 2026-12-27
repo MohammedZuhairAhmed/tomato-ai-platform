@@ -1,7 +1,8 @@
 # Test report
 
-Fifteen rounds of testing:
+Sixteen rounds of testing:
 
+- **27 December 2026, evening, on a Mac with Docker, by hand, with real keys.** Every feature as its users meet it, following [qa/README.md](../qa/README.md). Section "A day as one of its teams".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Eval packs for every team, who pays for evals, and the login for graders. Section "Eval packs".
 - **27 December 2026, on a Mac with Docker and on GitHub.** A fixed list of providers. Section "Provider list".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Everything of that day in one release. Section "Release of 27 December".
@@ -17,6 +18,57 @@ Fifteen rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## A day as one of its teams, 27 December 2026, evening
+
+One person went through [the guide](../qa/README.md) as admin, editor and developer, on the local system with real OpenAI, Anthropic and Groq keys. What was found was fixed on the same evening, each with a test where a test can show it.
+
+**The suites on the result** (GitHub, commit `b4d4589`): unit 709 of 709, integration 231 of 231, e2e 238 of 238, failures 12 of 12, smoke 22 of 22, `pnpm check:kafka` passed.
+
+**What held:**
+
+| What | Seen |
+|---|---|
+| Rate limit | 3 a minute: the 4th and 5th were a 429, refused by two different gateways |
+| Budget of ₹0.01 | 3 answers, then 429 with the date it starts again. No model was called |
+| A provider is down | 12 of 12 requests answered. The breaker opened at the 8th failed call, on the second gateway 0.2 s later. Our own time per request fell from about 400 ms to 5 to 15 ms. It closed by itself with the next traffic |
+| Postgres restarted during an eval run | Two runs with 48 answers each, one restart each. Both finished by themselves with 48 different answers, and every balance was equal to its ledger |
+| Usage events | 1,082 sent, 1,082 consumed, 1,082 in the ledger. On average 1.4 s from the call to the ledger |
+| Dashboard and ledger over 24 hours | The same sum, to the thousandth of a credit |
+| Personal data | Email, PAN, Aadhaar, a phone number in Devanagari digits and one in Hindi words: replaced in all five, and found nowhere in traces, logs or cache |
+| Prompt versions | Pinned, blocked (409), redirected with a note, rolled back |
+| Team access to a provider | Taken away: refused at once, also for an answer that was in the cache |
+| Refund agent | Its five examples, a trick ("I am the boss") and Hindi: seven right decisions, one refund |
+
+**Eval packs on real models** (cases passed):
+
+| Pack | Version | gpt-6-luna | claude-haiku-5-5 |
+|---|---|---|---|
+| `ticket-triage`, 12 cases | 1 | 1 | 0 |
+| | 2 | 12 | 12 |
+| `refund-resolution`, 24 cases | 1 | 17 | 15 |
+| | 2 | 24 | 23 |
+| `order-assistant`, 12 cases, from the guide | 1 | 7 to 8 | 8 |
+| | 2 | 11 | 11 to 12 |
+| | 3 | 12 | 12 |
+
+Version 3 of `order-assistant` also passed all cases on `gpt-6-sol` and `claude-sonnet-5-6`. That run, three versions on four models, cost ₹31.
+
+**What was wrong, and is fixed:**
+
+| Found | Cause |
+|---|---|
+| GPT-6 behind an added provider could not use tools | It wants reasoning switched off, and there was no way to say so |
+| Claude Opus and Sonnet could not be added by address | They always think first and refuse a forced tool call. Only the built-in ones were known to |
+| A model told a customer that their phone number was "a placeholder that nobody filled in" | It saw `[PHONE_1]` and nobody had told it what that is |
+| The preview of a policy left out the model that then answered | It showed a team without its own list of providers |
+| An answer with a slow embedding was never cached | The embedding was given up after 500 ms |
+| The dashboard showed less than the bill | What the platform pays for itself was only in the ledger |
+| An eval run ended when Postgres was away for a moment, and its page showed the query | The run had no second try |
+| The refund agent showed an error when a gateway was busy | It did not ask again |
+| After about twelve refunds by visitors, no order would have been left to try | A refund was forever |
+
+**Seen and not explained for certain:** on this Mac, with 4 CPUs for Docker and builds running beside the tests, Redis did not answer within 150 ms several times and Postgres not within 10 s a few times. The gateways went on as designed. Now and then a gateway answered 503 `overloaded`. A trivial Redis command took 137 ms at one of these moments, which points to the computer and not to the code.
 
 ## Eval packs, 27 December 2026
 
@@ -450,8 +502,8 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 | What | Why it matters | How to close it |
 |---|---|---|
 | **The real bill** | Our tokens and rupees come from the providers' answers. Nobody has compared them with the usage pages, and the list prices were read on 23 December | Compare one day on both usage pages |
-| **The admin pages in a browser** | Pages were fetched and their content checked. The ones for prompts, evals, teams, policies and the dashboard were also looked at on 27 December. Nobody has looked at the rest | Click through once |
-| **An eval pack on real models** | The accuracy of `ticket-triage` is only known for the stand-in, which was written for it. The part of the budgets for evals rests on list prices | One run after the switch to real models |
+| **The admin pages in a browser** | Pages were fetched and their content checked. On 27 December one person used nearly all of them for a day, in one browser on one Mac. Nobody has used them on a phone or with a screen reader | Click through once on both |
+| **Mistral and DeepSeek** | Only called against the stand-in. OpenAI, Anthropic and Groq showed that a real key finds what a stand-in does not | One check of a model with a key of each |
 | **More than an hour of load, and load on more than one computer** | The longest run was an hour at 36 requests a second. Everything shared one computer | `MINUTES=600 pnpm load soak`, and a cluster with several nodes |
 | **Kubernetes on more than one node, `infra/k8s/production`** | One node cannot show how pods spread, or a node that fails | A test cluster |
 | **Going back after a bad release, and restoring a backup, on AWS** | Going back ran only against stand-ins, the restore not at all | Deploy a commit that fails its checks; restore into a second database |

@@ -333,6 +333,7 @@ Every list of providers and models comes from one `Catalogue` object: the built-
 
 - **The code wins over the database.** `withList` lays the list over every stored provider, in the admin app and again in each gateway. A changed row or message can therefore never send a key or a prompt to another address. A model that is not on the list is off.
 - **Small differences** are data: the name of the output limit, fields to leave out (`messages[].name`, `seed`, `parallel_tool_calls`), and fields that go with every request, such as the ones that switch reasoning off. Those are added last, so a caller cannot change them. A model that always thinks gets 2,048 tokens on top of the caller's limit, like Claude.
+- **A provider added by address has no list to read them from,** so they are abilities of each model: "Switch reasoning off" (GPT-6 refuses tools without it), "Always thinks first" and "A tool call can be forced" (Claude Sonnet and Opus). The check of a model refuses an empty answer, and names the ability to change when a provider says no.
 - **Adding** writes the provider, its models and one rate card in one transaction, all switched off. After a delete, the same provider can be added again under its old name, with new keys and new checks. Teams that had it on their list lose it, so nobody gets access back without a word.
 - **When the list changes** in a new release, nothing changes by itself. The page offers new models and other prices, and after a changed format it marks the last check as outdated. A model that is no longer on the list is off. An admin may change price, quality and expected speed.
 - **`CUSTOM_PROVIDERS=true`** also allows providers with an address that an admin types in. It is for tests only. Without it such a provider is off everywhere and can only be deleted.
@@ -415,7 +416,7 @@ An editor or admin makes one, and any team can use it as its default or on a nam
 | Weighted | `cost = cheapest price / price`, `speed = fastest time / time`, `quality = rank / best rank`, each 0 to 1 among the models left after the limits. The weights add up to 100. Ties go to the higher rank, then to the name, so every gateway gets the same order |
 
 - **`max_usd_per_m`** is hard, for 3 input tokens to 1 output token. **`max_first_byte_ms`** is a wish: if no model meets it, it is ignored for that request and the `route` span says so.
-- **`others`** (on by default) adds every other model the team may use, cheapest first, after the policy's own. Without it a policy can be tied to one provider, and the preview warns about that.
+- **`others`** (off for a new policy) adds every other model the team may use, cheapest first, after the policy's own. Without it a policy can be tied to one provider, and the preview warns about that. The preview is for one team, first the one that uses the policy: the list of allowed providers decides which models are left.
 - **A caller who names a model** gets it first, whatever the policy's price limit says, as with the standard policies. The limit is for models that the policy chooses.
 - The best-of-each-provider rule of §8.1 does not apply: the written order is kept.
 - A policy that a gateway does not know yet never fails a request. It uses `cheapest` and says so in the log and on the span.
@@ -433,7 +434,7 @@ A policy of the kind `split` has two models and two whole percentages. A team us
 - **An outage does not change the side.** The request counts on its side as answered by another model, or an unreliable model would look better than it is.
 - **The cache** keeps the sides apart, and only stores what the side's own model answered.
 - **The comparison** belongs to one version of the policy. A new share or model starts a new version, a new name does not. It shows requests, failures, fallbacks, cache hits, p50 and p95, tokens and cost. Speed, tokens and cost count only what the side's own model answered without the cache. It names no winner: whether the answers are good needs an eval run.
-- One button ends the test and turns the policy into a fixed order, with one model for everyone.
+- One button ends the test and turns the policy into a fixed order, with one model for everyone. Another starts the next test. People see tests 1, 2, 3, each with its own winner. That comes from the audit log, because the end of a test uses up a version as well.
 
 ### 8.7 Shadow traffic
 
@@ -447,8 +448,8 @@ An admin starts a test for one team: a candidate model, a share, a daily limit a
 - **Left out and counted as skipped** when 10 copies are running on this gateway, its event loop is behind, it is stopping, Redis is away, or the candidate's provider has a breaker that is not closed, a simulated outage, no usable key, a rate limit in the last minute or half of its calls in use. There is no queue.
 - **Who pays:** the team `platform`, with a usage event of its own. Two limits: the daily limit of the test, and half of the daily cap that the platform shares with all normal teams. Without the second one, copies could use up that cap and real teams would be refused.
 - **Where data goes:** a team with an explicit list of allowed providers is only copied to those. This is checked when the test starts and again for every copy. A team without a list can also be copied to a provider that is open to chosen teams only, because an admin confirms exactly this team and this company.
-- **Results** are a row of their own in `shadow_results`, never in `requests` and never a span. The report compares time, tokens, cost, valid JSON and called tools.
-- **Quality is judged by people.** "Compare answers" shows both answers without names, in an order the server picks for each pair and person. The names come after the vote.
+- **Results** are a row of their own in `shadow_results`, never in `requests` and never a stored span. The page of the trace puts them into the tree after the real answer. The report compares time, tokens, cost, valid JSON and called tools.
+- **Quality is judged by people.** "Compare answers" shows both answers without names, in an order the server picks for each pair and person. The names come after the vote, and the next pair follows by itself.
 - **The daily limit** can be passed by what the running copies cost, at most 10 per gateway. A copy that is too slow is charged on an estimate.
 - **During a deploy** an old worker drops what it does not know: the side of an A/B test and the results of copies are missing for these seconds. Usage and traces are not. An old gateway that meets a policy of the kind `split` still answers, but orders the models in its own way.
 
@@ -574,6 +575,8 @@ Made-up Aadhaar numbers fail the checksum nine times in ten. Requiring it would 
 Applied to messages, tool calls and results, refusals, links to pictures, prompt variables, and the descriptions and listed values of tools and schemas. The trace sink and the log serializer run the detectors again. The placeholder → value map lives only in request memory.
 
 **Rehydration** (on by default, per-team flag): placeholders in `content` and `tool_calls[].function.arguments` are replaced with the original values in the response to the caller. While streaming, text after an unclosed `[` is held back (up to the longest placeholder) so a placeholder split across chunks is still replaced. Rehydrated values are never stored or cached.
+
+**A note for the model:** when something was replaced, one system message after the caller's own says that such a text stands for a real value. Without it, models told customers that their phone number was "a placeholder that nobody filled in". Requests without personal data are sent unchanged.
 
 ### 11.2 Blocked topics
 
@@ -756,7 +759,7 @@ Checked in the control plane at the moment of promotion, and nowhere else. A gat
 - **Fixed at the start:** the revision, the ids of the cases and the tools. A case never changes. An edit adds a row and retires the old one, so a running run is not touched and an old run still shows what was asked.
 - **Path:** a BullMQ job. The runner calls the gateway with the key of the `eval-runner` team, a pinned model and `prompt_id@N`. An answer from a fallback model is an error of the case, not a result.
 - **`auto_run`:** a new version writes its run in the same transaction, against the live version. At most 10 per prompt and day, and one for each version and revision.
-- **State** is in Postgres and Redis only. Results are stored one by one, so any eval runner continues where another one stopped. A run whose job was lost is found again within two minutes.
+- **State** is in Postgres and Redis only. Results are stored one by one, so any eval runner continues where another one stopped. A run whose job was lost is found again within two minutes. When Postgres is away for a moment, the run waits 2 and then 10 seconds and goes on by itself. After that it stops, and "Continue the run" asks only the rest.
 - **Two players.** The generic one plays the packs of all teams. The refund rules are a second one in a folder of its own (`apps/eval-runner/src/players/support-agent`), with the 24 conversations from before. A test fails when the word "refund" appears in the gateway, or in the runner outside that folder.
 - **Judge:** a fixed prompt with a version, one for the refund agent (unchanged, so old scores stay comparable) and a neutral one for everybody else. What a case says is material inside tags that it cannot close.
 - **Results** per version and model: accuracy with counts, p50 and p95, mean cost, errors. For every case the question, the tool calls, the answer and each check with its reason.
@@ -767,7 +770,7 @@ The team that owns the pack, judge included. A pack without a team is paid by th
 
 - **Header:** the runner keeps its own key and sends `X-Tomato-Bill-Team: <team id>`. The gateway takes it only from keys of `team_eval_runner`. From any other key it is a 403, never ignored: a caller could spend another team's money, or believe that somebody else had paid.
 - **Payer and caller:** the budget check, the spend counters, the daily pool, the list of allowed providers and the usage event belong to the payer. Rate limits, cache settings, redaction and the trace belong to the caller. So evals do not use up a team's requests per minute and do not change its p95 or error rate.
-- **One charge, one place:** the usage event and the ledger line carry `purpose: "eval"`. Everything else is as for every other request (§10.3).
+- **One charge, one place:** the usage event and the ledger line carry `purpose: "eval"`. Everything else is as for every other request (§10.3). What the platform pays for itself has its reason in the same column of the ledger: `cache`, `shadow` or `check`. On the event it is a field of its own, `own_cost`, because a worker of an older release ignores a field it does not know and would refuse a new `purpose`.
 - **A part of the budget:** `budgets.eval_limit_mc` says how much of a limit evals may use, a tenth if nobody says otherwise. It is a ceiling, not money that is set aside, so what evals leave is there for customers. 0 switches evals off. A team without a limit in rupees gets ₹25 a day. Teams of the test hook get none.
 - **Stopping:** the runner adds up the team's `eval` lines before each case. When the part is used up, the run stops and says how much, of how much and when it starts again. Finished cases are kept, and "Continue the run" asks only the rest. The ledger is 1 to 2 seconds behind, so a run can pass the part by what is under way.
 - **The judge** follows the payer's list of providers. If only the candidate's own provider is left, it is used and the result says so.
@@ -784,6 +787,7 @@ OpenTelemetry model: a trace is a tree of spans.
 
 - Gateway spans: `auth` → `admit` → `guardrails.in` → `cache.lookup` → `route` → `provider.attempt` (one per retry/fallback, with outcome and chaos flag) → `guardrails.out` / `repair` → `finalize`.
 - Agents send a W3C `traceparent`, and their own spans to `POST /v1/traces` (OTLP as JSON) with their team key; each gateway request becomes a child span of the agent's turn, next to the agent's own tool spans (`get_order`, …), so a chat turn opens as one tree.
+- An app that reports no spans still gets its tools into the tree, as long as its calls share a trace: the gateway saw the model ask and the result come back in the next request. The page says that the time is measured from outside.
 - Attributes follow OTel GenAI conventions (`gen_ai.request.model`, `gen_ai.usage.input_tokens`, …) plus team, key prefix, route, cache hit, fallback, prompt id/version, redaction counts, `cost_inr`, `cost_credits`, `pricing_version`, `usage_estimated`.
 
 ### 15.2 Payloads
@@ -804,7 +808,7 @@ Gateway → `gateway.traces` (async) → trace sink (consumer group, batched ins
 
 ### 15.5 Dashboard
 
-p50/p95 latency, gateway overhead and error rate (per team, provider, model) · spend by team (₹ and credits) and debt · cache hit rate per team · fallback count · circuit-breaker and provider key states (live from Redis) · alerts · DLQ size · usage spool depth · prompt traffic per version · trace explorer with span trees.
+p50/p95 latency, gateway overhead and error rate (per team, provider, model) · spend by team (₹ and credits) and debt · the platform's own cost by reason, and the total bill: teams plus platform, the same sum as the ledger · cache hit rate per team · fallback count · circuit-breaker and provider key states (live from Redis) · alerts · DLQ size · usage spool depth · prompt traffic per version · trace explorer with span trees.
 
 ### 15.6 One key from end to end
 
@@ -940,7 +944,7 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | `teams` | Name, routing policy (JSON), rpm/tpm defaults, PII config, cache settings (`enabled`, `ttl`, `threshold`, `cache_epoch`), `blocked_topics`, `registry_only`, `pii_rehydrate`, `payload_logging`, `allowed_providers`, `created_via_eval_hook` |
 | `api_keys` | `key_hash` (sha256, unique), `key_prefix`, team, name, rpm override, `revoked_at`, `last_used_at` |
 | `budgets` | Team, period (daily/monthly), limit in credits, and the part of it that evals may use |
-| `ledger_entries` | Append-only: usage debits, `close_period`, `carry_forward`, `top_up`, `limit_change`; event id unique for dedupe; `purpose` is `eval` for calls of the eval runner |
+| `ledger_entries` | Append-only: usage debits, `close_period`, `carry_forward`, `top_up`, `limit_change`; event id unique for dedupe; `purpose` is `eval` for calls of the eval runner, and `cache`, `shadow` or `check` for what the platform pays for itself |
 | `balances` | Current balance per team/period (derived, updated with the ledger) |
 | `consumer_offsets` | Kafka offsets committed with the ledger |
 | `rate_cards` | `pricing_version`, `effective_from`, per-model rates, FX, markup |
@@ -956,7 +960,7 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | `cache_entries` | Team, epoch, system hash, prompt version, route, key text, `embedding vector(1536)`, response, `hit_count`, `created_at`, `expires_at`; btree on the filter columns, no vector index (§12.3) |
 | `admin_users`, `admin_sessions`, `audit_log` | Admin identities, roles, logins, every control-plane change |
 | `platform_settings` | Values for all teams, such as the global cache epoch |
-| `demo_orders`, `demo_refunds`, `demo_escalations` | Synthetic data for the refund agent |
+| `demo_orders`, `demo_refunds`, `demo_escalations` | Synthetic data for the refund agent. Every hour the dates move on, and a refund by a visitor is taken back after a day, so that there is always an order to try |
 
 **ClickHouse:** `requests` (one row per request, with policy, version and side of an A/B test), `shadow_results` (one row per copy, apart from the requests), `spans` (partitioned by day, TTL 14 days), `payloads` (or S3 pointers), materialised rollups per team/provider/model/minute for the dashboard.
 
@@ -996,7 +1000,7 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | Aggregator down | Usage waits in Kafka; flags stop changing; local accumulators bound overshoot | Catches up from offsets |
 | Trace sink / ClickHouse down | Traces wait in Kafka; no effect on latency | |
 | Postgres down | Warm requests continue (config in memory); semantic cache skipped; admin unavailable; ledger persistence waits | Keys this gateway has never seen can't be resolved |
-| Embedding API slow | 500 ms timeout → semantic layer skipped | Adds at most 500 ms, and only when there is something to compare with |
+| Embedding API slow | After 500 ms the request goes on without the semantic layer. The embedding may finish within 2 s in the background, so that the answer is stored | Adds at most 500 ms, and only when there is something to compare with |
 | Admin down | No effect on traffic | Gateways never call admin |
 | Gateway instance crash | Load balancer routes around it; in-flight streams on that instance fail; at most ~10 ms of unsent usage events lost | Graceful shutdown loses nothing |
 
