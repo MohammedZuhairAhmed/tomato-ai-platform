@@ -10,6 +10,10 @@ Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind
 
 > **All data here is synthetic:** orders, customers, phone numbers, eval cases, prompts. With `USE_STANDIN=true` (the default) the model answers are invented too, by a local server that speaks the OpenAI and Anthropic wire formats. No account, no key, no cost.
 
+[![Watch the walkthrough, 14 minutes](docs/walkthrough.jpg)](docs/walkthrough.mp4)
+
+**[Watch the walkthrough](docs/walkthrough.mp4)** (14 minutes, with sound and subtitles): the problem, every part of the platform, one request from start to end, and what happens when things break.
+
 | Read | For |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | What it does, how and why, with diagrams |
