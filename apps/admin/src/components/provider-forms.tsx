@@ -459,7 +459,7 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
         <FormError error={error} />
       </td>
       <td>
-        <div className="row" style={{ justifyContent: 'flex-end', minWidth: 175 }}>
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button
             type="button"
             disabled={!admin || busy}
