@@ -10,10 +10,10 @@ export const BILL_TEAM_HEADER = 'x-tomato-bill-team';
  * Refused for everybody else, and never just ignored: a caller could otherwise spend another team's money,
  * or believe that somebody else had paid.
  */
-export function choosePayer(ctx: Pick<RequestContext, 'team' | 'billTo'>, s: Services, billTeam: string | undefined): void {
+export async function choosePayer(ctx: Pick<RequestContext, 'team' | 'billTo'>, s: Services, billTeam: string | undefined): Promise<void> {
   if (billTeam === undefined) return;
   if (ctx.team.id !== EVAL_RUNNER_TEAM) throw new ApiError('forbidden', `Only the eval runner may send ${BILL_TEAM_HEADER}.`);
-  const payer = s.config.team(billTeam);
+  const payer = await s.config.resolveTeam(billTeam);
   if (!payer || payer.deleted || payer.created_via_eval_hook) throw new ApiError('invalid_request', `${BILL_TEAM_HEADER}: there is no team with that id.`, { param: BILL_TEAM_HEADER });
   ctx.billTo = payer;
 }

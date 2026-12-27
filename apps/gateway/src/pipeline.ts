@@ -39,7 +39,7 @@ export async function chatCompletions(request: FastifyRequest, reply: FastifyRep
     if (!s.slots.tryTake('all', settings.limits.inFlight)) throw overloaded('This gateway is at its limit.');
     slot = 'all';
     await authenticate(ctx, s, header(request, 'authorization'));
-    choosePayer(ctx, s, header(request, BILL_TEAM_HEADER));
+    await choosePayer(ctx, s, header(request, BILL_TEAM_HEADER));
     const teamSlot = `t:${ctx.team.id}`;
     if (!s.slots.tryTake(teamSlot, settings.limits.inFlightPerTeam)) throw overloaded(`This team already has ${settings.limits.inFlightPerTeam} requests running.`);
     try {

@@ -17,7 +17,7 @@ const services = () => {
   const checked: string[] = [];
   const limits: { rpm: string; tpm: string; daily: string }[] = [];
   const s = {
-    config: { team: (id: string) => teams.get(id), card: () => ({ pricing_version: 'v', fx_usd_inr: 90, markup: 0, models: { 'gpt-6-luna': { provider: 'openai', usd: { input: 1, cached: 1, cacheWrite: 1, output: 1 } } } }), detector: () => ({ find: () => [] }) },
+    config: { resolveTeam: async (id: string) => teams.get(id), card: () => ({ pricing_version: 'v', fx_usd_inr: 90, markup: 0, models: { 'gpt-6-luna': { provider: 'openai', usd: { input: 1, cached: 1, cacheWrite: 1, output: 1 } } } }), detector: () => ({ find: () => [] }) },
     budget: { check: (t: { id: string }) => checked.push(t.id), grants: () => ({ daily: { mc: null, tokens: null }, monthly: { mc: null, tokens: null } }), record: (t: { id: string }) => spends.push(`local:${t.id}`) },
     scripts: { admit: async (k: { rpm: string; tpm: string; daily: string }) => (limits.push(k), { code: 0 }), spend: async (daily: string) => void spends.push(daily) },
     redis: { pipeline: () => ({ incrby: () => ({ expire: () => ({ exec: async () => [] }) }) }) },
@@ -28,24 +28,24 @@ const services = () => {
 const attempt = { provider: 'openai', model: 'gpt-6-luna', usage: makeUsage(100, 10), estimated: false, open: false };
 
 describe('X-Tomato-Bill-Team', () => {
-  it('is a 403 for every other team, also when it names itself', () => {
+  it('is a 403 for every other team, also when it names itself', async () => {
     const { s } = services();
     for (const value of ['team_support', 'team_eval_runner', '']) {
       const ctx = context(chat('x'), { team: support });
-      expect(() => choosePayer(ctx, s, value)).toThrow(expect.objectContaining({ status: 403 }));
+      await expect(choosePayer(ctx, s, value)).rejects.toMatchObject({ status: 403 });
       expect(ctx.billTo).toBeNull();
     }
   });
-  it('without it the caller pays', () => {
+  it('without it the caller pays', async () => {
     const ctx = context(chat('x'), { team: support });
-    choosePayer(ctx, services().s, undefined);
+    await choosePayer(ctx, services().s, undefined);
     expect(ctx.payer.id).toBe('team_support');
   });
-  it('the eval runner may name a team that exists, and no other', () => {
+  it('the eval runner may name a team that exists, and no other', async () => {
     const { s } = services();
-    for (const id of ['nobody', 'gone', 'hook', '']) expect(() => choosePayer(context(chat('x'), { team: runner }), s, id), id).toThrow(expect.objectContaining({ status: 400 }));
+    for (const id of ['nobody', 'gone', 'hook', '']) await expect(choosePayer(context(chat('x'), { team: runner }), s, id), id).rejects.toMatchObject({ status: 400 });
     const ctx = context(chat('x'), { team: runner });
-    choosePayer(ctx, s, 'team_support');
+    await choosePayer(ctx, s, 'team_support');
     expect([ctx.team.id, ctx.payer.id]).toEqual(['team_eval_runner', 'team_support']);
   });
 });
@@ -53,7 +53,7 @@ describe('X-Tomato-Bill-Team', () => {
 it('budget, counters and the usage event belong to the payer; limits and the trace to the caller', async () => {
   const { s, spends, events, traces, checked, limits } = services();
   const ctx = context(chat('x'), { team: runner, key: { key_id: 'k', rpm: null } as never, attempts: [attempt], status: 200 });
-  choosePayer(ctx, s, 'team_support');
+  await choosePayer(ctx, s, 'team_support');
   await admit(ctx, s);
   await settleRequest(ctx, s);
   finalize(ctx, s, false);

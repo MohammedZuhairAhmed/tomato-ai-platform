@@ -1,7 +1,7 @@
 /** Who pays for evals: the team that owns the pack, up to its part, and nobody else. */
 import { createDb, eq, inArray, schema } from '@tomato/db';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { type AdminClient, adminClient, adminTeam, ask, clearFaults, eventually, KEYS, providerRequests, sleep, uid } from '../helpers.ts';
+import { type AdminClient, adminClient, adminTeam, ask, clearFaults, eventually, fault, KEYS, providerRequests, sleep, uid } from '../helpers.ts';
 
 const { db, pool } = createDb({ name: 'eval-money' });
 let admin: AdminClient;
@@ -64,12 +64,15 @@ it('every call of a run is in the ledger of that team with the exact amount, jud
 
 it('evals stop at their part, normal requests go on, and the run continues when there is more', async () => {
   const { team, run, ended } = await teamWithPack(0.001, 40);
+  // The ledger is 1 to 2 seconds behind. The stand-in would answer everything before that, a real model would not.
+  for (const provider of ['openai', 'anthropic']) await fault({ provider, mode: 'slow', delay_ms: 500, route: 'chat' });
   const { body } = await run();
   const r = await ended(body.run_id);
   expect(r.status).toBe('failed');
   expect(r.error).toMatch(/of its monthly budget that is for evals/);
   expect(r.done).toBeGreaterThan(0);
   expect(r.done).toBeLessThan(80);
+  await clearFaults();
   expect((await ask(team.key, `still here ${uid()}`)).status).toBe(200);
   const again = await run();
   expect(again.status).toBe(429);
