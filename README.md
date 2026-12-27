@@ -4,6 +4,8 @@ One OpenAI-compatible gateway for all of Tomato's product teams: routing with fa
 A refund agent runs entirely through it, as proof.
 Fastify gateway · Next.js admin · Kafka, Postgres, Redis and ClickHouse behind it.
 
+![The Tomato AI Platform on one picture. Teams call the gateway through Caddy. The gateway checks the request against Redis, calls a provider and streams the answer back. After the answer, usage and traces go to Kafka, where workers charge the team and store the trace. Changes from the admin app travel through Kafka to every gateway.](docs/diagrams/overview.svg)
+
 **Live until 31 January 2027:** [refund agent](https://13-206-0-240.sslip.io/agent/) · [admin app](https://13-206-0-240.sslip.io/) · API at `https://13-206-0-240.sslip.io/v1`. The provider stand-in answers there for now, not a real model.
 
 > **All data here is synthetic:** orders, customers, phone numbers, eval cases, prompts. With `USE_STANDIN=true` (the default) the model answers are invented too, by a local server that speaks the OpenAI and Anthropic wire formats. No account, no key, no cost.

@@ -6,6 +6,8 @@ This document records **what** the system does, **how** it works and **why** eac
 
 It describes the code in this repository. Where building it showed that a first idea did not hold, the text gives the final form, and [docs/DECISIONS.md](docs/DECISIONS.md) says what changed and why. Parts that are designed and not built are marked **(not built)**. What was tested, and what could not be, is in [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
+![The Tomato AI Platform on one picture. Teams call the gateway through Caddy. The gateway checks the request against Redis, calls a provider and streams the answer back. After the answer, usage and traces go to Kafka, where workers charge the team and store the trace. Changes from the admin app travel through Kafka to every gateway.](docs/diagrams/overview.svg)
+
 ---
 
 ## Contents
@@ -136,40 +138,11 @@ Multi-region active-active · keys that belong to a single team (the provider ke
 
 ### 4.1 Synchronous path
 
-```mermaid
-flowchart TB
-  C[Callers: team services, refund agent, eval runner] --> LB[Load balancer / Caddy]
-  LB --> G
-  subgraph G[Gateway replicas — stateless; config, prompts, budget flags, breakers held in memory]
-    A1[Auth] --> A2[Prompt resolve] --> A3[Guardrails in] --> A4[Admit]
-    A4 --> A5[Cache] --> A6[Route] --> A7[Execute] --> A8[Guardrails out] --> A9[Finalize]
-  end
-  A4 <-->|rate limit + spend, 1 Lua call| R[(Redis)]
-  A5 <-->|exact layer| RC[(Redis for the cache)]
-  A5 <-->|semantic layer| PG[(Postgres + pgvector)]
-  A7 --> P[OpenAI / Anthropic, a few keys each]
-  A9 -. async, never awaited .-> K[(Kafka)]
-```
+![The path of one request through the gateway. Nine steps: auth, prompt, guardrails in, admit, cache, route, execute, guardrails out, finalize. Only four of them leave the process: admit asks Redis, cache asks Redis and Postgres, execute calls a provider, and finalize sends events to Kafka after the answer.](docs/diagrams/request-path.svg)
 
 ### 4.2 Asynchronous side
 
-```mermaid
-flowchart TB
-  ADM[Admin — Next.js] --> PGc[(Postgres: config, outbox, ledger)]
-  PGc --> OR[Outbox relay]
-  OR --> K[(Kafka)]
-  GW[Gateway replicas] -- gateway.usage / gateway.traces --> K
-  K -- config.* broadcast --> GW
-  K -- gateway.usage --> AGG[Budget aggregator]
-  AGG -- config.budget-status --> K
-  AGG --> PGc
-  K -- gateway.traces --> TS[Trace sink]
-  TS --> CH[(ClickHouse)]
-  CH --> ADM
-  ER[Eval runner — BullMQ] -->|calls like any team| GW
-  MCP[MCP server] --> PGc
-  MCP --> CH
-```
+![What happens after the answer. Two loops run through Kafka. Spend loop: gateways send usage, the budget aggregator charges the team in Postgres and publishes allow or deny to every gateway. Config loop: a change in the admin app is saved in Postgres with an outbox row, the relay publishes it, and every gateway applies it in memory. Traces go through the trace sink to ClickHouse.](docs/diagrams/event-loops.svg)
 
 Two loops run through Kafka:
 
@@ -377,6 +350,8 @@ The output is an ordered list of `(provider, model)`: the best model of each pro
 
 ### 8.3 Circuit breaker (per provider, shared by all replicas)
 
+![Fallback and the circuit breaker. Calls go to Anthropic while the breaker is closed. When five of eight calls fail within 30 seconds, it opens and calls go to OpenAI at once. After 20 seconds two test calls go through. If one works, the breaker closes.](docs/diagrams/circuit-breaker.svg)
+
 State in Redis (`cb:{provider}`), read through a 1 s in-memory snapshot:
 
 - **closed → open:** ≥ 5 failures in a 30 s window **and** error rate ≥ 50% with at least 8 calls.
@@ -426,6 +401,8 @@ An editor or admin makes one, and any team can use it as its default or on a nam
 
 ### 8.6 A/B routing
 
+![An A/B test between two models. Ninety percent of the customers stay on the old model and ten percent get the new one. The side is a hash of the policy and the customer, so a customer never changes sides and every gateway agrees.](docs/diagrams/ab-test.svg)
+
 A policy of the kind `split` has two models and two whole percentages. A team uses it like any other policy, and callers change nothing.
 
 - **The side** is `sha256(policy id, unit) % 10000`, compared with the share. `unit` is the `X-Tomato-User` header, else `user` in the body, else the trace id. So a caller stays on its side on every gateway, a new share moves callers one way only, and two tests split independently. The unit is used for this and never stored for it. **A team that wants a customer to keep one model over several turns has to send `X-Tomato-User`.** The refund agent sends its conversation id.
@@ -437,6 +414,8 @@ A policy of the kind `split` has two models and two whole percentages. A team us
 - One button ends the test and turns the policy into a fixed order, with one model for everyone. Another starts the next test. People see tests 1, 2, 3, each with its own winner. That comes from the audit log, because the end of a test uses up a version as well.
 
 ### 8.7 Shadow traffic
+
+![Shadow traffic. The customer gets the whole answer from the real model first. Only then a copy of the request, without personal data, goes to the candidate. A slow or failed copy changes nothing for anybody.](docs/diagrams/shadow-traffic.svg)
 
 An admin starts a test for one team: a candidate model, a share, a daily limit and an end within 7 days. It travels in the team's own configuration message, so it is live in about a second. One running test per team, and never for teams of the test hook.
 
@@ -514,6 +493,8 @@ The gateway also computes a **provisional** cost with the same pure function fro
 
 ### 10.4 Enforcement: optimistic admission
 
+![Budgets work like a toll gate. While the team has credit, the gate is open and nobody waits. Every answer lowers the balance. At zero the next request gets error 429 with the time of the reset. What is still running may finish, and what it costs extra is carried over as debt.](docs/diagrams/budget-gate.svg)
+
 Modelled on electronic toll gates: the gate checks a locally held list and opens; the debit happens asynchronously.
 
 ```
@@ -558,6 +539,8 @@ Per event: dedupe by `event_id` (made by the gateway; the trace id can come from
 
 ### 11.1 PII redaction
 
+![Personal data stays inside. A phone number in the message becomes a placeholder before any provider or log sees it. The link between the two lives only in the memory of this one request. The real number goes back into the answer for the caller.](docs/diagrams/redaction.svg)
+
 **Detectors (always on):** Indian phone (`+91`/`0` prefixes, 10 digits starting 6–9) · email · **Aadhaar** (any 12 digits, plain or in groups of four; the **Verhoeff checksum** decides whether it is also found right next to other numbers) · **PAN** (`[A-Z]{5}[0-9]{4}[A-Z]`). Devanagari and full-width digits count as digits, and ten dictated Hindi digit words ("नौ आठ सात …") as a phone number.
 
 Made-up Aadhaar numbers fail the checksum nine times in ten. Requiring it would have let most test numbers, and typos of real ones, reach the provider, so an unverified 12-digit number is redacted as well. The price is a false positive on other 12-digit numbers, which the caller does not notice because the value is put back into the answer.
@@ -597,6 +580,8 @@ Cacheable only when temperature is ≤ 0.3 or not sent, there are no tools and n
 A request without a temperature counts as cacheable because most callers never send one, and a platform where a repeated question never hits would be no cache at all. `CACHE_MISSING_TEMPERATURE=false` turns that off.
 
 ### 12.2 Lookup
+
+![The cache in two layers. The same question comes straight from Redis. The same question in other words is found by meaning in Postgres. A question that only looks similar, with another number in it, is never answered from the cache and goes to a model.](docs/diagrams/semantic-cache.svg)
 
 ```
 scope = cache_epoch, prompt_id@version, system_hash, route (with the model or policy asked for, and the side of an A/B test),
@@ -671,6 +656,8 @@ An agent is **prompt + routing + tools + loop**. Changing behaviour means promot
 
 ### 13.3 Propagation and resolution
 
+![A new prompt version goes live without a deploy. Promoting version 3 moves the live pointer and writes a message to the outbox in one Postgres transaction. The relay sends it to Kafka, and every gateway swaps the version in memory within about a second. A rollback takes the same path.](docs/diagrams/prompt-release.svg)
+
 - Compacted topic `config.prompts`, keyed by `prompt_id`; events carry the template inline.
 - Each gateway reads every partition (broadcast). On boot it loads everything from Postgres, so it can start while Kafka is down, and then follows the topic; it applies an event only if its `revision` is newer; every 60 s it reads the state from Postgres again.
 - `name` → in-memory live map; `name@N` → immutable version cache (one Postgres read on a miss, then cached indefinitely). **No network I/O per request.**
@@ -744,6 +731,8 @@ A case passes when all its checks pass:
 - **Personal data:** our own detectors read every new case. If they find something, the person has to confirm that it is made up.
 
 ### 14.2 The gate
+
+![The eval gate. A new version of a critical prompt runs through the test cases of its team. If a case that must pass fails, the version is not promoted and the page names the case. When all pass and the accuracy is as good as before, the version goes live.](docs/diagrams/eval-gate.svg)
 
 Checked in the control plane at the moment of promotion, and nowhere else. A gateway only learns which version is live, as before.
 
@@ -834,6 +823,8 @@ Client: `@confluentinc/kafka-javascript`. Event payloads carry a `schema_version
 
 ### 16.2 Topics
 
+![Twelve partitions, in order for every team. The hash of the team id picks one of twelve partitions. All events of one team are in the same partition, in order, and one worker owns its balance. A hundred teams share the same twelve.](docs/diagrams/partitions.svg)
+
 | Topic | Key | Kind | Producer → consumer |
 |---|---|---|---|
 | `gateway.usage` | `team_id` | stream, 7 d | gateway → budget aggregator |
@@ -868,6 +859,11 @@ Nothing on the synchronous request path waits for Kafka. Postgres, not Kafka, is
 ## 17. Data model
 
 **Postgres:**
+
+![The data model. A team has API keys, budgets, balances, ledger entries and cache entries, and may own prompts. A prompt has versions, events, one eval pack and eval runs. A pack has cases and runs, and results belong to a run and a case. A provider has models and keys. Admin users have sessions. The shop of the demo has orders with refunds and escalations.](docs/diagrams/data-model.svg)
+
+<details>
+<summary>The same with the most important columns</summary>
 
 ```mermaid
 erDiagram
@@ -937,6 +933,8 @@ erDiagram
   }
 ```
 
+</details>
+
 Tables without a relation: `routing_policies` (teams name one by its id inside their routing JSON), `config_outbox`, `consumer_offsets`, `rate_cards`, `platform_settings`, `audit_log`. `ledger_entries` and `cache_entries` keep the team id without a foreign key, because they are written in bulk and off the request path.
 
 | Table | Purpose |
@@ -985,6 +983,8 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 ---
 
 ## 19. Failure modes
+
+![What happens when a part goes down. Without Kafka, usage waits on the disk of the gateway. Without Redis, each gateway counts the limits itself. Without Postgres, teams, keys and prompts are still in memory. Without ClickHouse, traces wait in Kafka. Requests keep flowing every time.](docs/diagrams/failure-modes.svg)
 
 | Failure | Behaviour | Notes |
 |---|---|---|
@@ -1059,6 +1059,8 @@ The files are in `infra/aws`, with a [README](infra/aws/README.md), and in `.git
 The application code is unchanged; only endpoints and credentials differ.
 
 ### 21.3 Kubernetes, with autoscaling
+
+![Gateways scale with the traffic. On Kubernetes the gateways scale on CPU, from 2 to 12 pods. In our test traffic rose, 2 gateways became 5, and they went back to 2 when it was quiet. A leaving pod finishes its open streams first.](docs/diagrams/autoscaling.svg)
 
 `infra/k8s` runs the same images in any cluster; its [README](infra/k8s/README.md) has the commands. It ran on one node on 24 December 2026: from 2 to 5 gateways and back under load, every gateway replaced under 60 open streams, and a crash. The files in `production/` have not been run.
 
