@@ -18,13 +18,13 @@ const health = createServer((req, res) => {
   res.writeHead(req.url === '/healthz' ? (ok ? 200 : 503) : 404, { 'content-type': 'application/json' }).end(JSON.stringify({ status: ok ? 'ok' : 'stopped' }));
 }).listen(envNum('EVAL_RUNNER_HEALTH_PORT', 9202));
 
-const requeue = () =>
-  requeueUnfinished(deps)
+const requeue = (minAgeMs = 0) =>
+  requeueUnfinished(deps, undefined, minAgeMs)
     .then((n) => n && log('info', 'unfinished runs found, continuing', { runs: n }))
     .catch((e: unknown) => log('error', 'could not look for unfinished runs', { error: describeError(e) }));
 void requeue();
 // A run is written before its job is queued. If the process that wrote it stops in between, this finds it.
-const looking = setInterval(requeue, 60_000);
+const looking = setInterval(() => requeue(60_000), 60_000);
 log('info', 'eval-runner ready', { gateway: gatewayUrl });
 
 let stopped = false;

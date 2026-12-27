@@ -6,12 +6,12 @@ import { createBlockingRedis } from '@tomato/redis';
 import { TraceSender } from '@tomato/shared/telemetry';
 import { defaultRateCard, periodKey, sha256 } from '@tomato/shared';
 import { Queue } from 'bullmq';
-import { count, eq } from '@tomato/db';
+import { count, eq, inArray } from '@tomato/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { carefulModel, FakeGateway, type FakeModel } from '../../refund-agent/test/fake-gateway.ts';
 import { GatewayClient, RunError } from '../src/gateway-client.ts';
 import { executeRun, type RunDeps } from '../src/run.ts';
-import { startWorker } from '../src/worker.ts';
+import { requeueUnfinished, startWorker } from '../src/worker.ts';
 
 const { demoRefunds, evalCases, evalDatasets, evalResults, evalRuns, prompts, promptVersions } = schema;
 const { db, pool } = createDb({ max: 8 });
@@ -300,6 +300,25 @@ describe('a generic pack', () => {
 });
 
 describe('the queue', () => {
+  it('finds a run whose job was lost, and leaves one that is a moment old', async () => {
+    const name = `evals-lost-${tag}`;
+    const connection = createBlockingRedis();
+    const queue = new Queue(name, { connection });
+    try {
+      const [lost, fresh] = [await newRun({ createdAt: new Date(Date.now() - 61_000) }), await newRun()];
+      await requeueUnfinished(deps, name, 60_000);
+      expect(await queue.getJob(lost)).toBeDefined();
+      expect(await queue.getJob(fresh)).toBeUndefined();
+      await requeueUnfinished(deps, name);
+      expect(await queue.getJob(fresh)).toBeDefined();
+      await db.update(evalRuns).set({ status: 'failed' }).where(inArray(evalRuns.id, [lost, fresh]));
+    } finally {
+      await queue.obliterate({ force: true });
+      await queue.close();
+      connection.disconnect();
+    }
+  });
+
   it('runs a job to the end, survives a restart in the middle and marks failures', async () => {
     const name = `evals-test-${tag}`;
     const connection = createBlockingRedis();

@@ -755,7 +755,7 @@ Checked in the control plane at the moment of promotion, and nowhere else. A gat
 - **Fixed at the start:** the revision, the ids of the cases and the tools. A case never changes. An edit adds a row and retires the old one, so a running run is not touched and an old run still shows what was asked.
 - **Path:** a BullMQ job. The runner calls the gateway with the key of the `eval-runner` team, a pinned model and `prompt_id@N`. An answer from a fallback model is an error of the case, not a result.
 - **`auto_run`:** a new version writes its run in the same transaction, against the live version. At most 10 per prompt and day, and one for each version and revision.
-- **State** is in Postgres and Redis only. Results are stored one by one, so any eval runner continues where another one stopped. A run whose job was lost is found again within a minute.
+- **State** is in Postgres and Redis only. Results are stored one by one, so any eval runner continues where another one stopped. A run whose job was lost is found again within two minutes.
 - **Two players.** The generic one plays the packs of all teams. The refund rules are a second one in a folder of its own (`apps/eval-runner/src/players/support-agent`), with the 24 conversations from before. A test fails when the word "refund" appears in the gateway, or in the runner outside that folder.
 - **Judge:** a fixed prompt with a version, one for the refund agent (unchanged, so old scores stay comparable) and a neutral one for everybody else. What a case says is material inside tags that it cannot close.
 - **Results** per version and model: accuracy with counts, p50 and p95, mean cost, errors. For every case the question, the tool calls, the answer and each check with its reason.

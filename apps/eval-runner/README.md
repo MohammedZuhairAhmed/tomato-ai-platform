@@ -21,7 +21,7 @@ pnpm --filter @tomato/eval-runner enqueue --wait --prompt ticket-triage
 - **Errors**: 429 waits for `Retry-After`. A case that fails for a technical reason, or that a fallback
   model answered, is recorded as an error. A used-up budget or a rejected key stops the run.
 - **Restart**: results are stored one by one. A run that was interrupted continues where it stopped, and
-  one whose job was lost is found again within a minute.
+  one whose job was lost is found again within two minutes.
 
 The `eval-runner` team has the cache switched off in the seed. Two answers to the same case give almost
 the same judge prompt, and a similarity hit would return the verdict for the other answer.

@@ -24,9 +24,10 @@ Eval packs, the gate that uses them, the pages for it, the team `support` as a s
 
 | Checked | Result |
 |---|---|
-| Unit, integration, end to end, failures | 642, 210, 230 and 12, all passed |
+| Unit, integration, end to end, failures, together with the provider list | 676, 227, 236 and 12, all passed |
 | `scripts/smoke.sh`, CI on GitHub | 22 of 22, all jobs green |
-| Upgrade from `342c5a1` with traffic, one gateway at a time as in `deploy.sh`, once | 416 of 416 requests got a 200. An eval run from before the upgrade is still shown, and still opens the gate |
+| Upgrade with traffic, one gateway at a time as in `deploy.sh`, from `342c5a1` and from `ac11799` | 416 of 416 and 478 of 478 requests got a 200. An eval run from before the upgrade is still shown, and still opens the gate |
+| The 24 refund cases, the same run before and after | 96 of 96 answers with the same verdict, reasons, cost and text. Their patterns run on RE2 now |
 | An editor, a new team, a new prompt, one file with tools, no change to code and no restart | A bad version was refused with the name of the failed case, a good one went live on both gateways |
 | Two teams with different packs | A run of one never opened the gate of the other. One new case that must pass closed it until the next run |
 | Weaker as an editor | 403 for all six ways: remove or change a case, take a mark away, lower the limit, remove a model, switch the gate off. An admin needs a reason |
@@ -36,6 +37,10 @@ Eval packs, the gate that uses them, the pages for it, the team `support` as a s
 | In a browser, as the editor on the local system | Prompt, start of a run, run, team and dashboard opened and read. The import dialog showed the changes, refused a weaker pack and asked about a phone number. Every row of "Check it in ten minutes" was tried here, and those with `curl` on the live site too |
 
 **Found on the way:** a team that had been made less than a second or two before could not pay yet, because a gateway hears of new teams over Kafka. Every case of such a run was an error. The gateway now reads an unknown payer from Postgres once, as it already did for unknown keys.
+
+The search for lost runs could take a run that was just being queued. It now leaves runs alone that are less than a minute old.
+
+`pnpm check:kafka` failed once on GitHub, on the merged code: it stopped reading a new topic before the messages came. No Kafka code changed here, and the other six runs of that day passed.
 
 **Known limit:** the ledger is 1 to 2 seconds behind. With the stand-in, 80 calls finish in less than that, so a small part for evals can be passed by a whole small run. A real model is slower.
 
