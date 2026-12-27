@@ -26,7 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.0 detect --source /repo --no-banner --redact
+      # Only the history of the tested commit. Otherwise a finding on any other branch fails this one too.
+      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.0 detect --source /repo --no-banner --redact --log-opts=HEAD
 
   # The whole platform in Docker, with the provider stand-in: no keys and no cost.
   system:
