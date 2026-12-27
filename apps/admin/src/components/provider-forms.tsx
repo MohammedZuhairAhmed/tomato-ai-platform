@@ -401,7 +401,7 @@ export function Models({ p, admin }: { p: ProviderView; admin: boolean }) {
             <thead>
               <tr>
                 <th>Model</th>
-                <th className="r">Per million tokens: input / cached / output</th>
+                <th className="r">Input / cached / output, per million</th>
                 <th className="r">Quality</th>
                 <th>State</th>
                 <th>Last check</th>
@@ -429,7 +429,7 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
   const passed = m.check?.ok === true && m.check_is_current;
   return (
     <tr>
-      <th scope="row">
+      <th scope="row" style={{ minWidth: 130 }}>
         {m.id}
         <div className="muted small mono wrap">{m.upstream_id}</div>
       </th>
@@ -459,7 +459,7 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
         <FormError error={error} />
       </td>
       <td>
-        <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <div className="row" style={{ justifyContent: 'flex-end', minWidth: 175 }}>
           <button
             type="button"
             disabled={!admin || busy}
@@ -541,7 +541,7 @@ function ListedActions({ p, admin }: { p: ProviderView; admin: boolean }) {
 function CheckResult({ m }: { m: ModelView }) {
   if (!m.check) return <span className="muted">not checked yet</span>;
   return (
-    <div className="stack" style={{ gap: 4, minWidth: 220 }}>
+    <div className="stack" style={{ gap: 4, minWidth: 130 }}>
       <span>
         {!m.check_is_current ? <Badge tone="warn" icon="!">Settings changed since</Badge> : m.check.ok ? <Badge tone="good" icon="✓">Passed</Badge> : <Badge tone="bad" icon="✕">Failed</Badge>}{' '}
         {m.checked_at && (

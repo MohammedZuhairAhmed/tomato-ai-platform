@@ -37,6 +37,8 @@ from OpenAI: 400 for `reasoning_effort`, for the role `developer`, and for the w
 | `redirects` | a redirect to another address |
 | `mct-...` | a server that takes `max_completion_tokens`. All others take `max_tokens` |
 
+`/compat/groq`, `/compat/mistral` and `/compat/deepseek` keep to the rules of these companies where they differ from OpenAI (`src/listed.ts`), as their own pages describe them. So the tests show that the gateway keeps to those rules, and not that the pages are right.
+
 ## How the fake models answer
 
 Same input, same answer. Only ids and timestamps change.

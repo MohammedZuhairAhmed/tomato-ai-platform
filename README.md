@@ -109,11 +109,11 @@ Then ask "Which team spent the most yesterday?". Tools: `top_spending_teams`, `t
 
 In the admin app, and live on every gateway in about a second:
 
-- **Policies:** a fixed order of models, or a weighted mix of cost, speed and quality, with limits and a live preview. Choose one in the settings of a team.
+- **Policies:** the built-in ones with their order right now, and your own: a fixed order of models, or a weighted mix of cost, speed and quality, with limits and a live preview. Choose one in the settings of a team.
 - **Policies → A/B test:** two models side by side for real callers, each caller always on the same side, with a comparison of speed, errors and cost. Send `X-Tomato-User` to keep a customer on one side over several turns.
 - **Policies → shadow tests:** after the answer, copies of some requests go to a second model and are only measured. Callers notice nothing, and the platform pays, up to a limit.
 - **Providers → keys:** add, order, pause and remove keys. They are locked in the admin app and only the gateways can open them. `.env.example` has a key pair for local use. For a server, make your own with `infra/aws/secrets.sh PROVIDER_KEYS`.
-- **Providers → add provider:** any company whose API speaks the OpenAI Chat Completions format. It stays off until its model has passed a check, and only teams that tick it can use it.
+- **Providers → add provider:** Groq, Mistral or DeepSeek, with their models and prices. Enter a key, check, switch on, and choose the teams on the same page. Another company needs an entry in `packages/shared/src/provider-list.ts`.
 
 With `USE_STANDIN=true` the stand-in plays every added provider, so this can be tried without an account. How it works: [ARCHITECTURE.md](ARCHITECTURE.md) sections 7.1 and 8.4 to 8.7.
 

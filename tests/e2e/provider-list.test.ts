@@ -1,5 +1,5 @@
 /** The providers of the list, from "Add" to an answered request. The stand-in plays each company by its own rules. */
-import { createDb, eq, loadPricing, schema } from '@tomato/db';
+import { and, createDb, eq, loadPricing, schema } from '@tomato/db';
 import { createRedis, keys } from '@tomato/redis';
 import { listedProvider, rate, selectCard } from '@tomato/shared';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -21,14 +21,15 @@ const remove = async (id: string) => {
 const key = (id: string) => admin('POST', `/providers/${id}/keys`, { name: 'main', org: `org-${uid()}`, key: `e2efake${uid()}${uid()}` });
 /** What the pages of the admin app do, in their order. */
 const running = async (id: string) => {
-  const minute = Math.floor(Date.now() / 60_000);
-  await redis.del(keys.providerChecks(minute), keys.providerChecks(minute + 1));
   await remove(id);
   const p = ok(await admin('POST', '/providers', { id })).provider as Json;
   ok(await key(id));
   for (const m of p.models) {
     // The price travels on its own topic, so the first check can come a moment too early.
     const check = await eventually(async () => {
+      // Ten a minute are allowed, which is too few for this file.
+      const minute = Math.floor(Date.now() / 60_000);
+      await redis.del(keys.providerChecks(minute), keys.providerChecks(minute + 1));
       const c = ok(await admin('POST', `/providers/${id}/models/${m.id}/check`, {})).check;
       return c.steps[0].step !== 'price' && c;
     }, `the check of ${m.id}`);
@@ -86,7 +87,9 @@ it('Groq first in a policy: plain, streamed and tool answers, the exact charge, 
 
   const mc = rate(plain?.body.usage, 'gpt-oss-20b', selectCard(await loadPricing(db), Date.now()));
   expect(mc).toBeGreaterThan(0);
-  const line = await eventually(async () => (await db.select().from(schema.ledgerEntries).where(eq(schema.ledgerEntries.traceId, plain?.headers.get('x-tomato-trace-id') as string)))[0], 'the charge');
+  // The embedding for the cache has the same trace, and the platform pays it.
+  const ours = and(eq(schema.ledgerEntries.traceId, plain?.headers.get('x-tomato-trace-id') as string), eq(schema.ledgerEntries.teamId, t.id));
+  const line = await eventually(async () => (await db.select().from(schema.ledgerEntries).where(ours))[0], 'the charge');
   expect(line).toMatchObject({ teamId: t.id, provider: 'groq', model: 'gpt-oss-20b', amountMc: -mc });
 
   await fault({ provider: 'groq', mode: 'error', status: 503 });
