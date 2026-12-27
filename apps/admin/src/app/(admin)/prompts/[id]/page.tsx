@@ -26,7 +26,7 @@ export default async function PromptPage({
   const { role } = await requireUser();
   const p = await getPrompt((await params).id);
   if (!p) notFound();
-  const [pack, models] = await Promise.all([getPack(p.id), evalModels()]);
+  const [pack, models] = await Promise.all([getPack(p.id), evalModels(p.team_id)]);
   const q = await searchParams;
   const live = p.versions.find((v) => v.version === p.live_version);
   // By default: what would change if the newest version replaced the live one.

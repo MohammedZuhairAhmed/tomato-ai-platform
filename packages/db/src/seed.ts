@@ -41,7 +41,8 @@ export const SEED_TEAMS: SeedTeam[] = [
       name: 'refund-agent',
       routing: { default: 'cheapest', routes: {} },
       rpm: 120,
-      budgets: [budget('daily', 50, 5_000_000), budget('monthly', 500, 50_000_000)],
+      // A tenth would only pay for about one full run a day.
+      budgets: [{ ...budget('daily', 50, 5_000_000), evalInr: 20 }, { ...budget('monthly', 500, 50_000_000), evalInr: 100 }],
     },
   },
   {

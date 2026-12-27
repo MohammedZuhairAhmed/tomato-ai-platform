@@ -14,23 +14,29 @@ async function rows<T>(ch: ClickHouseClient, query: string, query_params: Params
 }
 
 const params = (r: Range): Params => ({ from: r.from.getTime(), to: r.to.getTime(), team: r.teamId ?? '' });
+/** Who paid. Only evals are paid by another team than the caller. */
+const PAYER = "if(payer_id = '', team_id, payer_id)";
 const WHERE = `ts >= fromUnixTimestamp64Milli({from:Int64}) AND ts < fromUnixTimestamp64Milli({to:Int64})
-  AND ({team:String} = '' OR team_id = {team:String})`;
+  AND ({team:String} = '' OR team_id = {team:String} OR payer_id = {team:String})`;
+/** For one team, its own requests give the counts and times, and what it paid gives the money. So evals never change its p95. */
+const CALLED = "({team:String} = '' OR team_id = {team:String})";
+const PAID = `({team:String} = '' OR ${PAYER} = {team:String})`;
 /** Errors are failures of the platform or its providers. A caller's own 4xx is not one. */
 const IS_ERROR = 'status >= 500';
 const METRICS = `
-  count() AS requests,
-  countIf(${IS_ERROR}) AS errors,
-  countIf(status = 429) AS limited,
-  quantileIf(0.5)(latency_ms, status < 400) AS p50_ms,
-  quantileIf(0.95)(latency_ms, status < 400) AS p95_ms,
-  quantileIf(0.95)(overhead_ms, status < 400 AND cache != 'hit') AS overhead_p95_ms,
-  sum(cost_mc) AS cost_mc,
-  sum(tokens_in) AS tokens_in,
-  sum(tokens_out) AS tokens_out,
-  countIf(cache = 'hit') AS cache_hits,
-  countIf(cache = 'miss') AS cache_misses,
-  countIf(fallback) AS fallbacks`;
+  countIf(${CALLED}) AS requests,
+  countIf(${IS_ERROR} AND ${CALLED}) AS errors,
+  countIf(status = 429 AND ${CALLED}) AS limited,
+  quantileIf(0.5)(latency_ms, status < 400 AND ${CALLED}) AS p50_ms,
+  quantileIf(0.95)(latency_ms, status < 400 AND ${CALLED}) AS p95_ms,
+  quantileIf(0.95)(overhead_ms, status < 400 AND cache != 'hit' AND ${CALLED}) AS overhead_p95_ms,
+  sumIf(requests.cost_mc, ${PAID}) AS cost_mc,
+  sumIf(requests.cost_mc, payer_id != '' AND ${PAID}) AS eval_cost_mc,
+  sumIf(tokens_in, ${CALLED}) AS tokens_in,
+  sumIf(tokens_out, ${CALLED}) AS tokens_out,
+  countIf(cache = 'hit' AND ${CALLED}) AS cache_hits,
+  countIf(cache = 'miss' AND ${CALLED}) AS cache_misses,
+  countIf(fallback AND ${CALLED}) AS fallbacks`;
 
 export interface Metrics {
   requests: number;
@@ -39,7 +45,10 @@ export interface Metrics {
   p50_ms: number | null;
   p95_ms: number | null;
   overhead_p95_ms: number | null;
+  /** What was paid. For a team this includes its evals. */
   cost_mc: number;
+  /** The part of it that was for evals. */
+  eval_cost_mc: number;
   tokens_in: number;
   tokens_out: number;
   cache_hits: number;
@@ -52,8 +61,31 @@ export async function overview(ch: ClickHouseClient, r: Range): Promise<Metrics>
   return m as Metrics;
 }
 
-export const byTeam = (ch: ClickHouseClient, r: Range): Promise<(Metrics & { team_id: string; team: string })[]> =>
-  rows(ch, `SELECT team_id, any(team) AS team, ${METRICS} FROM requests FINAL WHERE ${WHERE} GROUP BY team_id ORDER BY cost_mc DESC, requests DESC LIMIT 100`, params(r));
+/**
+ * Counts and times by the team that called, money by the team that paid. A team that only paid for evals has a
+ * row without requests.
+ */
+export async function byTeam(ch: ClickHouseClient, r: Range): Promise<(Metrics & { team_id: string; team: string })[]> {
+  const [callers, payers] = await Promise.all([
+    rows<Metrics & { team_id: string; team: string }>(ch, `SELECT team_id, any(team) AS team, ${METRICS} FROM requests FINAL WHERE ${WHERE} AND ${CALLED} GROUP BY team_id ORDER BY requests DESC LIMIT 100`, params(r)),
+    rows<{ id: string; name: string; paid_mc: number; eval_mc: number }>(
+      ch,
+      `SELECT ${PAYER} AS id, any(if(payer_id = '', team, payer)) AS name, sum(cost_mc) AS paid_mc, sumIf(cost_mc, payer_id != '') AS eval_mc
+       FROM requests FINAL WHERE ${WHERE} AND ${PAID} GROUP BY id ORDER BY paid_mc DESC LIMIT 100`,
+      params(r),
+    ),
+  ]);
+  const paid = new Map(payers.map((p) => [p.id, p]));
+  const own = callers.map((t) => ({ ...t, cost_mc: paid.get(t.team_id)?.paid_mc ?? 0, eval_cost_mc: paid.get(t.team_id)?.eval_mc ?? 0 }));
+  const only = payers
+    .filter((p) => !callers.some((t) => t.team_id === p.id))
+    .map((p) => ({ ...NOTHING, team_id: p.id, team: p.name, cost_mc: p.paid_mc, eval_cost_mc: p.eval_mc }));
+  return [...own, ...only].sort((a, b) => Number(b.cost_mc) - Number(a.cost_mc) || b.requests - a.requests);
+}
+const NOTHING: Metrics = {
+  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
+  cache_hits: 0, cache_misses: 0, fallbacks: 0,
+};
 
 export const byModel = (ch: ClickHouseClient, r: Range): Promise<(Metrics & { provider: string; model: string })[]> =>
   rows(ch, `SELECT provider, model, ${METRICS} FROM requests FINAL WHERE ${WHERE} AND provider != '' GROUP BY provider, model ORDER BY requests DESC`, params(r));

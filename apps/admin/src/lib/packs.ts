@@ -1,6 +1,6 @@
 /** Eval packs as the pages and the API show them. Changes go through packages/db/packs.ts. */
 import 'server-only';
-import { eq, type GateResult, loadPack, loadPricing, missingVariables, schema, type StoredPack } from '@tomato/db';
+import { eq, evalBudget, evalsStopped, type GateResult, loadPack, loadPricing, missingVariables, PLATFORM_TEAM, schema, type StoredPack } from '@tomato/db';
 import { ApiError, blendedUsd, newUlid, rate, type RateCard, selectCard } from '@tomato/shared';
 import { type Pack, type PackCase, packSettingsSchema } from '@tomato/shared/eval-pack';
 import { and, desc, inArray, isNotNull } from '@tomato/db';
@@ -76,6 +76,13 @@ export type { GateResult };
 /** Characters per token. Hindi needs more tokens, so this is only good for an estimate. */
 const tokens = (text: string): number => Math.ceil(text.length / 3.5);
 const ANSWER_TOKENS = 250;
+
+/** Who pays for a run, what is left of the money for evals, and why it cannot start, if it cannot. */
+export async function payerOf(teamId: string | null): Promise<{ team: string; left_mc: number; stopped: string | null }> {
+  const b = await evalBudget(db(), teamId ?? PLATFORM_TEAM);
+  if (!b) return { team: 'nobody', left_mc: 0, stopped: 'The team that owns this prompt does not exist any more, so nobody can pay for a run' };
+  return { team: b.team, left_mc: Math.max(0, Math.min(...b.parts.map((p) => p.limit_mc - p.spent_mc))), stopped: evalsStopped(b) };
+}
 
 export interface RunEstimate {
   cases: number;

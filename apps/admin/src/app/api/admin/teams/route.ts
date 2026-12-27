@@ -19,7 +19,7 @@ export const POST = route(async ({ req, actor }) => {
       rpm: b.rpm,
       tpm: b.tpm,
       blockedTopics: b.blocked_topics,
-      budgets: b.budgets.map((x) => ({ period: x.period, limitInr: x.limit_inr, limitTokens: x.limit_tokens })),
+      budgets: b.budgets.map((x) => ({ period: x.period, limitInr: x.limit_inr, limitTokens: x.limit_tokens, evalInr: x.eval_inr })),
     },
     actor,
   );

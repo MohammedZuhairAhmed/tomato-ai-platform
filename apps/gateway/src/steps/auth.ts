@@ -2,6 +2,22 @@ import { ApiError, sha256 } from '@tomato/shared';
 import type { RequestContext } from '../context.ts';
 import type { Services } from '../services.ts';
 
+/** Its keys may name the team that pays for a request. */
+const EVAL_RUNNER_TEAM = 'team_eval_runner';
+export const BILL_TEAM_HEADER = 'x-tomato-bill-team';
+
+/**
+ * Refused for everybody else, and never just ignored: a caller could otherwise spend another team's money,
+ * or believe that somebody else had paid.
+ */
+export function choosePayer(ctx: Pick<RequestContext, 'team' | 'billTo'>, s: Services, billTeam: string | undefined): void {
+  if (billTeam === undefined) return;
+  if (ctx.team.id !== EVAL_RUNNER_TEAM) throw new ApiError('forbidden', `Only the eval runner may send ${BILL_TEAM_HEADER}.`);
+  const payer = s.config.team(billTeam);
+  if (!payer || payer.deleted || payer.created_via_eval_hook) throw new ApiError('invalid_request', `${BILL_TEAM_HEADER}: there is no team with that id.`, { param: BILL_TEAM_HEADER });
+  ctx.billTo = payer;
+}
+
 export async function authenticate(ctx: Pick<RequestContext, 'tracer' | 'team' | 'key'>, s: Services, authorization: string | undefined): Promise<void> {
   const span = ctx.tracer.start('auth');
   try {

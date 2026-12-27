@@ -8,16 +8,16 @@ export const estimateTokens = (value: unknown): number => Math.ceil(JSON.stringi
 
 /** Budget and rate limit. One Redis round trip, or none when Redis is down. */
 export async function admit(ctx: RequestContext, s: Services): Promise<void> {
-  const { team, key, req } = ctx;
+  const { team, payer, key, req } = ctx;
   const span = ctx.tracer.start('admit');
   try {
-    s.budget.check(team);
+    s.budget.check(payer);
     const rpm = key.rpm ?? team.rpm;
     if (rpm <= 0) throw limited('This key is not allowed to send any requests (its limit is 0 per minute).', 60_000);
 
     const now = Date.now();
-    const spend = (p: Period) => keys.spend(team.id, periodKey(p, now));
-    const grants = s.budget.grants(team.id, now);
+    const spend = (p: Period) => keys.spend(payer.id, periodKey(p, now));
+    const grants = s.budget.grants(payer.id, now);
     const tokens = team.tpm ? Math.min(team.tpm, estimateTokens(req.messages) + (req.max_completion_tokens ?? req.max_tokens ?? 0)) : 0;
     let source = 'redis';
     try {
@@ -28,7 +28,7 @@ export async function admit(ctx: RequestContext, s: Services): Promise<void> {
       if (r.code === 1) throw limited(`Rate limit reached: ${r.detail === 'tpm' ? `${team.tpm} tokens` : `${rpm} requests`} per minute for this ${r.detail === 'tpm' ? 'team' : 'key'}.`, r.retryAfterMs);
       if (r.code === 2) {
         const [period, kind] = r.detail.split(':') as [Period, 'inr' | 'tokens'];
-        throw s.budget.exceeded(team.id, period, kind, now);
+        throw s.budget.exceeded(payer.id, period, kind, now);
       }
     } catch (e) {
       if (e instanceof ApiError) throw e;

@@ -1,5 +1,5 @@
 /** One eval run: every case x prompt version x model, stored as it goes, so a restart can continue. */
-import { type Db, loadCatalogue, loadPricing, schema } from '@tomato/db';
+import { type Db, evalBudget, evalsStopped, loadCatalogue, loadPricing, PLATFORM_TEAM, schema } from '@tomato/db';
 import type { TraceSender } from '@tomato/shared/telemetry';
 import { selectCard } from '@tomato/shared';
 import { and, asc, count, eq, inArray, isNull } from '@tomato/db';
@@ -43,6 +43,16 @@ export async function executeRun(deps: RunDeps, runId: string, signal: AbortSign
   }
   const card = selectCard(await loadPricing(db), Date.now());
   deps.client.catalogue = await loadCatalogue(db);
+  // The team that owns the pack pays, judge included, up to the part of its budget that is for evals.
+  const payer = dataset.teamId ?? PLATFORM_TEAM;
+  const checkBudget = async (): Promise<void> => {
+    const b = await evalBudget(db, payer);
+    if (!b) throw new RunError('the team that owns this eval pack does not exist any more, so nobody can pay for the run');
+    const why = evalsStopped(b);
+    if (why) throw new RunError(why);
+    deps.client.payer = { id: payer, allowed: b.allowed_providers };
+  };
+  await checkBudget();
 
   // Results with an error are played again: the reason (an outage, a rate limit) may be gone.
   const finished = await db.select().from(evalResults).where(and(eq(evalResults.runId, runId), isNull(evalResults.error)));
@@ -64,6 +74,7 @@ export async function executeRun(deps: RunDeps, runId: string, signal: AbortSign
   const worker = async (): Promise<void> => {
     for (let job = todo.shift(); job; job = todo.shift()) {
       const { c, candidate } = job;
+      await checkBudget();
       const r = await playCase({ client: deps.client, traces: deps.traces, card, player, tools }, c, candidate, both);
       if (r.error) log('warn', 'eval case has no result', { trace_id: r.traceId, run_id: runId, case_id: c.id, version: candidate.version, model: candidate.model, error: r.error });
       const row = { ...r, runId, caseId: c.id, version: candidate.version, model: candidate.model };

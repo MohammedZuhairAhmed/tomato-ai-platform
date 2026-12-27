@@ -92,6 +92,7 @@ function TeamTable({ d }: { d: Dashboard }) {
                   </th>
                   <td className="r">
                     <Money mc={t.cost_mc} />
+                    {Number(t.eval_cost_mc) > 0 && <div className="muted small">of this {formatInr(Number(t.eval_cost_mc))} for evals</div>}
                   </td>
                   <td>
                     <BudgetUse b={t.budgets.find((b) => b.period === 'monthly')} />

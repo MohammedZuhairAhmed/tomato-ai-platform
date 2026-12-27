@@ -41,6 +41,8 @@ export const usageEventSchema = z.object({
     z.object({ provider: z.string(), model: z.string(), usage: usageSchema, estimated: z.boolean() }),
   ),
   provisional_mc: z.number(),
+  /** Set when a team pays for a run of its eval pack. Missing for ordinary requests. */
+  purpose: z.literal('eval').optional(),
 });
 export type UsageEvent = z.infer<typeof usageEventSchema>;
 
@@ -154,6 +156,9 @@ export const requestSummarySchema = z.object({
   policy_version: z.number().default(0),
   /** The model of the caller's side in an A/B test. Empty when the request is not part of one. */
   arm: z.string().default(''),
+  /** The team that paid, when it was not the caller. Its id is empty for ordinary requests. */
+  payer_id: z.string().default(''),
+  payer: z.string().default(''),
 });
 export type RequestSummary = z.input<typeof requestSummarySchema>;
 

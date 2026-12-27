@@ -16,14 +16,15 @@ interface Props {
   pack: { cases: number; revision: number; models: string[] } | null;
   estimate: RunEstimate | null;
   models: string[];
-  /** Switched on, but the eval-runner team may not use them. */
+  /** Switched on, but the team that pays may not use them. */
   blocked: string[];
+  payer: { team: string; left_mc: number; stopped: string | null };
   disabled: boolean;
 }
 
 const toggle = <T,>(list: T[], item: T): T[] => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
-export function StartRun({ prompts, promptId, versions, pack, estimate, models, blocked, disabled }: Props) {
+export function StartRun({ prompts, promptId, versions, pack, estimate, models, blocked, payer, disabled }: Props) {
   const { send, busy, error } = useSend();
   const router = useRouter();
   // The comparison people want most: the live version against the newest other one. Versions come newest first.
@@ -88,7 +89,7 @@ export function StartRun({ prompts, promptId, versions, pack, estimate, models, 
                 <span>{m}</span>
               </label>
             ))}
-            {blocked.length > 0 && <span className="muted small">Not here because the eval-runner team may not use them: {blocked.join(', ')}. Allow their provider in the settings of that team.</span>}
+            {blocked.length > 0 && <span className="muted small">Not here because the team {payer.team} may not use them: {blocked.join(', ')}. An editor can allow their provider in the settings of that team.</span>}
           </div>
         </fieldset>
         {missing.map((m) => (
@@ -98,15 +99,17 @@ export function StartRun({ prompts, promptId, versions, pack, estimate, models, 
           </p>
         ))}
         {notAllowed.length > 0 && <p className="note warn">The gate also wants a result on {notAllowed.join(', ')}, which cannot be used right now.</p>}
+        {payer.stopped && <p className="note bad">{payer.stopped}.</p>}
+        {!payer.stopped && cost > payer.left_mc && <p className="note warn">This is more than the team has left for evals. The run would stop on the way, and can go on later.</p>}
         <FormError error={error} />
         <div className="row">
-          <button type="submit" className="primary" disabled={disabled || busy || answers === 0}>
+          <button type="submit" className="primary" disabled={disabled || busy || answers === 0 || payer.stopped !== null}>
             Start run
           </button>
           <span className="muted small">
             {disabled
               ? 'The viewer role cannot run evals.'
-              : `${answers} answers${judged ? ` and ${judged} calls to a judge` : ''}, about ${formatInr(cost)}, paid by the eval-runner team. A case that uses tools takes more than one call.`}
+              : `${answers} answers${judged ? ` and ${judged} calls to a judge` : ''}, about ${formatInr(cost)}, paid by the team ${payer.team}, which has ${formatInr(payer.left_mc)} left for evals. A case that uses tools takes more than one call.`}
           </span>
         </div>
       </form>

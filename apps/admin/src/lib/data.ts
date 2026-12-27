@@ -1,7 +1,7 @@
 /** Reads from Postgres. Writes to configuration go through @tomato/db's control functions only. */
 import 'server-only';
 import {
-  type Actor, type BalanceRow, checkEvalGate, loadCatalogue, exhausted, type GateResult, grantMc, grantTokens, insertRun, periodState, rollover, schema, toTeamConfig,
+  type Actor, type BalanceRow, checkEvalGate, defaultEvalLimitMc, loadCatalogue, exhausted, type GateResult, grantMc, grantTokens, evalBudget, evalsStopped, insertRun, payerOfDataset, periodState, PLATFORM_TEAM, rollover, schema, toTeamConfig,
 } from '@tomato/db';
 import { ApiError, type Period } from '@tomato/shared';
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt } from '@tomato/db';
@@ -93,7 +93,8 @@ export async function getTeam(id: string) {
       revoked_at: k.revokedAt?.toISOString() ?? null,
     })),
     /** What the admin configured. `balances` follows a second or two later, once the aggregator applied it. */
-    limits: limitRows.map((b) => ({ period: b.period, limit_mc: b.limitMc, limit_tokens: b.limitTokens })),
+    limits: limitRows.map((b) => ({ period: b.period, limit_mc: b.limitMc, limit_tokens: b.limitTokens, eval_limit_mc: b.evalLimitMc ?? defaultEvalLimitMc(b.limitMc) })),
+    evals: await evalBudget(db(), id),
     balances: balanceRows.map((b) => toBudgetView(b)),
   };
 }
@@ -244,10 +245,9 @@ export async function getRun(id: string) {
 }
 export type RunDetail = NonNullable<Awaited<ReturnType<typeof getRun>>>;
 
-/** Runs are paid by this team, so a run can only use what the team may use. */
-const EVAL_TEAM = 'team_eval_runner';
-export async function evalModels(): Promise<{ usable: string[]; blocked: string[] }> {
-  const [catalogue, [team]] = await Promise.all([loadCatalogue(db()), db().select({ allowed: teams.allowedProviders }).from(teams).where(eq(teams.id, EVAL_TEAM))]);
+/** The team that owns the pack pays, and its prompt goes to these companies, so its list counts. */
+export async function evalModels(payer: string | null): Promise<{ usable: string[]; blocked: string[] }> {
+  const [catalogue, [team]] = await Promise.all([loadCatalogue(db()), db().select({ allowed: teams.allowedProviders }).from(teams).where(eq(teams.id, payer ?? PLATFORM_TEAM))]);
   const may = (provider: string) => catalogue.mayUse(team?.allowed ?? null, provider);
   return { usable: catalogue.policyModels.filter((m) => may(m.provider)).map((m) => m.id), blocked: catalogue.policyModels.filter((m) => !may(m.provider)).map((m) => m.id) };
 }
@@ -261,13 +261,17 @@ export async function startRun(
     db().select({ v: promptVersions.version }).from(promptVersions).where(eq(promptVersions.promptId, input.prompt_id)),
     db().select({ id: prompts.id }).from(prompts).where(eq(prompts.id, input.prompt_id)),
   ]);
-  const { blocked } = await evalModels();
-  const refused = input.models.filter((m) => blocked.includes(m));
-  if (refused.length) throw new ApiError('invalid_request', `The eval-runner team may not use ${refused.join(', ')}. Allow the provider in the settings of that team`, { param: 'models' });
   if (!prompt.length) throw new ApiError('prompt_not_found', 'No prompt with that id');
   // Without a dataset the prompt's own pack is used. A run on another one is allowed, but never opens the gate.
   const datasetId = input.dataset_id ?? own[0]?.id;
   if (!datasetId) throw new ApiError('invalid_request', 'This prompt has no eval pack yet. Import one first', { param: 'prompt_id' });
+  const payer = await evalBudget(db(), await payerOfDataset(db(), datasetId));
+  if (!payer) throw new ApiError('invalid_request', 'The team that owns this eval pack does not exist any more, so nobody can pay for the run');
+  const { blocked } = await evalModels(payer.team_id);
+  const refused = input.models.filter((m) => blocked.includes(m));
+  if (refused.length) throw new ApiError('invalid_request', `The team "${payer.team}" may not use ${refused.join(', ')}. Allow the provider in the settings of that team`, { param: 'models' });
+  const why = evalsStopped(payer);
+  if (why) throw new ApiError('budget_exceeded', why);
   const missing = input.versions.filter((v) => !known.some((k) => k.v === v));
   if (missing.length) throw new ApiError('invalid_request', `Version ${missing.join(', ')} does not exist`, { param: 'versions' });
 
@@ -277,6 +281,28 @@ export async function startRun(
     await tx.insert(auditLog).values({ actor: actor.name, action: 'eval.start', target: run.id, after: { ...input, dataset_id: datasetId, total: run.total } });
     return run.id;
   });
+  await queueRun(id);
+  return id;
+}
+
+/** A run that stopped, for example because the money for evals was used up, goes on with the cases that are left. */
+export async function continueRun(id: string, actor: Actor): Promise<void> {
+  const [run] = await db().select({ status: evalRuns.status, datasetId: evalRuns.datasetId }).from(evalRuns).where(eq(evalRuns.id, id));
+  if (!run) throw new ApiError('not_found', `No eval run with id ${id}`);
+  if (run.status !== 'failed') throw new ApiError('conflict', 'Only a run that stopped can go on');
+  const payer = await evalBudget(db(), await payerOfDataset(db(), run.datasetId));
+  const why = payer && evalsStopped(payer);
+  if (why) throw new ApiError('budget_exceeded', why);
+  await db().transaction(async (tx) => {
+    await tx.update(evalRuns).set({ status: 'queued', error: null, finishedAt: null }).where(eq(evalRuns.id, id));
+    await tx.insert(auditLog).values({ actor: actor.name, action: 'eval.continue', target: id });
+  });
+  // The old job still has this id.
+  await evalQueue().remove(id).catch(() => {});
+  await queueRun(id);
+}
+
+async function queueRun(id: string): Promise<void> {
   try {
     await evalQueue().add('run', { run_id: id }, { jobId: id });
   } catch {
@@ -284,7 +310,6 @@ export async function startRun(
     await db().update(evalRuns).set({ status: 'failed', error, finishedAt: new Date() }).where(eq(evalRuns.id, id));
     throw new ApiError('service_unavailable', error);
   }
-  return id;
 }
 
 // ---------- audit ----------

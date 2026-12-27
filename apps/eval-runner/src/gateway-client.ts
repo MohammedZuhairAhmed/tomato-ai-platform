@@ -27,6 +27,8 @@ const CALL_TIMEOUT_MS = 60_000;
 export class GatewayClient {
   /** Refreshed at the start of a run, so that models from the admin app are known. */
   catalogue: Catalogue = BUILT_IN;
+  /** The team that pays for the run, and its list of providers. Null in tests: then the caller pays. */
+  payer: { id: string; allowed: string[] | null } | null = null;
   private readonly url: string;
   private readonly apiKey: string;
   private readonly backoffMs: number;
@@ -69,6 +71,7 @@ export class GatewayClient {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${this.apiKey}`,
+          ...(this.payer && { 'x-tomato-bill-team': this.payer.id }),
           traceparent: `00-${trace.traceId}-${trace.parentSpanId}-01`,
         },
         body: JSON.stringify(request),

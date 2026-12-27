@@ -5,7 +5,7 @@ import { metrics } from './metrics.ts';
 import { catalogueOf, type Services } from './services.ts';
 import { settings } from './settings.ts';
 import { admit, estimateTokens } from './steps/admit.ts';
-import { authenticate } from './steps/auth.ts';
+import { authenticate, BILL_TEAM_HEADER, choosePayer } from './steps/auth.ts';
 import { type CacheMiss, lookUp, store } from './steps/cache.ts';
 import { ClientGone, execute, type ProviderCall } from './steps/execute.ts';
 import { costMc, finalize, settleRequest } from './steps/finalize.ts';
@@ -39,10 +39,11 @@ export async function chatCompletions(request: FastifyRequest, reply: FastifyRep
     if (!s.slots.tryTake('all', settings.limits.inFlight)) throw overloaded('This gateway is at its limit.');
     slot = 'all';
     await authenticate(ctx, s, header(request, 'authorization'));
+    choosePayer(ctx, s, header(request, BILL_TEAM_HEADER));
     const teamSlot = `t:${ctx.team.id}`;
     if (!s.slots.tryTake(teamSlot, settings.limits.inFlightPerTeam)) throw overloaded(`This team already has ${settings.limits.inFlightPerTeam} requests running.`);
     try {
-      ctx.chaos = parseChaos(header(request, 'x-tomato-chaos'), catalogueOf(s).chaosProviders(ctx.team.allowed_providers));
+      ctx.chaos = parseChaos(header(request, 'x-tomato-chaos'), catalogueOf(s).chaosProviders(ctx.payer.allowed_providers));
       parseRequest(ctx, request.body);
       capOutput(ctx);
       await resolvePrompt(ctx, s);

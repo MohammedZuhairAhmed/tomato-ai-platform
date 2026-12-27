@@ -62,6 +62,8 @@ const budgetFields = {
   period: z.enum(['daily', 'monthly']),
   limit_inr: inr.nullable(),
   limit_tokens: z.number().int().min(0).max(1e12).nullable(),
+  /** The part of `limit_inr` that evals may use. */
+  eval_inr: inr.nullish(),
 };
 
 export const createTeamBody = z.strictObject({

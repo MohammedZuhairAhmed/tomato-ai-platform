@@ -6,7 +6,7 @@ import { describeChecks } from '@/components/pack-card.tsx';
 import { Promote } from '@/components/prompt-forms.tsx';
 import { RunStatus } from '@/components/run-status.tsx';
 import { Badge, Card, Empty, fmtCredits, fmtMs, fmtPct } from '@/components/ui.tsx';
-import { AutoRefresh, LocalTime } from '@/components/widgets.tsx';
+import { AutoRefresh, ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { getPrompt, getRun, type RunDetail } from '@/lib/data.ts';
 import type { PackView } from '@/lib/packs.ts';
@@ -42,6 +42,19 @@ export default async function EvalRunPage({ params, searchParams }: { params: Pr
         </div>
       </div>
       {run.error && <p className="note bad">{run.error}</p>}
+      {run.status === 'failed' && (
+        <div className="row">
+          <ConfirmAction
+            label="Continue the run"
+            title="Continue this run?"
+            text={`${run.done} of ${run.total} answers are stored and are not paid for again. Only the rest is asked.`}
+            confirm="Continue"
+            path={`/api/admin/evals/runs/${run.id}/continue`}
+            done="The run goes on"
+            disabled={role === 'viewer'}
+          />
+        </div>
+      )}
       <Summary run={run} live={prompt?.live_version ?? null}>
         {(version) =>
           prompt && (

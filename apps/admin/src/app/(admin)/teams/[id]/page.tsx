@@ -65,7 +65,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
       </div>
       <Budgets detail={detail} admin={admin} />
       <Keys detail={detail} admin={admin} />
-      <TeamPrompts teamId={team.id} />
+      <TeamPrompts teamId={team.id} evals={detail.evals} />
       {team.shadow && new Date(team.shadow.ends_at) > new Date() && (
         <p className="note">
           A <Link href={`/policies/shadow/${team.shadow.id}`}>shadow test</Link> is running: copies of {team.shadow.percent}% of this team's requests go to {team.shadow.model}, with placeholders in place of personal data, until <LocalTime at={team.shadow.ends_at} />.
@@ -108,11 +108,18 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
   );
 }
 
-async function TeamPrompts({ teamId }: { teamId: string }) {
+async function TeamPrompts({ teamId, evals }: { teamId: string; evals: TeamDetail['evals'] }) {
   const prompts = await listPrompts(teamId);
   const guards = await guardOf(prompts.map((p) => p.id));
   return (
-    <Card title="Prompts" flush>
+    <Card title="Prompts and evals" flush>
+      {evals && (
+        <p style={{ padding: '10px 14px', margin: 0 }}>
+          Evals cost this team {formatInr(evals.spent.daily)} today and {formatInr(evals.spent.monthly)} this month. The part of its budget for evals is{' '}
+          {evals.parts.map((p) => `${formatInr(p.limit_mc)} ${p.period === 'daily' ? 'a day' : 'a month'}`).join(' and ')}.{' '}
+          <span className="muted">Evals stop there, and what they do not use stays for normal requests.</span>
+        </p>
+      )}
       {prompts.length === 0 ? (
         <Empty>
           This team owns no prompt yet. <Link href="/prompts">Create one</Link>, or import an eval pack that names this team.
@@ -185,6 +192,7 @@ function Budgets({ detail, admin }: { detail: TeamDetail; admin: boolean }) {
                   </th>
                   <td className="nw">
                     {l.limit_mc === null ? <span className="muted">no ₹ limit</span> : <Money mc={l.limit_mc} />}
+                    {l.eval_limit_mc !== null && <div className="muted small">of this {formatInr(l.eval_limit_mc)} for evals</div>}
                     <div className="muted small">{l.limit_tokens === null ? 'no token limit' : `${fmtInt(l.limit_tokens)} tokens`}</div>
                     {pending && <Badge tone="info">being applied</Badge>}
                   </td>

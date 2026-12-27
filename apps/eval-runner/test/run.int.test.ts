@@ -1,10 +1,10 @@
 /** Whole runs against the fake gateway, with real Postgres and a real BullMQ queue. */
 import { randomUUID } from 'node:crypto';
-import { addCase, addRateCard, createDb, editCase, importPack, insertRun, loadPack, loadPricing, schema, SYSTEM } from '@tomato/db';
+import { addCase, addRateCard, createDb, createTeam, editCase, importPack, insertRun, loadPack, loadPricing, schema, setBudget, SYSTEM } from '@tomato/db';
 import { buildOrders, EVAL_CASES, PROMPT_V1, PROMPT_V2 } from '@tomato/db/seed';
 import { createBlockingRedis } from '@tomato/redis';
 import { TraceSender } from '@tomato/shared/telemetry';
-import { defaultRateCard, sha256 } from '@tomato/shared';
+import { defaultRateCard, periodKey, sha256 } from '@tomato/shared';
 import { Queue } from 'bullmq';
 import { count, eq } from '@tomato/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -247,6 +247,33 @@ describe('a generic pack', () => {
     expect(judge?.[0]?.content).not.toMatch(/customer|store/);
     expect(judge?.[1]?.content?.match(/<\/rubric>/g), 'a case cannot close a tag').toHaveLength(1);
     expect(gateway.requests.find((q) => q.body.prompt_id)?.body.tools).toHaveLength(2);
+  });
+
+  it('the team that owns the pack pays, and the run stops at its part for evals and can go on', async () => {
+    const teamId = `team_payer_${tag}`;
+    const packId = (await loadPack(db, id))!.dataset.id;
+    await createTeam(db, { id: teamId, name: teamId, routing: { default: 'cheapest', routes: {} }, rpm: 1, budgets: [{ period: 'monthly', limitInr: 10, limitTokens: null, evalInr: 1 }] }, SYSTEM);
+    await db.update(evalDatasets).set({ teamId }).where(eq(evalDatasets.id, packId));
+    const eventId = `evt_${tag}`;
+    try {
+      const runId = await start();
+      // The ledger says that the money is gone after the first call.
+      gateway.model = (q) => {
+        void db.insert(schema.ledgerEntries).values({ eventId, teamId, kind: 'usage', purpose: 'eval', amountMc: -1_000_000, periodKey: periodKey('daily', Date.now()), ts: new Date() }).onConflictDoNothing().then(() => {});
+        return generic(q);
+      };
+      gateway.requests.length = 0;
+      await expect(executeRun({ ...deps, concurrency: 1 }, runId, never)).rejects.toThrow(/has used ₹1\.00 of the ₹1\.00 of its monthly budget that is for evals/);
+      expect(gateway.requests.every((q) => q.headers['x-tomato-bill-team'] === teamId)).toBe(true);
+      const kept = (await load(runId))!.done;
+      expect(kept).toBeGreaterThan(0);
+      expect(kept).toBeLessThan(4);
+      await setBudget(db, teamId, { period: 'monthly', limitInr: 10, limitTokens: null, evalInr: 5 }, SYSTEM);
+      expect(await executeRun(deps, runId, never)).toBe('done');
+      expect(await load(runId)).toMatchObject({ done: 4, total: 4 });
+    } finally {
+      await db.update(evalDatasets).set({ teamId: null }).where(eq(evalDatasets.id, packId));
+    }
   });
 
   it('an edit during a run changes nothing in it', async () => {

@@ -35,9 +35,21 @@ const RESPONSE_FORMAT = {
   },
 };
 
-/** A model should not grade itself or its own family, so the judge comes from the other provider. */
-export const judgeModelFor = (candidate: string, catalogue: Catalogue = BUILT_IN): string =>
-  catalogue.find(candidate)?.provider === 'openai' ? 'claude-haiku-5-5' : 'gpt-6-luna';
+/**
+ * A model should not grade itself or its own family, so the judge comes from another provider. It has to be one
+ * that the paying team may use, because the team's cases are sent there. If only the candidate's own provider is
+ * left, it is used, and the result says so.
+ */
+export function judgeModelFor(candidate: string, catalogue: Catalogue = BUILT_IN, allowed: string[] | null = null): { model: string; sameProvider: boolean } {
+  const own = catalogue.find(candidate)?.provider;
+  const usual = own === 'openai' ? ['claude-haiku-5-5', 'gpt-6-luna'] : ['gpt-6-luna', 'claude-haiku-5-5'];
+  const usable = [...usual, ...catalogue.policyModels.map((m) => m.id)].filter((id) => {
+    const provider = catalogue.find(id)?.provider;
+    return provider !== undefined && catalogue.mayUse(allowed, provider);
+  });
+  const model = usable.find((id) => catalogue.find(id)?.provider !== own) ?? usable[0] ?? candidate;
+  return { model, sameProvider: catalogue.find(model)?.provider === own };
+}
 
 /** A case cannot close its own tag and go on as somebody else. */
 const inside = (text: string): string => text.replaceAll('</', '<\\/');
@@ -48,8 +60,8 @@ export async function judge(
   trace: { traceId: string; parentSpanId: string },
   signal: AbortSignal,
 ): Promise<Score> {
-  const model = judgeModelFor(input.candidate, client.catalogue);
-  const label = `${model}, ${input.prompt.label}`;
+  const { model, sameProvider } = judgeModelFor(input.candidate, client.catalogue, client.payer?.allowed ?? null);
+  const label = `${model}, ${input.prompt.label}${sameProvider ? ', from the same company as the answer because the team may use no other' : ''}`;
   const conversation = input.messages.map((m) => `${m.role}: ${m.content}`).join('\n');
   const calls = input.calls.map((c) => `${c.name}(${JSON.stringify(c.args)}) -> ${JSON.stringify(c.result)}`).join('\n') || 'none';
   try {

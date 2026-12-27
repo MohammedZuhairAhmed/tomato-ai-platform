@@ -11,6 +11,7 @@ import {
 import { cleanUrl } from '@tomato/shared/address';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db, Executor, Tx } from './client.ts';
+import { defaultEvalLimitMc } from './eval-budget.ts';
 import { checkEvalGate, startAutoRun } from './packs.ts';
 import {
   type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, ledgerEntries, platformSettings, type PolicyRow, type PromptRow, prompts, promptEvents,
@@ -133,6 +134,21 @@ export interface BudgetInput {
   period: Period;
   limitInr: number | null;
   limitTokens: number | null;
+  /** The part of `limitInr` that evals may use. Left out: a tenth for a new budget, otherwise it stays, but never above the limit. */
+  evalInr?: number | null | undefined;
+}
+
+/** What to store as the part for evals. A part that is asked for and too large is refused, not cut. */
+function evalPartOf(input: BudgetInput, limitMc: number | null, before?: { limitMc: number | null; evalLimitMc: number | null }): number | null {
+  if (input.evalInr != null) {
+    if (limitMc === null) throw new ApiError('invalid_request', 'Without a limit in rupees there is no part for evals', { param: 'eval_inr' });
+    const mc = inrToMc(input.evalInr);
+    if (!(input.evalInr >= 0) || mc > limitMc) throw new ApiError('invalid_request', 'The part for evals must be between 0 and the budget', { param: 'eval_inr' });
+    return mc;
+  }
+  if (limitMc === null) return null;
+  const kept = before && before.limitMc !== null ? (before.evalLimitMc ?? defaultEvalLimitMc(before.limitMc)) : defaultEvalLimitMc(limitMc);
+  return Math.min(kept ?? 0, limitMc);
 }
 
 export interface CreateTeamInput {
@@ -195,7 +211,8 @@ export async function createTeam(
       const b = input.budgets?.find((x) => x.period === period);
       const limitMc = b?.limitInr == null ? null : inrToMc(b.limitInr);
       const limitTokens = b?.limitTokens ?? null;
-      await tx.insert(budgets).values({ teamId: team.id, period, limitMc, limitTokens });
+      const evalLimitMc = input.createdViaEvalHook ? (limitMc === null ? null : 0) : evalPartOf(b ?? { period, limitInr: null, limitTokens: null }, limitMc);
+      await tx.insert(budgets).values({ teamId: team.id, period, limitMc, limitTokens, evalLimitMc });
       await tx
         .insert(balances)
         .values({ teamId: team.id, period, periodKey: periodKey(period, now), limitMc, limitTokens });
@@ -429,10 +446,11 @@ export async function setBudget(db: Db, teamId: string, input: BudgetInput, acto
     const limitTokens = input.limitTokens === null ? null : Math.round(input.limitTokens);
     const where = and(eq(budgets.teamId, teamId), eq(budgets.period, input.period));
     const [before] = await tx.select().from(budgets).where(where);
+    const evalLimitMc = evalPartOf(input, limitMc, before);
     await tx
       .insert(budgets)
-      .values({ teamId, period: input.period, limitMc, limitTokens })
-      .onConflictDoUpdate({ target: [budgets.teamId, budgets.period], set: { limitMc, limitTokens } });
+      .values({ teamId, period: input.period, limitMc, limitTokens, evalLimitMc })
+      .onConflictDoUpdate({ target: [budgets.teamId, budgets.period], set: { limitMc, limitTokens, evalLimitMc } });
     const command: BudgetCommand = {
       schema_version: 1,
       kind: 'limit_change',
@@ -445,7 +463,7 @@ export async function setBudget(db: Db, teamId: string, input: BudgetInput, acto
       actor: actor.name,
     };
     await outbox(tx, TOPICS.usage, teamId, command);
-    await audit(tx, actor, 'budget.set', teamId, { before, after: { period: input.period, limitMc, limitTokens }, reason: reason ?? '' });
+    await audit(tx, actor, 'budget.set', teamId, { before, after: { period: input.period, limitMc, limitTokens, evalLimitMc }, reason: reason ?? '' });
   });
 }
 

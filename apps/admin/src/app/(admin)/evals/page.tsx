@@ -6,18 +6,19 @@ import { Card, Empty, fmtPct } from '@/components/ui.tsx';
 import { AutoRefresh, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { evalModels, getPrompt, listPrompts, listRuns } from '@/lib/data.ts';
-import { estimateRun, getPack } from '@/lib/packs.ts';
+import { estimateRun, getPack, payerOf } from '@/lib/packs.ts';
 
 export const metadata: Metadata = { title: 'Evals' };
 
 export default async function EvalsPage({ searchParams }: { searchParams: Promise<{ prompt?: string }> }) {
   const { role } = await requireUser();
-  const [runs, prompts, models] = await Promise.all([listRuns(), listPrompts(), evalModels()]);
+  const [runs, prompts] = await Promise.all([listRuns(), listPrompts()]);
   const wanted = (await searchParams).prompt;
   const selected = prompts.find((p) => p.id === wanted) ?? prompts.find((p) => p.critical) ?? prompts[0];
   const detail = selected ? await getPrompt(selected.id) : null;
   const versions = detail?.versions.slice(0, 8) ?? [];
   const pack = detail ? await getPack(detail.id) : null;
+  const [models, payer] = await Promise.all([evalModels(detail?.team_id ?? null), payerOf(detail?.team_id ?? null)]);
   const estimate = pack ? await estimateRun(pack, versions, models.usable) : null;
   return (
     <>
@@ -35,6 +36,7 @@ export default async function EvalsPage({ searchParams }: { searchParams: Promis
           estimate={estimate}
           models={models.usable}
           blocked={models.blocked}
+          payer={payer}
           disabled={role === 'viewer'}
         />
       ) : (

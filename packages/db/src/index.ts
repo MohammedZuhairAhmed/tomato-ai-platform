@@ -1,6 +1,7 @@
 export * from './balance.ts';
 export * from './client.ts';
 export * from './control.ts';
+export * from './eval-budget.ts';
 export * from './ledger.ts';
 export * from './packs.ts';
 export * from './password.ts';

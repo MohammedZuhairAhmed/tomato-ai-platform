@@ -72,6 +72,8 @@ export const budgets = pgTable(
     period: text('period').$type<'daily' | 'monthly'>().notNull(),
     limitMc: big('limit_mc'),
     limitTokens: big('limit_tokens'),
+    /** How much of `limitMc` evals may use. A ceiling for evals, not money that is set aside. Null: a tenth of the limit. */
+    evalLimitMc: big('eval_limit_mc'),
   },
   (t) => [primaryKey({ columns: [t.teamId, t.period] })],
 );
@@ -96,6 +98,8 @@ export const ledgerEntries = pgTable(
     pricingVersion: text('pricing_version'),
     traceId: text('trace_id'),
     actor: text('actor'),
+    /** `eval` for a call that the eval runner made for this team. */
+    purpose: text('purpose').$type<'eval' | null>(),
     detail: jsonb('detail').$type<Record<string, unknown>>(),
     ts: at('ts').notNull(),
     recordedAt: at('recorded_at').notNull().defaultNow(),
@@ -104,6 +108,7 @@ export const ledgerEntries = pgTable(
     primaryKey({ columns: [t.eventId, t.line] }),
     index('ledger_team_ts_idx').on(t.teamId, t.ts),
     index('ledger_ts_idx').on(t.ts),
+    index('ledger_eval_idx').on(t.teamId, t.periodKey).where(sql`${t.purpose} = 'eval'`),
   ],
 );
 
