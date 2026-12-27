@@ -42,6 +42,7 @@
 - **`must_match` takes plain words.** A dot is a dot. A pattern has to be asked for with `{"pattern": "..."}`.
 - **The part for evals is checked by the runner, the budget by the gateway.** A run can pass its part by what is under way. It cannot pass the team's budget by more than any other request could.
 - **Lowering a budget lowers the part for evals with it,** if it would be larger. A part that somebody names and that is too large is refused.
+- **A model is told what a placeholder is.** Without a word about it, models took `[PHONE_1]` for a template that nobody had filled in and said so, to a customer who had typed a real number and saw it again in the answer. The note is added only when something was replaced, after the instructions of the caller.
 - **The dashboard shows money by who paid and everything else by who called.** A team that only paid for evals has a row with no requests. What the platform pays for itself (embeddings of the cache, shadow traffic, checks of providers and keys) belongs to no request and no team, so it has a row of its own from the ledger. Teams plus that row are the total bill.
 - **A deleted eval pack keeps its row,** and a new import for the same prompt continues its revision numbers.
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.

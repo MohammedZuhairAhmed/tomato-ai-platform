@@ -1,4 +1,5 @@
 import type { ShadowCopy, TraceSpan } from '@tomato/analytics';
+import { PLACEHOLDER_NOTE } from '@tomato/shared';
 import { formatInr } from '@tomato/shared/money';
 
 export type Turn =
@@ -32,6 +33,8 @@ const messagesOf = (s: TraceSpan): Message[] | null => {
   const v = s.service === 'gateway' && s.input ? parse(s.input) : null;
   return Array.isArray(v) ? (v as Message[]) : null;
 };
+/** Without the note about hidden details: the gateway adds it once the first detail turns up, maybe in the middle of a conversation. */
+const said = (s: TraceSpan): Message[] => (messagesOf(s) ?? []).filter((m) => !(m.role === 'system' && m.content?.startsWith(PLACEHOLDER_NOTE)));
 const key = (m: Message): string => JSON.stringify([m.role, m.content || '', (m.tool_calls ?? []).map((c) => [c.name, c.arguments])]);
 
 /** The messages of one model call and its answer. Null for a span that is no model call or has no text. */
@@ -64,9 +67,9 @@ export function withTools(spans: TraceSpan[]): TreeSpan[] {
     const answer = answerOf(s.output);
     if (!answer?.tool_calls?.length) continue;
     const end = s.start_ms + s.duration_ms;
-    const so_far = [...(messagesOf(s) ?? []), answer].map(key);
+    const so_far = [...said(s), answer].map(key);
     const next = calls.find((c) => {
-      const m = messagesOf(c) ?? [];
+      const m = said(c);
       return c.start_ms >= end - SKEW_MS && m.length > so_far.length && so_far.every((k, i) => k === key(m[i] as Message));
     });
     const until = next ? next.start_ms : Number.POSITIVE_INFINITY;
@@ -76,7 +79,7 @@ export function withTools(spans: TraceSpan[]): TreeSpan[] {
         own.add(sent.span_id);
         continue;
       }
-      const result = next && messagesOf(next)?.[so_far.length + i];
+      const result = next && said(next)[so_far.length + i];
       const back = next && result?.role === 'tool';
       added.push({
         span_id: `${s.span_id}/tool/${i}`,

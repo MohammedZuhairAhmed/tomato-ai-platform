@@ -81,9 +81,21 @@ describe('guardrails before the provider', () => {
     guardrailsIn(c, services());
     const sent = JSON.stringify(c.req);
     for (const raw of ['help@tomato', '9876543210', 'ABCPE1234F', '2345 6789 0123']) expect(sent).not.toContain(raw);
-    expect(JSON.parse(c.req.messages[2]?.tool_calls?.[0]?.function.arguments as string)).toEqual({ phone: '[PHONE_1]' });
-    expect(JSON.parse(c.req.messages[3]?.content as string)).toEqual({ pan: '[PAN_1]', aadhaar: '[AADHAAR_1]' });
+    expect(JSON.parse(c.req.messages.find((m) => m.tool_calls)?.tool_calls?.[0]?.function.arguments as string)).toEqual({ phone: '[PHONE_1]' });
+    expect(JSON.parse(c.req.messages.find((m) => m.role === 'tool')?.content as string)).toEqual({ pan: '[PAN_1]', aadhaar: '[AADHAAR_1]' });
     expect(c.redaction.counts).toEqual({ EMAIL: 1, PHONE: 2, PAN: 1, AADHAAR: 1 });
+  });
+  it('tells the model what a placeholder is, after the instructions of the caller, and only when there is one', () => {
+    const run = (messages: object[]) => {
+      const c = context(chat('', { messages } as never));
+      guardrailsIn(c, services());
+      return c.req.messages;
+    };
+    const [rules, note, question] = run([{ role: 'system', content: 'Be kind.' }, { role: 'user', content: 'Call 9876543210, not ravi@example.com' }]);
+    expect([rules?.content, question?.content]).toEqual(['Be kind.', 'Call [PHONE_1], not [EMAIL_1]']);
+    expect(note).toMatchObject({ role: 'system', content: expect.stringContaining('such as [PHONE_1], [EMAIL_1] stands for the real value') });
+    expect(JSON.stringify(note)).not.toMatch(/9876543210|ravi/);
+    expect(run([{ role: 'user', content: 'How do I cook rice?' }])).toEqual([{ role: 'user', content: 'How do I cook rice?' }]);
   });
   it('blocks a topic in the message or in a prompt variable, after cleaning the trace', () => {
     const blocked = team({ blocked_topics: ['politics'] });

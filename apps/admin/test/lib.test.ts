@@ -1,4 +1,5 @@
 import type { TraceSpan } from '@tomato/analytics';
+import { placeholderNote } from '@tomato/shared';
 import { describe, expect, it } from 'vitest';
 import { niceTicks } from '../src/components/ticks.ts';
 import { abTests } from '../src/lib/ab-tests.ts';
@@ -108,6 +109,11 @@ describe('tools in the span tree', () => {
     const a = span('a', 1000, [ask], JSON.stringify({ content: null, tool_calls: both }));
     const b = span('b', 1500, [ask, { role: 'assistant', content: null, tool_calls: both }, { role: 'tool', content: 'one' }, { role: 'tool', content: 'two' }], 'Done.');
     expect(withTools([a, b]).filter((s) => s.tool).map((s) => [s.name, s.output])).toEqual([['get_order', 'one'], ['get_menu', 'two']]);
+  });
+  it('is found also when the gateway began to hide details in between', () => {
+    const note = { role: 'system', content: placeholderNote(['[PHONE_1]']) };
+    const b = span('b', 1500, [note, ask, { role: 'assistant', content: '', tool_calls: asks('get_order') }, { role: 'tool', content: '{"phone":"[PHONE_1]"}' }], 'Done.');
+    expect(withTools([first, b])[1]).toMatchObject({ name: 'get_order', pending: false, output: '{"phone":"[PHONE_1]"}' });
   });
   it('a shadow copy stands after its request, beside it and not in it', () => {
     const copy = { test_id: 'shadow_1', span_id: 'a', shadow_provider: 'openai', shadow_model: 'm', outcome: 'ok', reason: '', shadow_ms: 300, shadow_cost_mc: 1000, shadow_tokens_in: 5, shadow_tokens_out: 7, start_ms: 1101, answer: 'Hi' };
