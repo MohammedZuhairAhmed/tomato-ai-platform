@@ -10,7 +10,8 @@ export const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 
 // URLs are relative, so the page also works behind a path prefix.
-export const renderPage = (samples: Sample[], maxLength: number): string => `<!doctype html>
+/** `version` changes with the files, so that a browser never shows a new page with the style of the old one. */
+export const renderPage = (samples: Sample[], maxLength: number, version = ''): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -18,7 +19,7 @@ export const renderPage = (samples: Sample[], maxLength: number): string => `<!d
 <meta name="color-scheme" content="light dark">
 <title>Tomato refund assistant</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="public/style.css">
+<link rel="stylesheet" href="public/style.css?v=${esc(version)}">
 </head>
 <body>
 <header>
@@ -33,7 +34,7 @@ export const renderPage = (samples: Sample[], maxLength: number): string => `<!d
     <h2>Ask about an order</h2>
     <p>Every model call goes through the gateway. Under each answer you see who served it and its trace.</p>
     <div class="samples">
-      ${samples.map((s) => `<button type="button" class="sample" data-text="${esc(s.text)}"><strong>${esc(s.label)}</strong><span>${esc(s.text)}</span><small>Right answer: ${esc(s.expected)}</small></button>`).join('\n      ')}
+      ${samples.map((s) => `<button type="button" class="sample" data-text="${esc(s.text)}"><strong>${esc(s.label)}</strong><span>${esc(s.text)}</span><small><b>Right answer:</b> ${esc(s.expected)}</small></button>`).join('\n      ')}
     </div>
   </section>
 </main>
@@ -42,6 +43,6 @@ export const renderPage = (samples: Sample[], maxLength: number): string => `<!d
   <textarea id="input" rows="1" maxlength="${maxLength}" placeholder="Write a message" required></textarea>
   <button id="send" type="submit">Send</button>
 </form>
-<script src="public/app.js" type="module"></script>
+<script src="public/app.js?v=${esc(version)}" type="module"></script>
 </body>
 </html>`;

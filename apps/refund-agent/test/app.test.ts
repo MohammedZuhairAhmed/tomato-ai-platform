@@ -41,6 +41,7 @@ describe('renderPage', () => {
     expect(html).not.toContain('<script>alert');
     expect(html).not.toContain('<b>x</b>');
     expect(html).toContain('data-text="&quot;&gt;&lt;script&gt;');
+    expect(renderPage([], 100, 'ab12')).toContain('public/style.css?v=ab12');
   });
 });
 
