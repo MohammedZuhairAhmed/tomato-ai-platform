@@ -1,7 +1,8 @@
 # Test report
 
-Thirteen rounds of testing:
+Fourteen rounds of testing:
 
+- **27 December 2026, on a Mac with Docker and on GitHub.** Eval packs for every team, who pays for evals, and the login for graders. Section "Eval packs".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Everything of that day in one release. Section "Release of 27 December".
 - **27 December 2026, on a Mac with Docker and on GitHub.** A/B routing and shadow traffic. Section "A/B routing and shadow traffic".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Custom policies, sealed key pools and providers from the admin app. Section "Policies, key pools and providers".
@@ -15,6 +16,27 @@ Thirteen rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## Eval packs, 27 December 2026
+
+Eval packs, the gate that uses them, the pages for it, the team `support` as a second example, evals paid by the team that owns them, and an editor login. **The provider stand-in answered everything. No run on a real model has been made with an eval pack, so there is no accuracy of a real model here.**
+
+| Checked | Result |
+|---|---|
+| Unit, integration, end to end, failures | 642, 210, 230 and 12, all passed |
+| `scripts/smoke.sh`, CI on GitHub | 22 of 22, all jobs green |
+| Upgrade from `342c5a1` with traffic, one gateway at a time as in `deploy.sh`, once | 416 of 416 requests got a 200. An eval run from before the upgrade is still shown, and still opens the gate |
+| An editor, a new team, a new prompt, one file with tools, no change to code and no restart | A bad version was refused with the name of the failed case, a good one went live on both gateways |
+| Two teams with different packs | A run of one never opened the gate of the other. One new case that must pass closed it until the next run |
+| Weaker as an editor | 403 for all six ways: remove or change a case, take a mark away, lower the limit, remove a model, switch the gate off. An admin needs a reason |
+| An edit during a run, and a restart of both gateways and the eval runner in the middle of one | The run asked what it had started with. 96 of 96 cases, each once, no error |
+| Money | Every call of a run, judge included, was in the ledger of the paying team with the exact amount. Its limit of one request a minute was untouched. Evals stopped at their part while normal requests went on, and the run could continue |
+| The header that names the payer, from another key | 403, nothing sent to a provider, nobody charged |
+| In a browser, as the editor on the local system | Prompt, start of a run, run, team and dashboard opened and read. The import dialog showed the changes, refused a weaker pack and asked about a phone number. Every row of "Check it in ten minutes" was tried here, and those with `curl` on the live site too |
+
+**Found on the way:** a team that had been made less than a second or two before could not pay yet, because a gateway hears of new teams over Kafka. Every case of such a run was an error. The gateway now reads an unknown payer from Postgres once, as it already did for unknown keys.
+
+**Known limit:** the ledger is 1 to 2 seconds behind. With the stand-in, 80 calls finish in less than that, so a small part for evals can be passed by a whole small run. A real model is slower.
 
 ## Release of 27 December
 
@@ -405,7 +427,8 @@ One Linux machine with 4 cores, no Docker: Postgres and Redis as normal programs
 | What | Why it matters | How to close it |
 |---|---|---|
 | **The real bill** | Our tokens and rupees come from the providers' answers. Nobody has compared them with the usage pages, and the list prices were read on 23 December | Compare one day on both usage pages |
-| **The admin pages in a browser** | Pages were fetched and their content checked. Nobody has looked at them | Click through once |
+| **The admin pages in a browser** | Pages were fetched and their content checked. The ones for prompts, evals, teams, policies and the dashboard were also looked at on 27 December. Nobody has looked at the rest | Click through once |
+| **An eval pack on real models** | The accuracy of `ticket-triage` is only known for the stand-in, which was written for it. The part of the budgets for evals rests on list prices | One run after the switch to real models |
 | **More than an hour of load, and load on more than one computer** | The longest run was an hour at 36 requests a second. Everything shared one computer | `MINUTES=600 pnpm load soak`, and a cluster with several nodes |
 | **Kubernetes on more than one node, `infra/k8s/production`** | One node cannot show how pods spread, or a node that fails | A test cluster |
 | **Going back after a bad release, and restoring a backup, on AWS** | Going back ran only against stand-ins, the restore not at all | Deploy a commit that fails its checks; restore into a second database |
