@@ -3,6 +3,7 @@ import { lastUserText } from './brain-types.ts';
 import { type Pick, generate } from './generate.ts';
 import { type Json, isObject, parseJson } from './json.ts';
 import { CHECK_FIRST, type Decision, isRefundAgent, mustCheckFirst, refundStep, thresholdOf } from './refund.ts';
+import { isTriage, triage } from './triage.ts';
 import { contentWords, hash, overlap, stem, withoutContactDetails, words } from './text.ts';
 
 export { CHECK_FIRST };
@@ -15,6 +16,7 @@ export function answer(ask: Ask): Answer {
 
 function think(ask: Ask): Answer {
   if (ask.system.includes('You are grading')) return grade(ask);
+  if (isTriage(ask) && ask.tools.length === 0 && !ask.schema) return { text: triage(ask), toolCalls: [] };
 
   let decision: Decision | undefined;
   let plain: string | undefined;

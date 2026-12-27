@@ -7,7 +7,7 @@ import { count, eq, sql } from '@tomato/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runMigrations } from '../../../packages/db/src/migrate.ts';
 
-const { adminUsers, budgets, demoOrders, demoRefunds, evalCases, evalRuns, prompts, promptVersions, teams } = schema;
+const { adminUsers, budgets, demoOrders, demoRefunds, evalCases, evalDatasets, evalRuns, prompts, promptVersions, teams } = schema;
 const original = envStr('DATABASE_URL');
 const name = `seed_test_${randomUUID().slice(0, 8)}`;
 const admin = createDb({ max: 1 });
@@ -29,6 +29,8 @@ afterAll(async () => {
   await admin.pool.end();
 });
 
+const casesOf = async (id: string) => (await test.db.select({ n: count() }).from(evalCases).where(eq(evalCases.datasetId, id)))[0]?.n;
+
 describe('seed', () => {
   it('fills an empty database and prints each generated key once', async () => {
     const lines: string[] = [];
@@ -41,7 +43,12 @@ describe('seed', () => {
     expect((await test.db.select().from(adminUsers)).map((u) => u.role)).toEqual(['admin']);
     expect(lines.join('\n')).toContain('SEED_EDITOR_PASSWORD is not set');
     expect((await test.db.select().from(prompts))[0]).toMatchObject({ name: 'refund-resolution', liveVersion: 1, critical: true });
-    expect((await test.db.select({ n: count() }).from(evalCases))[0]?.n).toBe(24);
+    expect(await casesOf('dataset_refund_queries')).toBe(24);
+    const [triage] = await test.db.select().from(prompts).where(eq(prompts.name, 'ticket-triage'));
+    expect(triage).toMatchObject({ liveVersion: 1, critical: true, teamId: 'team_support' });
+    const [pack] = await test.db.select().from(evalDatasets).where(eq(evalDatasets.promptId, triage!.id));
+    expect(pack).toMatchObject({ kind: 'generic', revision: 1, teamId: 'team_support', autoRun: true });
+    expect(await casesOf(pack!.id)).toBe(12);
     expect((await test.db.select({ n: count() }).from(evalRuns))[0]?.n).toBe(0);
   });
 
@@ -59,8 +66,8 @@ describe('seed', () => {
     expect(lines.join('\n')).not.toContain('tmt_');
     expect((await db.select().from(teams).where(eq(teams.id, 'team_search')))[0]).toMatchObject({ rpm: 7, blockedTopics: ['politics'] });
     expect((await db.select().from(budgets).where(eq(budgets.teamId, 'team_marketing'))).find((b) => b.period === 'monthly')?.limitMc).toBe(42_000_000);
-    expect((await db.select({ n: count() }).from(evalCases))[0]?.n).toBe(23);
-    expect((await db.select({ n: count() }).from(promptVersions))[0]?.n).toBe(2);
+    expect(await casesOf('dataset_refund_queries')).toBe(23);
+    expect((await db.select({ n: count() }).from(promptVersions))[0]?.n, 'two of each prompt').toBe(4);
     const days = async (id: string) => (Date.now() - ((await db.select().from(demoOrders).where(eq(demoOrders.id, id)))[0]?.deliveredAt?.getTime() ?? 0)) / 86_400_000;
     expect(Math.floor(await days('ORD-48227'))).toBe(1);
     expect(Math.floor(await days('ORD-48213'))).toBe(100);

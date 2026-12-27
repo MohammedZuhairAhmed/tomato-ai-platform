@@ -55,6 +55,8 @@ Same input, same answer. Only ids and timestamps change.
 - **JSON schema:** the smallest value that fits the schema (required fields only). Enums take the value the message is about.
   `[[bad-json-once]]` breaks the JSON until a later message complains about validation, `[[bad-json-always]]` always.
   On Sonnet a broken answer has the stop reason `schema_enforcement_failed`, on Haiku and OpenAI it looks normal.
+- **Sorting messages**, when the system prompt names `"category"` and `"urgency"`: careful answers when the prompt also
+  lists the values (`category is one of:`), and the answers of a hasty first draft without the list (`src/triage.ts`).
 - **Refund agent**, when all four refund tools are offered: finds `ORD-xxxxx` (or asks for it), calls `get_order`,
   then `check_refund_eligibility`, then follows the tool results: refund the amount on record, refuse with the reason, or
   hand over to a person. Even order numbers ask for the first two at once (unless parallel calls are off).
