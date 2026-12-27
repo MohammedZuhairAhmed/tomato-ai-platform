@@ -12,6 +12,16 @@ export const StartShadow = ({ choices, disabled }: { choices: ShadowChoices; dis
   </Dialog>
 );
 
+const DURATIONS = [
+  [0.25, '15 minutes'],
+  [0.5, '30 minutes'],
+  [1, '1 hour'],
+  [6, '6 hours'],
+  [24, '1 day'],
+  [72, '3 days'],
+  [168, '1 week'],
+] as const;
+
 function StartShadowForm({ choices, close }: { choices: ShadowChoices; close: () => void }) {
   const { send, busy, error } = useSend();
   const router = useRouter();
@@ -36,7 +46,7 @@ function StartShadowForm({ choices, close }: { choices: ShadowChoices; close: ()
       }}
     >
       <h2>New shadow test</h2>
-      <p className="muted">After a caller has got its answer, a copy of the request goes to a second model. Nobody sees that answer, it is only measured. The platform pays for it, not the team.</p>
+      <p className="muted">Customers get their normal answer. Afterwards a copy of the question goes to the model you want to try, only to measure it. Customers never see that answer, and the platform pays for it.</p>
       <div className="fields">
         <label className="field">
           <span>Team</span>
@@ -61,17 +71,22 @@ function StartShadowForm({ choices, close }: { choices: ShadowChoices; close: ()
       </div>
       <div className="fields">
         <label className="field">
-          <span>Share of requests in percent</span>
+          <span>Share, percent</span>
           <WholeNumber value={percent} min={1} max={100} onChange={setPercent} />
         </label>
         <label className="field">
-          <span>Daily limit ₹</span>
+          <span>Daily limit, ₹</span>
           <input name="limit" type="number" min={0.01} max={10000} step="0.01" defaultValue={20} required />
         </label>
         <label className="field">
-          <span>Ends after (hours)</span>
-          <input name="hours" type="number" min={0.25} max={168} step={0.25} defaultValue={24} required />
-          <span className="muted small">0.25 is 15 minutes, 168 is a week</span>
+          <span>Runs for</span>
+          <select name="hours" defaultValue={24}>
+            {DURATIONS.map(([hours, label]) => (
+              <option key={hours} value={hours}>
+                {label}
+              </option>
+            ))}
+          </select>
         </label>
       </div>
       {model && <Estimate teamId={teamId} model={model.id} percent={percent} />}
@@ -80,7 +95,9 @@ function StartShadowForm({ choices, close }: { choices: ShadowChoices; close: ()
         <label className="check">
           <input type="checkbox" required checked={agreed === pair} onChange={(e) => setAgreed(e.target.checked ? pair : '')} />
           <span>
-            Prompts of the team <b>{team.name}</b> will be sent to <b>{model.provider_name}</b>, with placeholders in place of personal data.
+            I agree that questions of <b>{team.name}</b> also go to <b>{model.provider_name}</b>.
+            <br />
+            <span className="muted small">Phone numbers, emails and other personal data are replaced first, for example by [PHONE_1].</span>
           </span>
         </label>
       )}
