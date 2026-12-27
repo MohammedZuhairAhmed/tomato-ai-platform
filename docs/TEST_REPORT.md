@@ -190,7 +190,7 @@ Decisions D26 to D28. **The provider stand-in answered, no real model was called
 
 ## Live on AWS, 25 December 2026
 
-Commit `c44c456` on one `m7i-flex.large` in Mumbai, at https://13-206-0-240.sslip.io. **The provider stand-in answered, not OpenAI or Anthropic.** The real models have not been called from there.
+Commit `c44c456` on one `m7i-flex.large` in Mumbai, at https://13-206-0-240.sslip.io. **On that day the provider stand-in answered, not OpenAI or Anthropic.** Since the evening of 27 December the live site is set to the real models. The same code was tested with them for a day on a local system before: see "A day as one of its teams".
 
 | Checked | Result |
 |---|---|
