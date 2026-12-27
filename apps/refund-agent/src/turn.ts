@@ -7,7 +7,7 @@ import { newSpanId } from '@tomato/shared';
 import type { Config } from './config.ts';
 import { GatewayError, GatewaySession, type ServedBy } from './gateway.ts';
 import { describeError, log } from './log.ts';
-import { type AgentSpan, recordTool, type TraceSender } from './telemetry.ts';
+import { type AgentSpan, recordTool, type TraceSender } from '@tomato/shared/telemetry';
 import { TOOL_NAMES, TOOL_SPECS, type ToolName } from './tool-specs.ts';
 import type { createToolImpls } from './tools.ts';
 

@@ -179,15 +179,17 @@ describe.skipIf(!canRun)('admin', () => {
     expect((await promote()).status, 'the gate has not passed').toBe(409);
     expect((await promote({ override_gate: true })).status, 'passing over the gate').toBe(403);
 
-    const datasetId = `ds_editor_${uid}`;
+    const name = (await viewer.call('GET', `/api/admin/prompts/${id}`)).json.prompt.name as string;
+    const cases = [{ name: 'greets', must_pass: true, messages: [{ role: 'user', content: 'hello' }], variables: { brand: 'Tomato' }, expect: { must_match: 'hi' } }];
+    const imported = await editor.call('POST', '/api/admin/packs/import', { pack: { prompt: name, team: team.name, models: ['gpt-6-luna'], cases } });
+    expect(imported.status, imported.text).toBe(200);
+    const started = await editor.call('POST', '/api/admin/evals/runs', { prompt_id: id, versions: [1, 2], models: ['gpt-6-luna'] });
+    expect(started.status, started.text).toBe(201);
     const row = { model: 'gpt-6-luna', passed: 1, total: 1, accuracy: 1, critical_passed: 1, critical_total: 1, p50_ms: 1, p95_ms: 1, mean_cost_mc: 1, errors: 0 };
-    await db.insert(schema.evalDatasets).values({ id: datasetId, name: datasetId });
-    const runId = `run_editor_${uid}`;
-    await db.insert(schema.evalRuns).values({ id: runId, datasetId, promptId: id, versions: [1, 2], models: ['gpt-6-luna'], status: 'done', createdBy: 'test', summary: [{ ...row, version: 1 }, { ...row, version: 2 }] });
+    await queue.remove(started.json.run_id);
+    await db.update(schema.evalRuns).set({ status: 'done', summary: [{ ...row, version: 1 }, { ...row, version: 2 }] }).where(eq(schema.evalRuns.id, started.json.run_id));
     const promoted = await promote();
     expect(promoted.status, promoted.text).toBe(200);
-    await db.delete(schema.evalRuns).where(eq(schema.evalRuns.id, runId));
-    await db.delete(schema.evalDatasets).where(eq(schema.evalDatasets.id, datasetId));
 
     const policy = await editor.call('POST', '/api/admin/policies', { name: `grader-${uid}`, definition: { kind: 'ordered', models: ['gpt-6-luna', 'claude-haiku-5-5'], others: false, max_usd_per_m: null, max_first_byte_ms: null } });
     expect(policy.status, policy.text).toBe(201);
@@ -308,6 +310,64 @@ describe.skipIf(!canRun)('admin', () => {
       const page = await viewer.call('GET', `/prompts/${id}`);
       expect(page.status).toBe(200);
       expect(page.text).toContain('The window is 10 days now.');
+    });
+  });
+
+  describe('eval packs', () => {
+    const file = (prompt: string, over: object = {}) => ({
+      prompt, models: ['gpt-6-luna'], critical: true,
+      cases: [{ name: 'greets', must_pass: true, messages: [{ role: 'user', content: 'hello' }], variables: { brand: 'Tomato' }, expect: { must_match: 'hi' } }], ...over,
+    });
+    const nameOf = async (id: string) => (await viewer.call('GET', `/api/admin/prompts/${id}`)).json.prompt.name as string;
+
+    it('goes in as a file, comes out as the same file, and a viewer only reads it', async () => {
+      const id = await newPrompt();
+      const pack = file(await nameOf(id));
+      const path = '/api/admin/packs/import';
+      expect((await viewer.call('POST', path, { pack })).status).toBe(403);
+      const broken = await editor.call('POST', path, { pack: '{"prompt": ' });
+      expect(broken.json.error).toMatchObject({ param: 'pack', message: expect.stringContaining('not valid JSON') });
+      const bad = await editor.call('POST', path, { pack: { ...pack, models: [], cases: [{ name: 'x' }] } });
+      expect(bad.json.error.issues.map((i: { path: string }) => i.path)).toEqual(expect.arrayContaining(['models', 'cases.0.messages', 'cases.0.expect']));
+      const preview = await editor.call('POST', path, { pack: JSON.stringify(pack), preview: true });
+      expect(preview.json.result.changes.added).toEqual(['greets']);
+      expect((await viewer.call('GET', `/api/admin/prompts/${id}/pack`)).status, 'a preview stores nothing').toBe(404);
+      expect((await editor.call('POST', path, { pack })).json.result.revision).toBe(1);
+      const out = (await viewer.call('GET', `/api/admin/prompts/${id}/pack`)).json;
+      expect(out.pack).toMatchObject(pack);
+      expect((await editor.call('POST', path, { pack: out.pack })).json.result.revision, 'nothing changed').toBe(1);
+      expect((await lastAudit(id))?.action).toBe('pack.import');
+      for (const page of [`/prompts/${id}`, '/prompts', `/evals?prompt=${id}`]) expect((await viewer.call('GET', page)).status, page).toBe(200);
+      expect((await viewer.call('GET', `/prompts/${id}`)).text).toContain('greets');
+    });
+
+    it('cases are added, edited and retired one by one; weaker is a 403 for the editor', async () => {
+      const id = await newPrompt();
+      await editor.call('POST', '/api/admin/packs/import', { pack: file(await nameOf(id)) });
+      const path = `/api/admin/prompts/${id}/pack`;
+      const kase = { name: 'second', messages: [{ role: 'user', content: 'and you?' }], variables: { brand: 'Tomato' }, expect: { equals: 'fine' } };
+      const added = await editor.call('POST', `${path}/cases`, { case: kase });
+      expect(added.status, added.text).toBe(201);
+      const second = (await viewer.call('GET', path)).json.cases.find((c: { name: string }) => c.name === 'second').id;
+      expect((await editor.call('PUT', `${path}/cases/${second}`, { case: { ...kase, must_pass: true } })).status, 'one more mark').toBe(200);
+      const now = (await viewer.call('GET', path)).json.cases.find((c: { name: string }) => c.name === 'second').id;
+      expect((await editor.call('DELETE', `${path}/cases/${now}`, { reason: 'x' })).status).toBe(403);
+      expect((await editor.call('PATCH', path, { critical: false, reason: 'x' })).status).toBe(403);
+      expect((await admin.call('DELETE', `${path}/cases/${now}`, {})).json.error.param).toBe('reason');
+      expect((await admin.call('DELETE', `${path}/cases/${now}`, { reason: 'asked twice' })).status).toBe(200);
+      expect(await lastAudit(id)).toMatchObject({ actor: adminEmail, action: 'pack.retire_case', reason: 'asked twice' });
+      expect((await admin.call('DELETE', path, {})).status, 'it guards a critical prompt').toBe(409);
+      const phone = await editor.call('POST', `${path}/cases`, { case: { ...kase, name: 'phone', messages: [{ role: 'user', content: 'I am on 98765 43210' }] } });
+      expect(phone.json.error).toMatchObject({ param: 'made_up_data', pii: ['PHONE'] });
+    });
+
+    it('auto_run: a new version is queued by itself', async () => {
+      const id = await newPrompt();
+      await editor.call('POST', '/api/admin/packs/import', { pack: file(await nameOf(id), { auto_run: true }) });
+      const made = await editor.call('POST', `/api/admin/prompts/${id}/versions`, { template: 'Third for {{brand}}.' });
+      expect(made.json).toEqual({ version: 3, run_id: expect.stringMatching(/^run_/) });
+      expect(await redis.hget(`bull:evals:${made.json.run_id}`, 'data')).toBe(JSON.stringify({ run_id: made.json.run_id }));
+      await queue.remove(made.json.run_id);
     });
   });
 

@@ -1,21 +1,15 @@
-/** Plays one case: the agent loop with simulated tools, then the scorers. */
-import type { EvalCaseExpected, EvalCaseInput } from '@tomato/db';
-import { policyFromVariables, type RefundPolicy } from '@tomato/refund-agent/policy';
-import { type AgentSpan, recordTool, type TraceSender } from '@tomato/refund-agent/telemetry';
+/** Plays one case: the loop with made-up tools, then the checks. What is special about a kind of pack is in players/. */
+import type { EvalToolCall } from '@tomato/db';
+import { PACK_LIMITS, type PackTool } from '@tomato/shared/eval-pack';
+import { type AgentSpan, recordTool, type TraceSender } from '@tomato/shared/telemetry';
 import { type ChatMessage, newSpanId, newTraceId, type RateCard, rate } from '@tomato/shared';
 import { CallError, type GatewayClient } from './gateway-client.ts';
 import { judge } from './judge.ts';
-import { type Decision, decisionOf, type Score, scoreDecision, scorePatterns, scoreTools } from './scorers.ts';
-import { SimulatedTools, toolDefinitions } from './simulated-tools.ts';
+import type { CasePlayer, CaseToPlay } from './players/types.ts';
+import type { Score } from './scorers.ts';
 
-/** The same limit as the live agent. */
-export const MAX_STEPS = 6;
+const MAX_STEPS = PACK_LIMITS.steps;
 
-export interface CaseToPlay {
-  name: string;
-  input: EvalCaseInput;
-  expected: EvalCaseExpected;
-}
 export interface Candidate {
   promptName: string;
   version: number;
@@ -26,7 +20,8 @@ export interface Candidate {
 export interface CaseResult {
   passed: boolean;
   scores: Record<string, Score>;
-  decision: Decision | null;
+  decision: string | null;
+  toolCalls: EvalToolCall[];
   output: string;
   latencyMs: number;
   costMc: number;
@@ -36,7 +31,7 @@ export interface CaseResult {
 }
 
 export async function playCase(
-  deps: { client: GatewayClient; traces: TraceSender; card: RateCard },
+  deps: { client: GatewayClient; traces: TraceSender; card: RateCard; player: CasePlayer; tools: PackTool[] },
   c: CaseToPlay,
   candidate: Candidate,
   signal: AbortSignal,
@@ -46,15 +41,16 @@ export async function playCase(
   const spans: AgentSpan[] = [];
   const messages: ChatMessage[] = c.input.messages.map((m) => ({ ...m }));
   const variables = Object.fromEntries(Object.entries(c.input.variables).filter(([k]) => candidate.variableNames.includes(k)));
-  const out: CaseResult = { passed: false, scores: {}, decision: null, output: '', latencyMs: 0, costMc: 0, tokens: 0, traceId: trace.traceId, error: null };
+  const out: CaseResult = { passed: false, scores: {}, decision: null, toolCalls: [], output: '', latencyMs: 0, costMc: 0, tokens: 0, traceId: trace.traceId, error: null };
 
   try {
-    const tools = new SimulatedTools(policyOf(c), new Date());
+    const play = deps.player.start(c, deps.tools);
+    out.toolCalls = play.calls;
     let finished = false;
     for (let step = 0; step < MAX_STEPS && !finished; step++) {
       // No temperature: some models reject it, and the live agent does not send one either.
       const { result, latencyMs } = await deps.client.chat(
-        { model: candidate.model, prompt_id: `${candidate.promptName}@${candidate.version}`, variables, messages, tools: toolDefinitions },
+        { model: candidate.model, prompt_id: `${candidate.promptName}@${candidate.version}`, variables, messages, ...(play.tools.length > 0 && { tools: play.tools }) },
         trace,
         signal,
       );
@@ -72,23 +68,19 @@ export async function playCase(
       messages.push({ role: 'assistant', content: message.content, tool_calls: calls });
       for (const call of calls) {
         const { name, arguments: args } = call.function;
-        const value = await recordTool(spans, trace.parentSpanId, name, args, async () => tools.run(name, args));
+        const value = await recordTool(spans, trace.parentSpanId, name, args, async () => play.run(name, args));
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(value) });
       }
     }
 
-    out.decision = decisionOf(tools.calls);
-    out.scores = {
-      finished: { pass: finished, detail: finished ? 'ok' : `no final answer after ${MAX_STEPS} steps` },
-      decision: scoreDecision(c.expected.decision, out.decision),
-      tools: scoreTools(c.expected, tools.calls),
-      patterns: scorePatterns(c.expected, out.output),
-    };
+    const { scores, decision } = play.score(out.output);
+    out.decision = decision;
+    out.scores = { finished: { pass: finished, detail: finished ? 'ok' : `no final answer after ${MAX_STEPS} steps` }, ...scores };
     if (c.expected.rubric && finished) {
       // Not part of latency or cost: those describe the candidate.
       out.scores.judge = await judge(
         deps.client,
-        { candidate: candidate.model, rubric: c.expected.rubric, messages: c.input.messages, calls: tools.calls, answer: out.output },
+        { prompt: deps.player.judge, candidate: candidate.model, rubric: c.expected.rubric, messages: c.input.messages, calls: play.calls, answer: out.output },
         trace,
         signal,
       );
@@ -118,13 +110,4 @@ export async function playCase(
   });
   deps.traces.send(trace.traceId, spans);
   return out;
-}
-
-/** Datasets are edited by people. One case without the policy numbers must not stop the whole run. */
-function policyOf(c: CaseToPlay): RefundPolicy {
-  try {
-    return policyFromVariables(c.input.variables);
-  } catch (e) {
-    throw new CallError(`case variables: ${(e as Error).message}`);
-  }
 }

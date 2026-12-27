@@ -68,16 +68,19 @@ export async function requeueUnfinished(deps: Pick<RunDeps, 'db'>, queueName = Q
   const runs = await deps.db.select({ id: evalRuns.id }).from(evalRuns).where(inArray(evalRuns.status, ['queued', 'running'])).orderBy(asc(evalRuns.createdAt));
   const connection = createBlockingRedis();
   const queue = new Queue<EvalJob>(queueName, { connection });
+  let added = 0;
   try {
     for (const r of runs) {
       // A job that BullMQ gave up on still occupies the id, so it is removed first.
       const old = await queue.getJob(r.id);
-      if (old && (await old.isFailed())) await old.remove();
+      if (old && !(await old.isFailed())) continue;
+      await old?.remove();
+      added++;
       await queue.add('run', { run_id: r.id }, { jobId: r.id });
     }
   } finally {
     await queue.close();
     connection.disconnect();
   }
-  return runs.length;
+  return added;
 }

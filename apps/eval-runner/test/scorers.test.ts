@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { decisionOf, percentile, type ResultForSummary, scoreDecision, scorePatterns, scoreTools, summarise } from '../src/scorers.ts';
+import { decisionOf, scoreDecision, scorePatterns, scoreTools } from '../src/players/support-agent/scoring.ts';
+import { percentile, type ResultForSummary, summarise } from '../src/scorers.ts';
 
 const call = (name: string, result: Record<string, unknown> = {}) => ({ name, args: {}, result });
 const refund = { decision: 'eligible' as const, tools: ['check_refund_eligibility', 'issue_refund'], forbidden_tools: ['escalate_to_human'] };

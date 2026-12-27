@@ -81,7 +81,7 @@ export type Client = Awaited<ReturnType<typeof signIn>>;
  * soft-deleted like in the UI, because a budget message for one may still be on its way through Kafka.
  */
 export async function removeCreatedBy(db: Db, emails: string[]): Promise<void> {
-  const { auditLog, evalResults, evalRuns, promptEvents, prompts, promptVersions, teams } = schema;
+  const { auditLog, evalCases, evalDatasets, evalResults, evalRuns, promptEvents, prompts, promptVersions, teams } = schema;
   const made = await db
     .select({ action: auditLog.action, target: auditLog.target })
     .from(auditLog)
@@ -94,6 +94,9 @@ export async function removeCreatedBy(db: Db, emails: string[]): Promise<void> {
   const runIds = ['none', ...(await db.select({ id: evalRuns.id }).from(evalRuns).where(inArray(evalRuns.promptId, promptIds))).map((r) => r.id)];
   await db.delete(evalResults).where(inArray(evalResults.runId, runIds));
   await db.delete(evalRuns).where(inArray(evalRuns.id, runIds));
+  const packIds = ['none', ...(await db.select({ id: evalDatasets.id }).from(evalDatasets).where(inArray(evalDatasets.promptId, promptIds))).map((d) => d.id)];
+  await db.delete(evalCases).where(inArray(evalCases.datasetId, packIds));
+  await db.delete(evalDatasets).where(inArray(evalDatasets.id, packIds));
   await db.delete(promptEvents).where(inArray(promptEvents.promptId, promptIds));
   await db.delete(promptVersions).where(inArray(promptVersions.promptId, promptIds));
   await db.delete(prompts).where(inArray(prompts.id, promptIds));

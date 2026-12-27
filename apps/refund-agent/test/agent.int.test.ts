@@ -9,7 +9,7 @@ import type { Config } from '../src/config.ts';
 import { ConversationStore } from '../src/conversations.ts';
 import { IpLimit } from '../src/ip-limit.ts';
 import { buildServer } from '../src/server.ts';
-import { TraceSender } from '../src/telemetry.ts';
+import { TraceSender } from '@tomato/shared/telemetry';
 import { createToolImpls } from '../src/tools.ts';
 import { carefulModel, FakeGateway } from './fake-gateway.ts';
 

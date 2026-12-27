@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { createDb } from '@tomato/db';
-import { TraceSender } from '@tomato/refund-agent/telemetry';
+import { TraceSender } from '@tomato/shared/telemetry';
 import { envNum, envStr } from '@tomato/shared';
 import { GatewayClient } from './gateway-client.ts';
 import { describeError, log } from './log.ts';
@@ -18,15 +18,20 @@ const health = createServer((req, res) => {
   res.writeHead(req.url === '/healthz' ? (ok ? 200 : 503) : 404, { 'content-type': 'application/json' }).end(JSON.stringify({ status: ok ? 'ok' : 'stopped' }));
 }).listen(envNum('EVAL_RUNNER_HEALTH_PORT', 9202));
 
-requeueUnfinished(deps)
-  .then((n) => n && log('info', 'unfinished runs found, continuing', { runs: n }))
-  .catch((e: unknown) => log('error', 'could not look for unfinished runs', { error: describeError(e) }));
+const requeue = () =>
+  requeueUnfinished(deps)
+    .then((n) => n && log('info', 'unfinished runs found, continuing', { runs: n }))
+    .catch((e: unknown) => log('error', 'could not look for unfinished runs', { error: describeError(e) }));
+void requeue();
+// A run is written before its job is queued. If the process that wrote it stops in between, this finds it.
+const looking = setInterval(requeue, 60_000);
 log('info', 'eval-runner ready', { gateway: gatewayUrl });
 
 let stopped = false;
 async function shutdown(): Promise<void> {
   if (stopped) return;
   stopped = true;
+  clearInterval(looking);
   await stop();
   await traces.flush();
   health.close();

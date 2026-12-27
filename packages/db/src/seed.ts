@@ -154,7 +154,7 @@ async function seedPrompt(db: Db, log: Log): Promise<void> {
   if (!prompt) {
     const made = await createPrompt(
       db,
-      { name: PROMPT_NAME, description: PROMPT_DESCRIPTION, template: PROMPT_V1, notes: PROMPT_V1_NOTES, critical: true, makeLive: true },
+      { name: PROMPT_NAME, description: PROMPT_DESCRIPTION, template: PROMPT_V1, notes: PROMPT_V1_NOTES, critical: true, makeLive: true, teamId: 'team_refund_agent' },
       SYSTEM,
     );
     prompt = { id: made.prompt_id };
@@ -168,10 +168,15 @@ async function seedPrompt(db: Db, log: Log): Promise<void> {
 }
 
 async function seedDataset(db: Db, log: Log): Promise<void> {
+  const [prompt] = await db.select({ id: prompts.id, teamId: prompts.teamId }).from(prompts).where(eq(prompts.name, PROMPT_NAME));
   await db.transaction(async (tx) => {
     const created = await tx
       .insert(evalDatasets)
-      .values({ id: DATASET_ID, name: DATASET_NAME, description: 'Synthetic refund conversations with the expected decision.' })
+      // On a database from before packs, the migration has set the same values.
+      .values({
+        id: DATASET_ID, name: DATASET_NAME, description: 'Synthetic refund conversations with the expected decision.', promptId: prompt?.id ?? null, teamId: prompt?.teamId ?? null,
+        kind: 'refund_agent', models: ['gpt-6-luna', 'claude-haiku-5-5'], pass: { min_accuracy: 0, tolerance: 0.02, or_one_case: true },
+      })
       .onConflictDoNothing()
       .returning({ id: evalDatasets.id });
     // Cases come with the dataset only, so a case an admin removed later does not come back.

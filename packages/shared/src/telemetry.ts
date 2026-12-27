@@ -3,8 +3,8 @@
  * gateway redacts and stores them beside its own spans, so one chat turn opens as one tree.
  * Fire and forget: a trace that cannot be sent never changes an answer.
  */
-import { newSpanId } from '@tomato/shared';
-import { createLog, describeError, type Log } from '@tomato/shared/log';
+import { newSpanId } from './ids.ts';
+import { createLog, describeError, type Log } from './log.ts';
 
 export interface AgentSpan {
   spanId: string;

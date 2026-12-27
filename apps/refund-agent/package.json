@@ -5,8 +5,7 @@
   "type": "module",
   "exports": {
     "./policy": "./src/policy.ts",
-    "./tool-specs": "./src/tool-specs.ts",
-    "./telemetry": "./src/telemetry.ts"
+    "./tool-specs": "./src/tool-specs.ts"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

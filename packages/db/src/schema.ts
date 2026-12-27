@@ -1,4 +1,5 @@
 import type { BudgetPeriodState, CheckResult, ModelCaps, PiiConfig, PolicyDefinition, ProviderSettings, RateCard, Routing, ShadowConfig } from '@tomato/shared';
+import type { PackExpect, PackKind, PackTool, PassRule, ToolResultEntry } from '@tomato/shared/eval-pack';
 import { sql } from 'drizzle-orm';
 import {
   bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, vector,
@@ -271,6 +272,8 @@ export const prompts = pgTable('prompts', {
     .notNull()
     .default([]),
   critical: boolean('critical').notNull().default(false),
+  /** The team that owns it. Null for the platform. */
+  teamId: text('team_id').references(() => teams.id),
   createdAt: at('created_at').notNull().defaultNow(),
 });
 
@@ -324,18 +327,37 @@ export const configOutbox = pgTable(
 
 // ---------- Evals ----------
 
-export const evalDatasets = pgTable('eval_datasets', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull().unique(),
-  description: text('description').notNull().default(''),
-  createdAt: at('created_at').notNull().defaultNow(),
-});
+/** A dataset with a prompt is that prompt's eval pack. A pack that was deleted keeps its row. */
+export const evalDatasets = pgTable(
+  'eval_datasets',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull().unique(),
+    description: text('description').notNull().default(''),
+    teamId: text('team_id').references(() => teams.id),
+    promptId: text('prompt_id').references(() => prompts.id),
+    /** How its cases are played. Rows from before packs existed belong to the refund agent. */
+    kind: text('kind').$type<PackKind>().notNull().default('refund_agent'),
+    tools: jsonb('tools').$type<PackTool[]>().notNull().default([]),
+    pass: jsonb('pass').$type<PassRule>().notNull().default({ min_accuracy: 0, tolerance: 0.02 }),
+    models: jsonb('models').$type<string[]>().notNull().default([]),
+    autoRun: boolean('auto_run').notNull().default(false),
+    /** Raised by every change to the cases, the tools, the models or the rule. */
+    revision: integer('revision').notNull().default(1),
+    deletedAt: at('deleted_at'),
+    createdAt: at('created_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('eval_datasets_prompt_idx').on(t.promptId)],
+);
 
 export interface EvalCaseInput {
   /** The conversation so far. The last message is from the user. */
   messages: { role: 'user' | 'assistant'; content: string }[];
   variables: Record<string, string>;
+  /** What the tools of a generic pack return. */
+  tool_results?: ToolResultEntry[];
 }
+/** What the refund agent's own cases expect. The cases of all other packs have `PackExpect`. */
 export interface EvalCaseExpected {
   decision: 'eligible' | 'not_eligible' | 'escalate' | 'ask_for_order_id';
   /** Tools that must be called, in this order (other calls may come between). */
@@ -354,9 +376,11 @@ export const evalCases = pgTable(
     datasetId: text('dataset_id').notNull().references(() => evalDatasets.id),
     name: text('name').notNull(),
     input: jsonb('input').$type<EvalCaseInput>().notNull(),
-    expected: jsonb('expected').$type<EvalCaseExpected>().notNull(),
+    expected: jsonb('expected').$type<EvalCaseExpected | PackExpect>().notNull(),
     critical: boolean('critical').notNull().default(false),
     tags: jsonb('tags').$type<string[]>().notNull().default([]),
+    /** A case never changes: an edit adds a row and retires the old one, so old runs still show what was asked. */
+    retiredAt: at('retired_at'),
   },
   (t) => [index('eval_cases_dataset_idx').on(t.datasetId)],
 );
@@ -375,6 +399,14 @@ export interface EvalSummaryRow {
   errors: number;
 }
 
+export interface EvalToolCall {
+  name: string;
+  args: unknown;
+  result: unknown;
+  /** Said to people who read the run, for example that the pack has no result for these arguments. */
+  note?: string;
+}
+
 export const evalRuns = pgTable(
   'eval_runs',
   {
@@ -391,8 +423,14 @@ export const evalRuns = pgTable(
     createdBy: text('created_by').notNull(),
     createdAt: at('created_at').notNull().defaultNow(),
     finishedAt: at('finished_at'),
+    /** Fixed when the run starts, so an edit during a run changes nothing in it. Null in runs from before packs. */
+    packRevision: integer('pack_revision'),
+    caseIds: jsonb('case_ids').$type<string[]>(),
+    tools: jsonb('tools').$type<PackTool[]>(),
+    /** Set for runs that a new version started by itself: pack, revision and version, so there is only one of each. */
+    autoKey: text('auto_key'),
   },
-  (t) => [index('eval_runs_prompt_idx').on(t.promptId, t.createdAt)],
+  (t) => [index('eval_runs_prompt_idx').on(t.promptId, t.createdAt), uniqueIndex('eval_runs_auto_idx').on(t.autoKey)],
 );
 
 export const evalResults = pgTable(
@@ -411,6 +449,7 @@ export const evalResults = pgTable(
     tokens: integer('tokens').notNull().default(0),
     traceId: text('trace_id'),
     error: text('error'),
+    toolCalls: jsonb('tool_calls').$type<EvalToolCall[]>(),
   },
   (t) => [primaryKey({ columns: [t.runId, t.caseId, t.version, t.model] })],
 );
@@ -521,6 +560,9 @@ export const demoEscalations = pgTable('demo_escalations', {
 export type TeamRow = typeof teams.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type PromptRow = typeof prompts.$inferSelect;
+export type EvalDatasetRow = typeof evalDatasets.$inferSelect;
+export type EvalCaseRow = typeof evalCases.$inferSelect;
+export type EvalRunRow = typeof evalRuns.$inferSelect;
 export type PolicyRow = typeof routingPolicies.$inferSelect;
 export type ShadowTestRow = typeof shadowTests.$inferSelect;
 export type ProviderRow = typeof providers.$inferSelect;

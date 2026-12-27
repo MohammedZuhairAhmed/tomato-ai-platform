@@ -1,22 +1,20 @@
 /** The eval gate and rollback against a real Postgres. */
 import { newUlid } from '@tomato/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type Actor, addPromptVersion, createDb, createPrompt, eq, promotePrompt, rollbackPrompt, schema } from '../src/index.ts';
+import { afterAll, describe, expect, it } from 'vitest';
+import { type Actor, addPromptVersion, createDb, createPrompt, eq, importPack, loadPack, promotePrompt, rollbackPrompt, schema } from '../src/index.ts';
 
 const { db, pool } = createDb();
 const admin: Actor = { name: 'gate-test', role: 'admin' };
 const editor: Actor = { name: 'gate-test', role: 'editor' };
-let datasetId: string;
-beforeAll(async () => {
-  datasetId = (await db.select().from(schema.evalDatasets).limit(1))[0]?.id as string;
-});
 afterAll(() => pool.end());
 
 /** A finished run in which every model gave the same score to the live version and `ok` to version 2. */
 async function run(promptId: string, model: string, ok: boolean, at: number): Promise<void> {
+  const dataset = (await loadPack(db, promptId))?.dataset;
+  const datasetId = dataset?.id as string;
   const row = { model, total: 20, critical_total: 2, p50_ms: 1, p95_ms: 1, mean_cost_mc: 1, errors: 0 };
   await db.insert(schema.evalRuns).values({
-    id: `run_${newUlid()}`, datasetId, promptId, versions: [1, 2], models: [model], status: 'done', createdBy: 'gate-test', createdAt: new Date(at),
+    id: `run_${newUlid()}`, datasetId, packRevision: dataset?.revision ?? null, promptId, versions: [1, 2], models: [model], status: 'done', createdBy: 'gate-test', createdAt: new Date(at),
     summary: [{ ...row, version: 1, passed: 18, accuracy: 0.9, critical_passed: 2 }, { ...row, version: 2, passed: ok ? 19 : 17, accuracy: ok ? 0.95 : 0.85, critical_passed: ok ? 2 : 1 }],
   });
 }
@@ -25,6 +23,10 @@ const prompt = (critical: boolean) => createPrompt(db, { name: `gate-${newUlid()
 describe('eval gate', () => {
   it('a failure on one model is not hidden by a later run on another, only by a better result on the same one', async () => {
     const p = await prompt(true);
+    await importPack(db, {
+      prompt: p.name, models: ['gpt-6-luna', 'claude-haiku-5-5'],
+      cases: [{ name: 'a', must_pass: true, messages: [{ role: 'user', content: 'hi' }], expect: { must_match: 'hi' } }],
+    }, {}, editor);
     await addPromptVersion(db, p.prompt_id, { template: 'two' }, editor);
     const promote = async () => {
       const [now] = await db.select().from(schema.prompts).where(eq(schema.prompts.id, p.prompt_id));

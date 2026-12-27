@@ -1,10 +1,10 @@
 /** Reads from Postgres. Writes to configuration go through @tomato/db's control functions only. */
 import 'server-only';
 import {
-  type Actor, type BalanceRow, checkEvalGate, loadCatalogue, exhausted, type GateResult, grantMc, grantTokens, periodState, rollover, schema, toTeamConfig,
+  type Actor, type BalanceRow, checkEvalGate, loadCatalogue, exhausted, type GateResult, grantMc, grantTokens, insertRun, periodState, rollover, schema, toTeamConfig,
 } from '@tomato/db';
-import { ApiError, newUlid, type Period } from '@tomato/shared';
-import { and, asc, count, desc, eq, inArray, isNull, lt } from '@tomato/db';
+import { ApiError, type Period } from '@tomato/shared';
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt } from '@tomato/db';
 import { db, evalQueue } from './clients.ts';
 
 const { apiKeys, auditLog, balances, budgets, evalCases, evalDatasets, evalResults, evalRuns, promptEvents, prompts, promptVersions, teams } = schema;
@@ -101,7 +101,7 @@ export type TeamDetail = NonNullable<Awaited<ReturnType<typeof getTeam>>>;
 
 // ---------- prompts ----------
 
-export const listPrompts = () =>
+export const listPrompts = (teamId?: string) =>
   db()
     .select({
       id: prompts.id,
@@ -110,11 +110,15 @@ export const listPrompts = () =>
       live_version: prompts.liveVersion,
       revision: prompts.revision,
       critical: prompts.critical,
+      team_id: prompts.teamId,
+      team: teams.name,
       versions: count(promptVersions.version),
     })
     .from(prompts)
     .leftJoin(promptVersions, eq(promptVersions.promptId, prompts.id))
-    .groupBy(prompts.id)
+    .leftJoin(teams, eq(teams.id, prompts.teamId))
+    .where(teamId ? eq(prompts.teamId, teamId) : undefined)
+    .groupBy(prompts.id, teams.name)
     .orderBy(asc(prompts.name));
 
 export async function getPrompt(id: string) {
@@ -134,6 +138,7 @@ export async function getPrompt(id: string) {
     name: p.name,
     description: p.description,
     critical: p.critical,
+    team_id: p.teamId,
     live_version: p.liveVersion,
     revision: p.revision,
     versions: versionRows.map((v) => ({
@@ -170,10 +175,12 @@ export const listDatasets = () =>
       id: evalDatasets.id,
       name: evalDatasets.name,
       description: evalDatasets.description,
+      prompt_id: evalDatasets.promptId,
       cases: count(evalCases.id),
     })
     .from(evalDatasets)
-    .leftJoin(evalCases, eq(evalCases.datasetId, evalDatasets.id))
+    .leftJoin(evalCases, and(eq(evalCases.datasetId, evalDatasets.id), isNull(evalCases.retiredAt)))
+    .where(isNull(evalDatasets.deletedAt))
     .groupBy(evalDatasets.id)
     .orderBy(asc(evalDatasets.name));
 
@@ -190,6 +197,8 @@ const runColumns = {
   created_at: evalRuns.createdAt,
   dataset_id: evalRuns.datasetId,
   dataset: evalDatasets.name,
+  pack_revision: evalRuns.packRevision,
+  automatic: isNotNull(evalRuns.autoKey).mapWith(Boolean),
   prompt_id: evalRuns.promptId,
   prompt: prompts.name,
 };
@@ -215,7 +224,10 @@ export async function getRun(id: string) {
       critical,
       tags,
       question: input.messages.at(-1)?.content ?? '',
-      expected_decision: expected.decision,
+      messages: input.messages,
+      expected,
+      tool_calls: r.toolCalls ?? [],
+      expected_decision: 'decision' in expected ? expected.decision : null,
       version: r.version,
       model: r.model,
       passed: r.passed,
@@ -241,30 +253,29 @@ export async function evalModels(): Promise<{ usable: string[]; blocked: string[
 }
 
 export async function startRun(
-  input: { dataset_id: string; prompt_id: string; versions: number[]; models: string[] },
+  input: { dataset_id?: string | undefined; prompt_id: string; versions: number[]; models: string[] },
   actor: Actor,
 ): Promise<string> {
-  const [cases, known, prompt] = await Promise.all([
-    db().select({ n: count() }).from(evalCases).where(eq(evalCases.datasetId, input.dataset_id)),
+  const [own, known, prompt] = await Promise.all([
+    db().select({ id: evalDatasets.id }).from(evalDatasets).where(and(eq(evalDatasets.promptId, input.prompt_id), isNull(evalDatasets.deletedAt))),
     db().select({ v: promptVersions.version }).from(promptVersions).where(eq(promptVersions.promptId, input.prompt_id)),
     db().select({ id: prompts.id }).from(prompts).where(eq(prompts.id, input.prompt_id)),
   ]);
   const { blocked } = await evalModels();
   const refused = input.models.filter((m) => blocked.includes(m));
   if (refused.length) throw new ApiError('invalid_request', `The eval-runner team may not use ${refused.join(', ')}. Allow the provider in the settings of that team`, { param: 'models' });
-  const caseCount = cases[0]?.n ?? 0;
   if (!prompt.length) throw new ApiError('prompt_not_found', 'No prompt with that id');
-  if (caseCount === 0) throw new ApiError('invalid_request', 'That dataset does not exist or has no cases', { param: 'dataset_id' });
+  // Without a dataset the prompt's own pack is used. A run on another one is allowed, but never opens the gate.
+  const datasetId = input.dataset_id ?? own[0]?.id;
+  if (!datasetId) throw new ApiError('invalid_request', 'This prompt has no eval pack yet. Import one first', { param: 'prompt_id' });
   const missing = input.versions.filter((v) => !known.some((k) => k.v === v));
   if (missing.length) throw new ApiError('invalid_request', `Version ${missing.join(', ')} does not exist`, { param: 'versions' });
 
-  const id = `run_${newUlid()}`;
-  const total = caseCount * input.versions.length * input.models.length;
-  await db().transaction(async (tx) => {
-    await tx.insert(evalRuns).values({
-      id, datasetId: input.dataset_id, promptId: input.prompt_id, versions: input.versions, models: input.models, total, createdBy: actor.name,
-    });
-    await tx.insert(auditLog).values({ actor: actor.name, action: 'eval.start', target: id, after: { ...input, total } });
+  const id = await db().transaction(async (tx) => {
+    const run = await insertRun(tx, { datasetId, promptId: input.prompt_id, versions: input.versions, models: input.models, createdBy: actor.name });
+    if (!run) throw new ApiError('invalid_request', 'That dataset does not exist or has no cases', { param: 'dataset_id' });
+    await tx.insert(auditLog).values({ actor: actor.name, action: 'eval.start', target: run.id, after: { ...input, dataset_id: datasetId, total: run.total } });
+    return run.id;
   });
   try {
     await evalQueue().add('run', { run_id: id }, { jobId: id });

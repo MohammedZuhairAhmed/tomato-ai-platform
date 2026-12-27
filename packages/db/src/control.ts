@@ -11,8 +11,9 @@ import {
 import { cleanUrl } from '@tomato/shared/address';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Db, Executor, Tx } from './client.ts';
+import { checkEvalGate, startAutoRun } from './packs.ts';
 import {
-  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, evalRuns, ledgerEntries, platformSettings, type PolicyRow, type PromptRow, prompts, promptEvents,
+  type ApiKeyRow, apiKeys, auditLog, balances, budgets, configOutbox, ledgerEntries, platformSettings, type PolicyRow, type PromptRow, prompts, promptEvents,
   promptVersions, providerKeys, providerModels, providers, type ProviderModelRow, type ProviderRow, rateCards, routingPolicies, shadowTests, type ShadowTestRow, shadowVotes, type TeamRow, teams,
 } from './schema.ts';
 
@@ -100,7 +101,7 @@ export const loadCatalogue = async (db: Executor): Promise<Catalogue> => catalog
 const outbox = (tx: Tx, topic: string, key: string, payload: unknown) =>
   tx.insert(configOutbox).values({ topic, key, payload });
 
-const audit = (
+export const audit = (
   tx: Tx,
   actor: Actor,
   action: string,
@@ -116,12 +117,12 @@ const audit = (
     reason: change.reason ?? '',
   });
 
-function requireRole(actor: Actor, roles: Actor['role'][], what: string): void {
+export function requireRole(actor: Actor, roles: Actor['role'][], what: string): void {
   if (actor.role !== 'system' && !roles.includes(actor.role)) {
     throw new ApiError('forbidden', `The ${actor.role} role cannot ${what}`);
   }
 }
-function requireReason(reason: string | undefined, what: string): string {
+export function requireReason(reason: string | undefined, what: string): string {
   if (!reason?.trim()) throw new ApiError('invalid_request', `A reason is required to ${what}`, { param: 'reason' });
   return reason.trim();
 }
@@ -472,7 +473,7 @@ export async function topUp(db: Db, teamId: string, period: Period, amountInr: n
 
 export async function createPrompt(
   db: Db,
-  input: { name: string; description?: string; template: string; notes?: string; critical?: boolean; makeLive?: boolean },
+  input: { name: string; description?: string; template: string; notes?: string; critical?: boolean; makeLive?: boolean; teamId?: string | null },
   actor: Actor,
 ): Promise<PromptConfig> {
   requireRole(actor, ['editor', 'admin'], 'create prompts');
@@ -487,11 +488,13 @@ export async function createPrompt(
         name: input.name,
         description: input.description ?? '',
         critical: input.critical ?? false,
+        teamId: input.teamId ?? null,
         liveVersion: input.makeLive ? 1 : null,
       })
       .returning()
       .catch((e: unknown) => {
         if (pgCode(e) === '23505') throw new ApiError('conflict', `A prompt called "${input.name}" already exists`);
+        if (pgCode(e) === '23503') throw new ApiError('invalid_request', 'There is no team with that id', { param: 'team_id' });
         throw e;
       });
     const prompt = p as PromptRow;
@@ -525,7 +528,7 @@ export async function addPromptVersion(
   requireRole(actor, ['editor', 'admin'], 'add prompt versions');
   if (!input.template.trim()) throw new ApiError('invalid_request', 'The template is empty', { param: 'template' });
   return db.transaction(async (tx) => {
-    await lockPrompt(tx, promptId);
+    const prompt = await lockPrompt(tx, promptId);
     const [last] = await tx
       .select({ v: sql<number>`coalesce(max(${promptVersions.version}), 0)::int` })
       .from(promptVersions)
@@ -533,67 +536,15 @@ export async function addPromptVersion(
     const version = (last?.v ?? 0) + 1;
     await insertVersion(tx, promptId, version, input.template, input.notes ?? '', actor);
     await audit(tx, actor, 'prompt.add_version', promptId, { after: { version } });
+    await startAutoRun(tx, prompt, version, actor);
     return version;
   });
 }
 
-async function lockPrompt(tx: Tx, promptId: string): Promise<PromptRow> {
+export async function lockPrompt(tx: Tx, promptId: string): Promise<PromptRow> {
   const [p] = await tx.select().from(prompts).where(eq(prompts.id, promptId)).for('update');
   if (!p) throw new ApiError('prompt_not_found', `No prompt with id ${promptId}`);
   return p;
-}
-
-export interface GateResult {
-  required: boolean;
-  passed: boolean;
-  reason: string;
-  runId: string | null;
-}
-
-/** Tolerance is 2 points or one case, whichever is larger: with 24 cases one case is 4 points. */
-export const GATE_TOLERANCE = 0.02;
-
-export async function checkEvalGate(db: Executor, prompt: PromptRow, version: number): Promise<GateResult> {
-  if (!prompt.critical) return { required: false, passed: true, reason: 'This prompt has no eval gate', runId: null };
-  const runs = await db
-    .select()
-    .from(evalRuns)
-    .where(and(eq(evalRuns.promptId, prompt.id), eq(evalRuns.status, 'done')))
-    .orderBy(desc(evalRuns.createdAt))
-    .limit(20);
-  const covering = runs.filter(
-    (r) => r.summary && r.versions.includes(version) && (prompt.liveVersion === null || prompt.liveVersion === version || r.versions.includes(prompt.liveVersion)),
-  );
-  // The newest result for every model counts, so a failure on one model cannot be hidden by a run on another.
-  const results = new Map<string, { run: (typeof runs)[number]; cand: NonNullable<(typeof runs)[number]['summary']>[number] }>();
-  for (const run of covering) {
-    for (const cand of run.summary ?? []) if (cand.version === version && !results.has(cand.model)) results.set(cand.model, { run, cand });
-  }
-  if (results.size === 0) {
-    return {
-      required: true,
-      passed: false,
-      reason: `Version ${version} has no finished eval run that also covers the live version`,
-      runId: null,
-    };
-  }
-  for (const { run, cand } of results.values()) {
-    if (cand.critical_passed < cand.critical_total) {
-      const failed = cand.critical_total - cand.critical_passed;
-      return { required: true, passed: false, reason: `${failed} critical case(s) failed on ${cand.model}`, runId: run.id };
-    }
-    const live = run.summary?.find((s) => s.version === prompt.liveVersion && s.model === cand.model);
-    const tolerance = Math.max(GATE_TOLERANCE, cand.total ? 1 / cand.total : 0) + 1e-9;
-    if (live && cand.accuracy < live.accuracy - tolerance) {
-      return {
-        required: true,
-        passed: false,
-        reason: `Accuracy on ${cand.model} is ${cand.passed}/${cand.total}, below the live version's ${live.passed}/${live.total}`,
-        runId: run.id,
-      };
-    }
-  }
-  return { required: true, passed: true, reason: 'The latest eval results passed', runId: covering[0]?.id ?? null };
 }
 
 export interface PromoteInput {
@@ -615,8 +566,8 @@ export async function promotePrompt(
 ): Promise<PromptConfig> {
   requireRole(actor, ['editor', 'admin'], 'promote prompts');
   return db.transaction(async (tx) => {
-    const [p] = await tx.select().from(prompts).where(eq(prompts.id, promptId));
-    if (!p) throw new ApiError('prompt_not_found', `No prompt with id ${promptId}`);
+    // Locked, so that the eval pack cannot change between the gate and the promotion.
+    const p = await lockPrompt(tx, promptId);
     const [v] = await tx
       .select({ version: promptVersions.version })
       .from(promptVersions)

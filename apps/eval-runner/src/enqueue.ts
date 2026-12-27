@@ -1,14 +1,15 @@
 /**
- * Starts the default comparison: refund-resolution v1 and v2 on two models.
+ * Starts a run of a prompt's eval pack. By default: the seeded prompt of the demo agent, versions 1 and 2.
  *   pnpm --filter @tomato/eval-runner enqueue            start it and exit
+ *   pnpm --filter @tomato/eval-runner enqueue --prompt ticket-triage --versions 1,2
  *   pnpm --filter @tomato/eval-runner enqueue --wait     also wait and print the table
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { createDb, schema } from '@tomato/db';
-import { DATASET_ID, PROMPT_NAME } from '@tomato/db/seed';
+import { createDb, insertRun, loadPack, schema } from '@tomato/db';
+import { PROMPT_NAME } from '@tomato/db/seed';
 import { createBlockingRedis } from '@tomato/redis';
-import { formatInr, newUlid } from '@tomato/shared';
+import { formatInr } from '@tomato/shared';
 import { Queue } from 'bullmq';
 import { eq } from '@tomato/db';
 import { type EvalJob, QUEUE_NAME } from './worker.ts';
@@ -17,23 +18,28 @@ const { values } = parseArgs({
   // pnpm passes a "--" on to the script.
   args: process.argv.slice(2).filter((a) => a !== '--'),
   options: {
+    prompt: { type: 'string', default: PROMPT_NAME },
     versions: { type: 'string', default: '1,2' },
-    models: { type: 'string', default: 'gpt-6-luna,claude-haiku-5-5' },
+    /** Left out: the models of the pack. */
+    models: { type: 'string' },
     wait: { type: 'boolean', default: false },
   },
 });
 const versions = values.versions.split(',').map(Number);
-const models = values.models.split(',');
 const { evalRuns, prompts } = schema;
 
 const { db, pool } = createDb({ max: 2, name: 'eval-enqueue' });
 const connection = createBlockingRedis();
 const queue = new Queue<EvalJob>(QUEUE_NAME, { connection });
 try {
-  const [prompt] = await db.select({ id: prompts.id }).from(prompts).where(eq(prompts.name, PROMPT_NAME));
-  if (!prompt) throw new Error(`There is no prompt "${PROMPT_NAME}". Run pnpm db:seed first.`);
-  const id = `run_${newUlid()}`;
-  await db.insert(evalRuns).values({ id, datasetId: DATASET_ID, promptId: prompt.id, versions, models, createdBy: 'cli' });
+  const [prompt] = await db.select({ id: prompts.id }).from(prompts).where(eq(prompts.name, values.prompt));
+  if (!prompt) throw new Error(`There is no prompt "${values.prompt}". Run pnpm db:seed first.`);
+  const pack = await loadPack(db, prompt.id);
+  if (!pack) throw new Error(`"${values.prompt}" has no eval pack.`);
+  const models = values.models?.split(',') ?? pack.dataset.models;
+  const run = await db.transaction((tx) => insertRun(tx, { datasetId: pack.dataset.id, promptId: prompt.id, versions, models, createdBy: 'cli' }));
+  if (!run) throw new Error('The eval pack has no cases.');
+  const { id } = run;
   await queue.add('run', { run_id: id }, { jobId: id });
   console.log(`Eval run ${id} is queued: versions ${versions.join(', ')} on ${models.join(', ')}.`);
   if (values.wait) await waitFor(id);
