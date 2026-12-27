@@ -203,3 +203,38 @@ describe('teams are never left with nothing', () => {
     await expect(updateTeam(db, t.id, { allowedProviders: [(await provider()).id] }, admin)).rejects.toThrow(/switched off/);
   });
 });
+
+describe('choosing teams on the page of the provider', () => {
+  const listOf = async (id: string) => (await db.select({ l: schema.teams.allowedProviders }).from(schema.teams).where(eq(schema.teams.id, id)))[0]?.l;
+  it('adds it to what the team may use today, and without it the team has no list again', async () => {
+    const { p } = await running();
+    const [plain, listed] = [await team(null), await team(['openai'])];
+    const added = await updateProvider(db, p.id, { teams: { add: [plain.id, listed.id], remove: [] } }, p.revision, admin);
+    const usual = (await loadProviders(db)).filter((x) => !x.deleted && x.access === 'all').map((x) => x.id);
+    expect((await listOf(plain.id))?.sort()).toEqual([...usual, p.id].sort());
+    expect(await listOf(listed.id)).toEqual(['openai', p.id]);
+    await updateProvider(db, p.id, { teams: { add: [], remove: [plain.id, listed.id] } }, added.revision, admin);
+    expect([await listOf(plain.id), await listOf(listed.id)]).toEqual([null, ['openai']]);
+  });
+  it('is one change: when one team cannot lose it, none does', async () => {
+    const { p } = await running();
+    const [only, other] = [await team([p.id]), await team(['openai', p.id])];
+    await expect(updateProvider(db, p.id, { teams: { add: [], remove: [other.id, only.id] } }, p.revision, admin)).rejects.toThrow(/no provider left/);
+    expect(await listOf(other.id)).toEqual(['openai', p.id]);
+  });
+  it('while the same teams are saved elsewhere nothing locks up', async () => {
+    const { p } = await running();
+    const list = [await team(['openai']), await team(['openai'])];
+    let at = p.revision;
+    for (let i = 0; i < 5; i++) {
+      const change = i % 2 ? { add: [], remove: list.map((t) => t.id) } : { add: list.map((t) => t.id), remove: [] };
+      const [mine] = await Promise.all([updateProvider(db, p.id, { teams: change }, at, admin), ...list.map((t) => updateTeam(db, t.id, { allowedProviders: ['openai', p.id] }, admin))]);
+      at = mine.revision;
+    }
+  });
+  it('an editor may not, and a team that does not exist is a 404', async () => {
+    const p = await provider();
+    await expect(updateProvider(db, p.id, { teams: { add: ['x'], remove: [] } }, p.revision, { name: 'e', role: 'editor' })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(updateProvider(db, p.id, { teams: { add: ['nope'], remove: [] } }, p.revision, admin)).rejects.toMatchObject({ code: 'not_found' });
+  });
+});

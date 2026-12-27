@@ -116,6 +116,10 @@ export async function listProviders() {
 export type ProviderView = Awaited<ReturnType<typeof listProviders>>[number];
 export type ModelView = ProviderView['models'][number];
 
+/** Every team that can be chosen for a provider. Those of the test hook come and go by themselves. */
+export const teamChoices = (): Promise<Named[]> =>
+  db().select({ id: teams.id, name: teams.name }).from(teams).where(and(isNull(teams.deletedAt), eq(teams.createdViaEvalHook, false))).orderBy(asc(teams.name));
+
 /** Throws a clear 400 for a name that points inside our own network. */
 export async function checkName(baseUrl: string): Promise<void> {
   await assertPublicName(baseUrl).catch((e: unknown) => {

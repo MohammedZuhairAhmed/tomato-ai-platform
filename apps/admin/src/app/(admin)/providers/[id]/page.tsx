@@ -6,7 +6,7 @@ import { KeyPool } from '@/components/provider-keys.tsx';
 import { Badge } from '@/components/ui.tsx';
 import { AutoRefresh } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
-import { getProvider, keyStorageReady } from '@/lib/providers.ts';
+import { getProvider, keyStorageReady, teamChoices } from '@/lib/providers.ts';
 
 export const metadata: Metadata = { title: 'Provider' };
 
@@ -16,6 +16,7 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
   if (!p) notFound();
   const admin = role === 'admin';
   const added = p.kind !== 'builtin';
+  const choices = added ? await teamChoices() : [];
   return (
     <>
       <div className="head">
@@ -44,7 +45,7 @@ export default async function ProviderPage({ params }: { params: Promise<{ id: s
           <div className="grid2">
             {/* A new key when saved values change, so a form never keeps showing an outdated one. */}
             <ProviderSettingsForm key={JSON.stringify([p.name, p.base_url, p.settings])} p={p} admin={admin} />
-            <AccessForm key={p.access} p={p} admin={admin} />
+            <AccessForm key={JSON.stringify([p.access, p.teams])} p={p} all={choices} admin={admin} />
           </div>
         </>
       )}

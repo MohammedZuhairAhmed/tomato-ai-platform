@@ -924,19 +924,56 @@ async function assertTeamsKeepOne(tx: Tx, off: string, what: string): Promise<vo
 const dropKeys = (tx: Tx, providerId: string) =>
   tx.update(providerKeys).set({ sealed: null, enabled: false, removedAt: new Date() }).where(and(eq(providerKeys.providerId, providerId), isNull(providerKeys.removedAt)));
 
+/** Which teams get the provider on their own list, and which lose it. Everybody else's list stays as it is. */
+export interface TeamAccess {
+  add: string[];
+  remove: string[];
+}
+
+/** In one order, and before any provider: whoever saves a team also takes the team first and its providers second. */
+const lockTeams = async (tx: Tx, ids: string[]): Promise<TeamRow[]> => {
+  const rows: TeamRow[] = [];
+  for (const id of [...new Set(ids)].sort()) rows.push(await lockTeam(tx, id));
+  return rows;
+};
+
+/** Writes what the form of the team would write: exactly the usual providers means "no list", so one that is opened to all teams later is allowed too. */
+async function changeTeamLists(tx: Tx, providerId: string, rows: TeamRow[], change: TeamAccess, actor: Actor): Promise<void> {
+  const all = (await loadProviders(tx)).filter((p) => !p.deleted);
+  const usual = all.filter((p) => p.access === 'all' && p.id !== providerId).map((p) => p.id);
+  const on = new Set(all.filter((p) => p.enabled && p.id !== providerId).map((p) => p.id));
+  for (const t of rows) {
+    const add = change.add.includes(t.id);
+    if (t.createdViaEvalHook) throw new ApiError('invalid_request', 'Teams made by the test hook have no list of their own', { param: 'teams' });
+    const has = t.allowedProviders?.includes(providerId) ?? false;
+    if (add === has) continue;
+    const list = add ? [...(t.allowedProviders ?? usual), providerId] : (t.allowedProviders ?? []).filter((p) => p !== providerId);
+    if (!add && !list.some((p) => on.has(p))) throw new ApiError('conflict', `${t.name} would have no provider left. Allow it another one first`, { param: 'teams' });
+    const allowedProviders = list.length === usual.length && usual.every((p) => list.includes(p)) ? null : list;
+    const [after] = await tx.update(teams).set({ allowedProviders, revision: sql`${teams.revision} + 1` }).where(eq(teams.id, t.id)).returning();
+    await outbox(tx, TOPICS.teams, t.id, toTeamConfig(after as TeamRow));
+    await audit(tx, actor, 'team.update', t.id, { before: { allowedProviders: t.allowedProviders }, after: { allowedProviders } });
+  }
+}
+
 export interface ProviderPatch {
   name?: string;
   baseUrl?: string;
   settings?: ProviderSettings;
   access?: 'chosen' | 'all';
   enabled?: boolean;
+  teams?: TeamAccess;
 }
 
 export async function updateProvider(db: Db, id: string, patch: ProviderPatch, expectedRevision: number, actor: Actor): Promise<ProviderConfig> {
   requireRole(actor, ['admin'], 'change providers');
-  const next = { ...patch, ...(patch.baseUrl === undefined ? {} : { baseUrl: allowedUrl(patch.baseUrl) }) };
+  const { teams: access, ...own } = patch;
+  const next: Omit<ProviderPatch, 'teams'> = { ...own, ...(patch.baseUrl === undefined ? {} : { baseUrl: allowedUrl(patch.baseUrl) }) };
+  const both = access?.add.find((t) => access.remove.includes(t));
+  if (both) throw new ApiError('invalid_request', `Team ${both} is on both lists`, { param: 'teams' });
   return db.transaction(async (tx) => {
     await lockSwitches(tx);
+    const changed = access ? await lockTeams(tx, [...access.add, ...access.remove]) : [];
     const p = await lockAdded(tx, id, expectedRevision);
     const moved = next.baseUrl !== undefined && next.baseUrl !== p.baseUrl;
     const models = await tx.select().from(providerModels).where(and(eq(providerModels.providerId, id), isNull(providerModels.deletedAt)));
@@ -952,9 +989,10 @@ export async function updateProvider(db: Db, id: string, patch: ProviderPatch, e
     const left = models.filter((m) => m.enabled && !outdated.includes(m.id));
     if (patch.enabled && left.length === 0) throw new ApiError('conflict', 'Switch on a model first. That needs a check that has passed');
     if (p.enabled && (next.enabled === false || left.length === 0)) await assertTeamsKeepOne(tx, id, 'switch it off');
-    await tx.update(providers).set(next).where(eq(providers.id, id));
-    const fields = Object.keys(next) as (keyof ProviderPatch)[];
-    await audit(tx, actor, 'provider.update', id, { before: Object.fromEntries(fields.map((k) => [k, p[k]])), after: { ...next, ...(moved ? { keys: 'removed, because the address changed' } : {}), ...(outdated.length ? { models_switched_off: outdated } : {}) } });
+    if (access) await changeTeamLists(tx, id, changed, access, actor);
+    const fields = Object.keys(next) as (keyof typeof next)[];
+    if (fields.length) await tx.update(providers).set(next).where(eq(providers.id, id));
+    if (fields.length) await audit(tx, actor, 'provider.update', id, { before: Object.fromEntries(fields.map((k) => [k, p[k]])), after: { ...next, ...(moved ? { keys: 'removed, because the address changed' } : {}), ...(outdated.length ? { models_switched_off: outdated } : {}) } });
     return announceProvider(tx, id);
   });
 }

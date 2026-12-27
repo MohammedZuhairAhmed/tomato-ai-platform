@@ -190,16 +190,59 @@ export function ProviderSettingsForm({ p, admin }: { p: ProviderView; admin: boo
   );
 }
 
-export function AccessForm({ p, admin }: { p: ProviderView; admin: boolean }) {
+interface Team {
+  id: string;
+  name: string;
+}
+/** A list that opens, with a search and one box per team. */
+function TeamPicker({ all, chosen, change }: { all: Team[]; chosen: ReadonlySet<string>; change: (ids: Set<string>) => void }) {
+  const [query, setQuery] = useState('');
+  const found = all.filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const toggle = (id: string) => {
+    const next = new Set(chosen);
+    if (!next.delete(id)) next.add(id);
+    change(next);
+  };
+  const names_ = names(all.filter((t) => chosen.has(t.id)));
+  return (
+    <details className="picker">
+      <summary>
+        <span className="wrap">{names_ || 'Choose teams'}</span>
+      </summary>
+      <div className="stack">
+        {all.length > 8 && <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()} placeholder="Search a team" aria-label="Search a team" />}
+        <div className="options" role="group" aria-label="Teams">
+          {found.map((t) => (
+            <label className="check" key={t.id}>
+              <input type="checkbox" checked={chosen.has(t.id)} onChange={() => toggle(t.id)} />
+              <span className="wrap">{t.name}</span>
+            </label>
+          ))}
+          {found.length === 0 && <span className="muted small">No team has this name.</span>}
+        </div>
+      </div>
+    </details>
+  );
+}
+
+export function AccessForm({ p, all, admin }: { p: ProviderView; all: Team[]; admin: boolean }) {
   const { send, busy, error } = useSend();
   const [access, setAccess] = useState(p.access);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(p.teams.map((t) => t.id)));
+  const before = new Set(p.teams.map((t) => t.id));
+  const add = [...chosen].filter((id) => !before.has(id));
+  const remove = [...before].filter((id) => !chosen.has(id));
+  const moved = access === 'chosen' && add.length + remove.length > 0;
+  const opens = access === 'all' && p.access !== 'all';
   return (
     <Card title="Who may use it">
       <form
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          void send('PATCH', `/api/admin/providers/${p.id}`, { access, expected_revision: p.revision }, 'Access saved');
+          // Only what was changed here, so a team that somebody else saves at the same time is left alone.
+          const body = { ...(access === p.access ? {} : { access }), ...(moved ? { teams: { add, remove } } : {}), expected_revision: p.revision };
+          void send('PATCH', `/api/admin/providers/${p.id}`, body, 'Access saved');
         }}
       >
         <fieldset disabled={!admin || busy} className="stack">
@@ -208,9 +251,11 @@ export function AccessForm({ p, admin }: { p: ProviderView; admin: boolean }) {
             <span>
               Chosen teams
               <br />
-              <span className="muted small">Only teams that tick this provider in their own settings. Now: {p.teams.length ? names(p.teams) : 'none'}.</span>
+              <span className="muted small">Only the teams you choose here. It is the same setting as "Allowed providers" of a team.</span>
             </span>
           </label>
+          {access === 'chosen' && <TeamPicker all={all} chosen={chosen} change={setChosen} />}
+          {access === 'chosen' && add.length > 0 && <p className="muted small">The prompts of {add.length === 1 ? 'this team' : 'these teams'} can then be sent to {p.name}, besides the providers they use today.</p>}
           <label className="check">
             <input type="radio" name="access" checked={access === 'all'} onChange={() => setAccess('all')} />
             <span>
@@ -228,8 +273,8 @@ export function AccessForm({ p, admin }: { p: ProviderView; admin: boolean }) {
         <FormError error={error} />
         {admin && (
           <div>
-            <button type="submit" className={access === 'all' && p.access !== 'all' ? 'danger' : 'primary'} disabled={busy || access === p.access}>
-              {access === 'all' && p.access !== 'all' ? 'Open to all teams' : 'Save'}
+            <button type="submit" className={opens ? 'danger' : 'primary'} disabled={busy || (access === p.access && !moved)}>
+              {opens ? 'Open to all teams' : 'Save'}
             </button>
           </div>
         )}
