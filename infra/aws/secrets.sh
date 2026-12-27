@@ -73,9 +73,11 @@ make SEARCH_API_KEY tmt_live_
 make MARKETING_API_KEY tmt_live_
 make MCP_TOKEN ''
 make SEED_ADMIN_PASSWORD ''
+make SEED_EDITOR_PASSWORD ''
 make SEED_VIEWER_PASSWORD ''
 # The stores keep the password of their first start, so these two are never changed afterwards.
 if [ -z "$ONLY" ]; then make POSTGRES_PASSWORD ''; make CLICKHOUSE_PASSWORD ''; fi
 echo
-echo "Read a password when you need it:"
+echo "Read a password when you need it (also SEED_EDITOR_PASSWORD, the login for graders, and SEED_VIEWER_PASSWORD):"
 echo "  aws ssm get-parameter --region $AWS_REGION --name /tomato/SEED_ADMIN_PASSWORD --with-decryption --query Parameter.Value --output text"
+echo "A user keeps the password of the first deploy after it was made. Making a new one later changes nothing."

@@ -172,6 +172,46 @@ describe.skipIf(!canRun)('admin', () => {
     expect((await viewer.call('GET', t)).status).toBe(404);
   });
 
+  it('gives graders an editor who can work on prompts, evals and policies, and cannot touch money, keys or the gate', async () => {
+    const { team } = await newTeam('grader');
+    const id = await newPrompt(true);
+    const promote = async (over: object = {}) => editor.call('POST', `/api/admin/prompts/${id}/promote`, { version: 2, expected_revision: await revisionOf(id), reason: 'better', ...over });
+    expect((await promote()).status, 'the gate has not passed').toBe(409);
+    expect((await promote({ override_gate: true })).status, 'passing over the gate').toBe(403);
+
+    const datasetId = `ds_editor_${uid}`;
+    const row = { model: 'gpt-6-luna', passed: 1, total: 1, accuracy: 1, critical_passed: 1, critical_total: 1, p50_ms: 1, p95_ms: 1, mean_cost_mc: 1, errors: 0 };
+    await db.insert(schema.evalDatasets).values({ id: datasetId, name: datasetId });
+    const runId = `run_editor_${uid}`;
+    await db.insert(schema.evalRuns).values({ id: runId, datasetId, promptId: id, versions: [1, 2], models: ['gpt-6-luna'], status: 'done', createdBy: 'test', summary: [{ ...row, version: 1 }, { ...row, version: 2 }] });
+    const promoted = await promote();
+    expect(promoted.status, promoted.text).toBe(200);
+    await db.delete(schema.evalRuns).where(eq(schema.evalRuns.id, runId));
+    await db.delete(schema.evalDatasets).where(eq(schema.evalDatasets.id, datasetId));
+
+    const policy = await editor.call('POST', '/api/admin/policies', { name: `grader-${uid}`, definition: { kind: 'ordered', models: ['gpt-6-luna', 'claude-haiku-5-5'], others: false, max_usd_per_m: null, max_first_byte_ms: null } });
+    expect(policy.status, policy.text).toBe(201);
+    expect((await editor.call('DELETE', `/api/admin/policies/${policy.json.policy.id}`, {})).status).toBe(200);
+    const event = traceEvent(team.id, team.name);
+    await insertTraceEvents(ch, [event]);
+    expect((await editor.call('GET', `/api/admin/traces/${event.summary?.trace_id}`)).status, 'a trace of any team').toBe(200);
+
+    const price = { input: 1, output: 1 };
+    const provider = { id: `ed-${uid}`, name: 'x', base_url: 'https://models.example.com/v1' };
+    const model = { upstream_id: 'x', quality_rank: 1, default_ttfb_ms: 100, caps: { tools: true, jsonSchema: true, streaming: true, contextTokens: 1000, maxOutputTokens: 100 }, price };
+    const refused = {
+      budget: await editor.call('PUT', `/api/admin/teams/${team.id}/budgets`, { period: 'daily', limit_inr: 5, limit_tokens: null }),
+      topUp: await editor.call('POST', `/api/admin/teams/${team.id}/top-up`, { period: 'monthly', amount_inr: 5 }),
+      teamKey: await editor.call('POST', `/api/admin/teams/${team.id}/keys`, { name: 'k' }),
+      providerKey: await editor.call('POST', '/api/admin/providers/openai/keys', { name: 'k', org: 'o', key: 'not-a-real-key' }),
+      provider: await editor.call('POST', '/api/admin/providers', provider),
+      model: await editor.call('POST', '/api/admin/providers/openai/models', { id: `m-${uid}`, ...model }),
+      price: await editor.call('PATCH', '/api/admin/providers/openai/models/gpt-6-luna', { price, expected_revision: 1 }),
+      shadow: await editor.call('POST', '/api/admin/shadow', { team_id: team.id, model: 'claude-haiku-5-5', confirm: true }),
+    };
+    expect(Object.fromEntries(Object.entries(refused).map(([k, r]) => [k, r.status]))).toEqual(Object.fromEntries(Object.keys(refused).map((k) => [k, 403])));
+  });
+
   it('purges every cache for an admin with a reason, and for nobody else', async () => {
     const path = '/api/admin/cache/purge-all';
     const before = await lastAudit('_global');
