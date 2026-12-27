@@ -20,6 +20,8 @@ pnpm --filter @tomato/eval-runner enqueue --wait --prompt ticket-triage
   part of that team's budget for evals is used up. The admin app can continue such a run.
 - **Errors**: 429 waits for `Retry-After`. A case that fails for a technical reason, or that a fallback
   model answered, is recorded as an error. A used-up budget or a rejected key stops the run.
+- **Database away**: the run waits 2 and then 10 seconds, and goes on where it stopped (`src/outage.ts`). After
+  that it stops with the reason, and "Continue the run" asks only the rest.
 - **Restart**: results are stored one by one. A run that was interrupted continues where it stopped, and
   one whose job was lost is found again within two minutes.
 

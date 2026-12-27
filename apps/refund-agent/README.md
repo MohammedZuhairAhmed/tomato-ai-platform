@@ -11,7 +11,8 @@ synthetic.
   the chat says so and starts again on the live version.
 - **Traces**: all model calls of a turn share one trace id (`traceparent`). The turn (`agent.turn`) and
   each tool call are sent as OTLP spans to `POST /v1/traces` of the gateway.
-- **Retries**: none in the app. The gateway retries and falls back.
+- **Retries**: the gateway retries and falls back. The app itself only asks again, up to three times with a second
+  between, when a gateway refuses with 503 `overloaded`: no model was called then, so nothing is paid twice.
 
 ## Tools
 
@@ -50,9 +51,9 @@ for 30 minutes after the last message.
 ## Demo data
 
 `pnpm db:seed` creates 40 orders with dates relative to the current time. The seed and this app (at
-start-up and every 6 hours) move the dates of orders that nobody has refunded, so "delivered 2 days ago"
-stays true. Refunded orders stay refunded. The sample prompts on the page are picked from the orders as
-they are now.
+start-up and every hour) move the dates of orders that nobody has refunded, so "delivered 2 days ago"
+stays true. A refund by a visitor is taken back after a day, so that there is always an order to try. The
+sample prompts on the page are picked from the orders as they are now, each with the right answer below it.
 
 ## Settings
 

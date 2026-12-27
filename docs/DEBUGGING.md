@@ -81,6 +81,7 @@ Lines that do not start with `{` are Next.js starting, or a program that crashed
 | "I got a 503 overloaded" | `reason` on the `request failed` line, `gateway_loop_lag_ms` and `gateway_in_flight` in `/metrics` | Too few gateways for the moment, or one team with 100 requests open |
 | "It is slow" | `latency_ms`, `ttfb_ms` and `overhead_ms` on the `request` line. Overhead is our part | High overhead: too few gateways, see `gateway_overhead_ms` in `/metrics`. Low overhead: the provider, look at its `provider.attempt` spans |
 | "The answer came from another model" | `fallback: true`, and the `provider call failed` or `provider skipped` line before it | `kind` says why: `rate_limited`, `timeout`, `bad_key`, `no_credit`, `unavailable` |
+| "The cache is never used" | The header `x-tomato-cache-reason` on the answer | It is there when the request may not use the cache, and says why: `personal-data`, `tools`, `temperature`, `cache-off`, … |
 | "It answers with old text" | `cache: hit` on the `request` line | Admin, Teams: purge the cache |
 | "The bill is wrong" | The charges of the trace, with tokens and price version | One line per provider call. A failed attempt that used tokens is billed too |
 | "Our provider wants the request id" | `provider_request_id` on the attempt | Give them that, or our `x-client-request-id` |

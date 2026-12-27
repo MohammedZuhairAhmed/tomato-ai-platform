@@ -35,6 +35,9 @@ I steered the system by asking questions and making decisions, and the AI then m
 | 27 December | I asked the MCP server about yesterday, and it showed today's budget. That is a bug | A closed day now shows its own budget, with a test. Token limits are missing for days closed before the fix |
 | 27 December | An admin shouldn't type in any address, only pick a provider whose format we support | A fixed list with models and prices, ready to use in a policy (D31). A new company needs a small code change |
 | 27 December | Each team has its own critical cases, so evals must be plug and play, and the platform stays stateless | A team imports one file with its cases and its rule, and the gate works at once. The refund rules left the core of the eval runner. Making a gate weaker needs an admin |
+| 27 December | A shadow copy and the tools of an app belong inside the tree of a trace, not in a list of their own | The page of a trace shows one tree. For an app that reports no spans, the time of a tool is measured from outside, and the page says so |
+| 27 December | What the platform itself pays confused me, so it has to be on the dashboard | A row for the platform with the reasons (cache, shadow traffic, checks), and the total bill |
+| 27 December | What happens to an eval run when the database goes down in the middle? | The run waits and goes on by itself. Calls that were open are paid twice, at most four |
 | 27 December | The team that runs an eval should pay for it, not a shared team | Evals are charged to the team that owns them, from a part of its budget that is set when the team is created. The rest stays for its customers |
 
 ## Where the AI was wrong
@@ -47,6 +50,9 @@ Its first answer was not always right. Tests, reviews and my own questions found
 - **Overload:** at three times its load a gateway accepted everything and callers waited up to 9 seconds. Now it refuses early with `Retry-After`.
 - **Refund agent:** it kept the text of a chat but not what its tools had done. A real model then told a customer that the refund it had just paid was never made. The stand-in had not shown this. Tool calls are part of the history now.
 - **MCP server:** the AI saw that a question about yesterday returned today's budget, and called it an oddity. I asked about it, and it was a bug.
+
+- **Personal data:** real models took the placeholder for a phone number for a template that nobody had filled in, and told the customer so. I saw it while testing by hand. The gateway now explains placeholders to the model.
+- **Cache with a slow provider:** the call for an embedding was cut off after half a second, so such answers were never found again in other words. Now the answer is stored when the embedding arrives.
 
 ## What the author verified
 
@@ -62,4 +68,5 @@ I read the code myself. The test runs I started on my own Mac and in my own acco
 | 25 December | Live site on AWS, with the provider stand-in | `scripts/smoke.sh` over the internet | 22 of 22 |
 | 26 December | The live MCP server | I ran a script that asks it five questions, such as "which team spent the most yesterday?" | All answered, and one answer showed the budget bug above |
 | 27 December | The fix for it, deployed from `main` | GitHub Actions, `scripts/smoke.sh` over the internet | All tests passed, 22 of 22, live 13 minutes after the push |
+| 27 December | Every feature by hand, with real OpenAI, Anthropic and Groq keys | I went through [qa/README.md](qa/README.md) as admin, editor and developer, for a day | What did not hold was fixed the same evening. Numbers: [docs/TEST_REPORT.md](docs/TEST_REPORT.md), "A day as one of its teams" |
 | Before submitting | Code | Read by me | No changes by hand |
