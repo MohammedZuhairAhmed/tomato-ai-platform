@@ -5,6 +5,7 @@ import type { RequestContext } from '../context.ts';
 const UNSUPPORTED = ['logprobs', 'top_logprobs', 'functions', 'function_call', 'audio', 'web_search_options'] as const;
 
 export function parseRequest(ctx: RequestContext, body: unknown): void {
+  if (body === undefined || body === null) throw new ApiError('invalid_request', 'The request has no body. Send JSON with "messages"');
   const parsed = chatRequestSchema.safeParse(body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

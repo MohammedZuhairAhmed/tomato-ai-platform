@@ -19,6 +19,7 @@ export const modelCapsSchema = z.object({
   tools: z.boolean(),
   jsonSchema: z.boolean(),
   reasoningEffort: z.boolean().optional(),
+  reasoningOff: z.boolean().optional(),
 });
 
 /** One test call of the check, in plain words. */

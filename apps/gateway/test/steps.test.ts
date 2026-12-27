@@ -34,7 +34,9 @@ describe('parsing', () => {
     [{ model: 'auto' }, '"messages" is missing', 'messages'],
     [{ messages: [{ content: 'x' }] }, '"messages.0.role" is missing', 'messages.0.role'],
     [{ messages: 'x' }, 'Invalid request at "messages": Invalid input: expected array, received string', 'messages'],
-    [null, 'Invalid request: Invalid input: expected object, received null', null],
+    [undefined, 'The request has no body. Send JSON with "messages"', null],
+    [null, 'The request has no body. Send JSON with "messages"', null],
+    ['x', 'Invalid request: Invalid input: expected object, received string', null],
   ])('says in plain words what is wrong with %j', (body, message, param) => expect(() => parse(body)).toThrow(expect.objectContaining({ message, param })));
   it.each([['fail-provider=openai', 'openai'], [' Fail-Provider = Anthropic ', 'anthropic'], [undefined, null], ['', null]])('chaos %j', (h, p) => expect(parseChaos(h)).toBe(p));
   it.each(['fail-provider=gemini', 'fail-provider=mock', 'nonsense'])('unknown chaos %j is a 400', (h) => expect(() => parseChaos(h)).toThrow(expect.objectContaining({ code: 'unknown_chaos_provider' })));

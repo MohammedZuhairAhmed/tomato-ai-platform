@@ -259,7 +259,7 @@ As the admin, Providers. There are two ways, and both start switched off.
 | Name of the output limit | `max_completion_tokens` |
 | Model: our name, name at the provider | `my-luna`, `gpt-6-luna` |
 | Prices | input 0.1, output 0.5, cached 0.01 |
-| Abilities | tools, JSON schema, temperature. Not stop |
+| Abilities | tools, JSON schema, temperature, "Switch reasoning off". Not stop. Without the last one the check of the tools fails, and says what to do |
 
 Then for A and B, follow "Steps until teams can use it" on the provider's page:
 

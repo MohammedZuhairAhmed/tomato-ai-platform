@@ -26,6 +26,8 @@ export function toCompatibleBody(req: ChatRequest, model: ModelInfo, stream: boo
   if (req.response_format != null) body.response_format = req.response_format;
   if (req.seed != null) body.seed = req.seed;
   if (caps.reasoningEffort && req.reasoning_effort != null) body.reasoning_effort = req.reasoning_effort;
+  // As for OpenAI itself: always with tools and sampling settings, otherwise unless the caller asks for reasoning.
+  if (caps.reasoningOff && (req.tools?.length || req.temperature != null || req.top_p != null || body.reasoning_effort === undefined)) body.reasoning_effort = 'none';
   if (caps.sampling && req.temperature != null) body.temperature = req.temperature;
   if (caps.sampling && req.top_p != null) body.top_p = req.top_p;
   if (caps.stop && req.stop) body.stop = req.stop;

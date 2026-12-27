@@ -388,6 +388,7 @@ const ABILITIES = [
   ['sampling', 'temperature and top_p', true],
   ['stop', 'Stop sequences', true],
   ['reasoningEffort', 'reasoning_effort', false],
+  ['reasoningOff', 'Switch reasoning off (sends reasoning_effort: none). GPT-6 models need it for tools and temperature', false],
 ] as const;
 
 export function Models({ p, admin }: { p: ProviderView; admin: boolean }) {

@@ -151,18 +151,18 @@ interface ModelFields {
   upstream_id: string;
   quality_rank: number;
   default_ttfb_ms: number;
-  caps: { tools: boolean; jsonSchema: boolean; sampling: boolean; stop: boolean; reasoningEffort?: boolean | undefined };
+  caps: { tools: boolean; jsonSchema: boolean; sampling: boolean; stop: boolean; reasoningEffort?: boolean | undefined; reasoningOff?: boolean | undefined };
   price: { input: number; output: number; cached?: number | undefined; cache_write?: number | undefined };
 }
 /** From the names on the wire to those in the database. Only the fields that were sent. */
 export function toModelInput<T extends Partial<ModelFields>>(b: T): Partial<ModelInput> {
-  const { reasoningEffort, ...caps } = b.caps ?? ({} as ModelFields['caps']);
+  const { reasoningEffort, reasoningOff, ...caps } = b.caps ?? ({} as ModelFields['caps']);
   const all: Partial<ModelInput> = {
     ...(b.upstream_id === undefined ? {} : { upstreamId: b.upstream_id }),
     ...(b.quality_rank === undefined ? {} : { qualityRank: b.quality_rank }),
     ...(b.default_ttfb_ms === undefined ? {} : { defaultTtfbMs: b.default_ttfb_ms }),
     // The last two describe special cases of the built-in models.
-    ...(b.caps ? { caps: { ...caps, ...(reasoningEffort ? { reasoningEffort } : {}), forcedToolChoice: true, alwaysThinks: false } } : {}),
+    ...(b.caps ? { caps: { ...caps, ...(reasoningEffort ? { reasoningEffort } : {}), ...(reasoningOff ? { reasoningOff } : {}), forcedToolChoice: true, alwaysThinks: false } } : {}),
     ...(b.price ? { price: { input: b.price.input, output: b.price.output, cached: b.price.cached, cacheWrite: b.price.cache_write } } : {}),
   };
   return all;

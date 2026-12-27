@@ -92,7 +92,7 @@ GPT-4o and GPT-4.1 models were not used because they shut down on 14 January 202
 
 | Provider | Rule | What the gateway does |
 |---|---|---|
-| OpenAI | GPT-6 takes tools and `temperature` only with `reasoning_effort: "none"` | Sends that |
+| OpenAI | GPT-6 takes tools and `temperature` only with `reasoning_effort: "none"` | Sends that. For a provider added by address it is an ability of the model, "Switch reasoning off" |
 | OpenAI | `stop`, `n`, penalties and `logit_bias` are refused | Cuts at `stop` itself; answers 400 for `n` above 1; leaves the others out and notes them on the trace |
 | OpenAI | No credit is a 429 with the code `insufficient_quota` | Treats it as an empty account, not as a rate limit |
 | Anthropic | `temperature` and `top_p` are refused | Leaves them out and notes them on the trace |

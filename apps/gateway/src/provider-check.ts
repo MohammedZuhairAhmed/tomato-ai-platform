@@ -159,6 +159,7 @@ function explain(e: unknown): string {
   if (e.kind === 'bad_key') return 'The provider does not accept this key';
   if (e.kind === 'no_credit') return `The account has no credit: ${message}`;
   if (e.kind === 'model_missing') return `The provider does not know this model: ${message}`;
+  if (e.kind === 'caller' && message.includes('reasoning_effort')) return `The provider refused the request. Edit the model and tick "Switch reasoning off", then check again. It said: ${message}`;
   if (e.kind === 'caller') return `The provider refused the request: ${message}`;
   return message;
 }
