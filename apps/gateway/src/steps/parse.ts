@@ -9,6 +9,8 @@ export function parseRequest(ctx: RequestContext, body: unknown): void {
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const param = issue?.path.join('.') || undefined;
+    // "expected array, received undefined" is right, and nobody wants to read it.
+    if (param && issue && isMissing(body, issue.path)) throw new ApiError('invalid_request', `"${param}" is missing`, { param });
     throw new ApiError('invalid_request', `Invalid request${param ? ` at "${param}"` : ''}: ${issue?.message ?? 'bad body'}`, param ? { param } : {});
   }
   const req: ChatRequest = parsed.data;
@@ -20,6 +22,8 @@ export function parseRequest(ctx: RequestContext, body: unknown): void {
   ctx.stream = req.stream === true;
   ctx.requestedModel = req.model;
 }
+
+const isMissing = (body: unknown, path: readonly PropertyKey[]): boolean => path.reduce<unknown>((at, key) => (at as Record<PropertyKey, unknown> | null | undefined)?.[key], body) === undefined;
 
 /** `X-Tomato-Chaos: fail-provider=<name>`: that provider fails for this request only. `known` are the names this team may use. */
 export function parseChaos(header: string | undefined, known: readonly string[] = BUILT_IN.openProviders): string | null {
