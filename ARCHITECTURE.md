@@ -403,9 +403,11 @@ An editor or admin makes one, and any team can use it as its default or on a nam
 
 - **`max_usd_per_m`** is hard, for 3 input tokens to 1 output token. **`max_first_byte_ms`** is a wish: if no model meets it, it is ignored for that request and the `route` span says so.
 - **`others`** (on by default) adds every other model the team may use, cheapest first, after the policy's own. Without it a policy can be tied to one provider, and the preview warns about that.
+- **A caller who names a model** gets it first, whatever the policy's price limit says, as with the standard policies. The limit is for models that the policy chooses.
 - The best-of-each-provider rule of §8.1 does not apply: the written order is kept.
 - A policy that a gateway does not know yet never fails a request. It uses `cheapest` and says so in the log and on the span.
 - The cache key holds the policy's id and revision, so an edited policy starts without old answers.
+- **Going back to a version without custom policies:** such a team is still answered, but in the order of `fastest`. Give these teams a standard policy first. A team that lists only added providers has no model there.
 - A policy in use cannot be deleted, and one that no model can satisfy cannot be saved.
 
 ### 8.6 A/B routing

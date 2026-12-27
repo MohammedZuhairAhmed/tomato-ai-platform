@@ -160,6 +160,7 @@ export async function createTeam(
   requireRole(actor, ['admin'], 'create teams');
   const cache = input.cache ?? DEFAULT_CACHE;
   return db.transaction(async (tx) => {
+    if (input.allowedProviders) await checkAllowed(tx, input.allowedProviders);
     await checkRouting(tx, input.routing);
     const [team] = await tx
       .insert(teams)
@@ -257,8 +258,9 @@ export async function updateTeam(
       }
       assertPiiConfig(patch.pii);
     }
-    if (patch.routing) await checkRouting(tx, patch.routing);
+    // Providers first and names second, as when a model is added. The other way round the two could wait for each other.
     if (patch.allowedProviders) await checkAllowed(tx, patch.allowedProviders);
+    if (patch.routing) await checkRouting(tx, patch.routing);
     const [after] = await tx
       .update(teams)
       .set({ ...patch, revision: sql`${teams.revision} + 1` })
@@ -904,6 +906,9 @@ async function checkAllowed(tx: Tx, ids: string[]): Promise<void> {
   if (!rows.some((r) => r.enabled) && !ids.includes('mock')) throw new ApiError('invalid_request', 'All of these providers are switched off, so the team could not send anything', { param: 'allowed_providers' });
 }
 
+/** Held by whoever may switch something off, so that two providers of one team cannot go at the same moment. Always the first lock. */
+const lockSwitches = (tx: Tx) => tx.execute(sql`select pg_advisory_xact_lock(hashtext('tomato:switches'))`);
+
 /** Teams that could reach nothing any more if this provider were off. A team without a list always has the built-in ones. */
 async function assertTeamsKeepOne(tx: Tx, off: string, what: string): Promise<void> {
   const on = new Set((await loadProviders(tx)).filter((p) => p.id !== off && p.enabled && !p.deleted && (p.kind === 'builtin' || p.models.some((m) => m.enabled))).map((p) => p.id));
@@ -928,6 +933,7 @@ export async function updateProvider(db: Db, id: string, patch: ProviderPatch, e
   requireRole(actor, ['admin'], 'change providers');
   const next = { ...patch, ...(patch.baseUrl === undefined ? {} : { baseUrl: allowedUrl(patch.baseUrl) }) };
   return db.transaction(async (tx) => {
+    await lockSwitches(tx);
     const p = await lockAdded(tx, id, expectedRevision);
     const moved = next.baseUrl !== undefined && next.baseUrl !== p.baseUrl;
     const models = await tx.select().from(providerModels).where(and(eq(providerModels.providerId, id), isNull(providerModels.deletedAt)));
@@ -954,6 +960,7 @@ export async function updateProvider(db: Db, id: string, patch: ProviderPatch, e
 export async function deleteProvider(db: Db, id: string, actor: Actor): Promise<void> {
   requireRole(actor, ['admin'], 'delete providers');
   await db.transaction(async (tx) => {
+    await lockSwitches(tx);
     const p = await lockAdded(tx, id);
     await assertTeamsKeepOne(tx, id, 'delete it');
     await dropKeys(tx, id);
@@ -1025,6 +1032,7 @@ const providerOnOnlyThrough = async (tx: Tx, p: ProviderRow, modelId: string): P
 export async function updateModel(db: Db, providerId: string, modelId: string, patch: Partial<ModelInput> & { enabled?: boolean }, expectedRevision: number, actor: Actor): Promise<ProviderConfig> {
   requireRole(actor, ['admin'], 'change models');
   return db.transaction(async (tx) => {
+    await lockSwitches(tx);
     const { p, m } = await lockModel(tx, providerId, modelId, expectedRevision);
     const { price, ...fields } = patch;
     if (price) await setPrice(tx, modelId, providerId, price, actor);
@@ -1044,6 +1052,7 @@ export async function updateModel(db: Db, providerId: string, modelId: string, p
 export async function deleteModel(db: Db, providerId: string, modelId: string, actor: Actor): Promise<void> {
   requireRole(actor, ['admin'], 'delete models');
   await db.transaction(async (tx) => {
+    await lockSwitches(tx);
     const { p, m } = await lockModel(tx, providerId, modelId);
     if (m.enabled && (await providerOnOnlyThrough(tx, p, modelId))) await assertTeamsKeepOne(tx, providerId, 'delete it');
     await tx.update(providerModels).set({ enabled: false, deletedAt: new Date() }).where(eq(providerModels.id, modelId));

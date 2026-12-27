@@ -9,16 +9,24 @@ set -euo pipefail
 : "${AWS_REGION:?Set AWS_REGION}"
 ONLY="${1:-}"
 
-exists() { [ -n "$(aws ssm describe-parameters --region "$AWS_REGION" --parameter-filters "Key=Name,Values=/tomato/$1" --query 'Parameters[].Name' --output text)" ]; }
+# An AWS call that fails must not look like "not there": a key pair would be made again.
+exists() {
+  local found
+  found=$(aws ssm describe-parameters --region "$AWS_REGION" --parameter-filters "Key=Name,Values=/tomato/$1" --query 'Parameters[].Name' --output text) || { echo "AWS did not answer whether $1 exists. Nothing was changed" >&2; exit 1; }
+  [ -n "$found" ]
+}
 # The value goes through standard input, so it is not in the list of processes or in the shell history.
 # Not as --cli-input-json: the AWS CLI reads that file twice, and a pipe is empty the second time.
+# A third argument "new" makes AWS itself refuse to replace a value that is already there.
 put() {
+  local overwrite=--overwrite
+  if [ "${3:-}" = new ]; then overwrite=--no-overwrite; fi
   printf '%s' "$2" | python3 -c '
 import sys
 value = sys.stdin.read().strip()
 if not value or "\n" in value or chr(39) in value: sys.exit("The value is empty, or has a quote or a line break in it")
 sys.stdout.write(value)' |
-    aws ssm put-parameter --region "$AWS_REGION" --name "/tomato/$1" --type SecureString --overwrite --value file:///dev/stdin > /dev/null
+    aws ssm put-parameter --region "$AWS_REGION" --name "/tomato/$1" --type SecureString "$overwrite" --value file:///dev/stdin > /dev/null
   echo "  saved   $1"
 }
 ask() {
@@ -39,14 +47,17 @@ pair() {
   if [ -n "$ONLY" ] && [ "$ONLY" != PROVIDER_KEYS ]; then return 0; fi
   if exists PROVIDER_KEYS_PUBLIC; then
     if exists PROVIDER_KEYS_PRIVATE; then echo "  kept    PROVIDER_KEYS (never replaced)"; else echo "  BROKEN  PROVIDER_KEYS_PRIVATE is gone, so the stored keys cannot be opened. Nothing was changed" >&2; return 1; fi
+  elif exists PROVIDER_KEYS_PRIVATE; then
+    echo "  BROKEN  Only PROVIDER_KEYS_PRIVATE is there, from a run that was cut off. Delete /tomato/PROVIDER_KEYS_PRIVATE and run this again. Nothing was changed" >&2
+    return 1
   else
     local both
     both=$(node -e '
       const { publicKey, privateKey } = require("node:crypto").generateKeyPairSync("x25519");
       const out = (k, type) => k.export({ format: "der", type }).toString("base64");
       process.stdout.write(out(publicKey, "spki") + " " + out(privateKey, "pkcs8"));')
-    put PROVIDER_KEYS_PRIVATE "${both#* }"
-    put PROVIDER_KEYS_PUBLIC "${both% *}"
+    put PROVIDER_KEYS_PRIVATE "${both#* }" new
+    put PROVIDER_KEYS_PUBLIC "${both% *}" new
   fi
   # Belongs to it: the admin app uses it to ask a gateway for a test call.
   ONLY='' make INTERNAL_TOKEN ''

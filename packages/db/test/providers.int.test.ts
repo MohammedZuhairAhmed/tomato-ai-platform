@@ -177,6 +177,26 @@ describe('teams are never left with nothing', () => {
     await updateTeam(db, t.id, { allowedProviders: [p.id, 'openai'] }, admin);
     await deleteProvider(db, p.id, admin);
   });
+  it('two providers of one team cannot go off at the same moment', async () => {
+    for (let i = 0; i < 3; i++) {
+      const [a, b] = [await running(), await running()];
+      const t = await team([a.p.id, b.p.id]);
+      const done = await Promise.allSettled([a, b].map(({ p }) => updateProvider(db, p.id, { enabled: false }, p.revision, admin)));
+      expect(done.map((d) => d.status).sort()).toEqual(['fulfilled', 'rejected']);
+      await updateTeam(db, t.id, { allowedProviders: ['openai'] }, admin);
+    }
+  });
+  it('a new team is checked in the same way', async () => {
+    const off = await provider();
+    await expect(createTeam(db, { name: `t-${uid()}`, rpm: 60, routing: { default: 'cheapest', routes: {} }, allowedProviders: [off.id] }, admin)).rejects.toThrow(/switched off/);
+  });
+  it('a model that is added while a team is saved with routes and providers does not lock up', async () => {
+    for (let i = 0; i < 5; i++) {
+      const { p } = await running();
+      const t = await team([p.id, 'openai']);
+      await Promise.all([addModel(db, p.id, model(), admin), updateTeam(db, t.id, { routing: { default: 'cheapest', routes: { [`r-${uid()}`]: 'fastest' } }, allowedProviders: [p.id, 'openai'] }, admin)]);
+    }
+  });
   it('a team cannot choose only providers that are off or do not exist', async () => {
     const t = await team(null);
     await expect(updateTeam(db, t.id, { allowedProviders: ['nobody'] }, admin)).rejects.toThrow(/no provider called/);

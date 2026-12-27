@@ -24,7 +24,7 @@ export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: C
 
   const raw = await s.cacheRedis.get(keys.exactCache(ctx.team.id, key.exact)).catch(() => null);
   const exact = raw ? (JSON.parse(raw) as CachedAnswer) : null;
-  if (exact && owned(ctx, exact)) {
+  if (exact && owned(ctx, exact) && offered(ctx, s, exact)) {
     span.end('ok', { 'tomato.cache': 'exact' });
     return hit(ctx, s, 'exact', exact);
   }
@@ -39,7 +39,7 @@ export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: C
   ctx.externalMs += performance.now() - waiting;
   const near = vector && (await s.semantic.nearest(ctx.team.id, key, vector).catch(() => null));
   const similarity: Record<string, number> = near ? { 'tomato.cache_similarity': Number(near.similarity.toFixed(4)) } : {};
-  if (near && near.similarity >= ctx.team.cache.threshold && sameMeaningAllowed(key, near) && owned(ctx, near.answer)) {
+  if (near && near.similarity >= ctx.team.cache.threshold && sameMeaningAllowed(key, near) && owned(ctx, near.answer) && offered(ctx, s, near.answer)) {
     s.semantic.hit(near.id);
     saveExact(ctx, s, key, near.answer);
     span.end('ok', { 'tomato.cache': 'semantic', ...similarity });
@@ -62,6 +62,12 @@ function owned(ctx: RequestContext, a: CachedAnswer): boolean {
   if (a.team_id === ctx.team.id) return true;
   ctx.log.fatal({ security: 'cache_isolation', team_id: ctx.team.id }, 'refused a cache entry of another team');
   return false;
+}
+
+/** A model that was switched off, or that this team may not use any more, does not go on answering from the cache. */
+function offered(ctx: RequestContext, s: Services, a: CachedAnswer): boolean {
+  const catalogue = catalogueOf(s);
+  return a.provider === 'mock' || (catalogue.find(a.model) !== undefined && catalogue.mayUse(ctx.team.allowed_providers, a.provider));
 }
 
 async function embed(ctx: RequestContext, s: Services, question: string): Promise<string | null> {

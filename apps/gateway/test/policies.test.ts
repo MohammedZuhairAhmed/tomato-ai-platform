@@ -1,4 +1,4 @@
-import { BUILT_IN, defaultRateCard, type PolicyConfig, type PolicyDefinition } from '@tomato/shared';
+import { BUILT_IN, Catalogue, defaultRateCard, type ModelInfo, type PolicyConfig, type PolicyDefinition } from '@tomato/shared';
 import { describe, expect, it } from 'vitest';
 import { cacheKey } from '../src/cache/keys.ts';
 import type { Services } from '../src/services.ts';
@@ -63,6 +63,19 @@ describe('a team on a custom policy', () => {
   it('without a usable model the answer says why', () => {
     expect(() => plan(policy({ models: ['gpt-6-sol'] }), { ...onPolicy, allowed_providers: ['anthropic'] })).toThrow(/"support" has no model/);
   });
+});
+
+it('a model that was asked for by name is still found after the catalogue was replaced in between', () => {
+  const added = (): Catalogue => new Catalogue([{ id: 'acme', name: 'Acme', kind: 'openai_compatible', access: 'all', enabled: true }], [{ ...(BUILT_IN.find('gpt-6-luna') as ModelInfo), id: 'acme-small', provider: 'acme' }]);
+  const card = defaultRateCard(90);
+  card.models['acme-small'] = { provider: 'acme', usd: { input: 1, cached: 1, cacheWrite: 1, output: 1 } };
+  const config = { catalogue: added(), card: () => card, policy: () => undefined };
+  const s = services(undefined, { config, adapters: new Map(['openai', 'anthropic', 'acme'].map((x) => [x, {}])) });
+  const c = context(chat('x', { model: 'acme-small' }), { team: team({}) });
+  const choice = choosePolicy(c, s);
+  config.catalogue = added();
+  route(c, s, choice);
+  expect(c.candidates[0]?.model.id).toBe('acme-small');
 });
 
 it('a model without a price is never used, by no policy and not by name', () => {

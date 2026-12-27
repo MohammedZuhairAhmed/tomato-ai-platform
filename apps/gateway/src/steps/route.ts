@@ -60,7 +60,9 @@ export function route(ctx: RequestContext, s: Services, choice: RouteChoice): vo
   const span = ctx.tracer.start('route');
   const card = s.config.card(ctx.startMs);
   const allowed = usableModels(ctx, s);
-  const { pinned, custom } = choice;
+  const { custom } = choice;
+  // Looked up again: the catalogue can have been replaced since the choice, and its added models are new objects then.
+  const pinned = choice.pinned && (catalogueOf(s).find(choice.pinned.id) ?? null);
   if (pinned && pinned.provider !== 'mock' && !allowed.includes(pinned)) {
     span.end('error');
     const missing = reachable(ctx, s, pinned) ? needs(ctx)(pinned) : null;
