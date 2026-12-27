@@ -30,15 +30,17 @@ const Buttons = ({ submit, busy, disabled, close, danger }: { submit: string; bu
   </div>
 );
 
-export function CreatePrompt({ disabled }: { disabled: boolean }) {
+type Teams = { value: string; label: string }[];
+
+export function CreatePrompt({ disabled, teams }: { disabled: boolean; teams: Teams }) {
   return (
     <Dialog label="New prompt" title="New prompt" tone="primary" disabled={disabled}>
-      {(close) => <CreatePromptForm close={close} />}
+      {(close) => <CreatePromptForm close={close} teams={teams} />}
     </Dialog>
   );
 }
 
-function CreatePromptForm({ close }: { close: () => void }) {
+function CreatePromptForm({ close, teams }: { close: () => void; teams: Teams }) {
   const { send, busy, error } = useSend();
   const router = useRouter();
   return (
@@ -55,6 +57,7 @@ function CreatePromptForm({ close }: { close: () => void }) {
             template: f.get('template'),
             critical: f.get('critical') === 'on',
             make_live: f.get('live') === 'on',
+            team_id: f.get('team') || null,
           },
           'Prompt created',
         );
@@ -70,10 +73,21 @@ function CreatePromptForm({ close }: { close: () => void }) {
         <span>Description</span>
         <input name="description" maxLength={500} />
       </label>
+      <label className="field">
+        <span>Team</span>
+        <select name="team" defaultValue="">
+          <option value="">The platform</option>
+          {teams.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </label>
       <TemplateField />
       <label className="check">
         <input name="critical" type="checkbox" />
-        <span>Critical: later versions must pass an eval run before they can go live</span>
+        <span>Critical: later versions must pass the prompt's eval pack before they can go live. You can import the pack on the next page</span>
       </label>
       <label className="check">
         <input name="live" type="checkbox" defaultChecked />
@@ -171,7 +185,7 @@ function PromoteForm({ promptId, version, liveVersion, revision, gate, role, clo
             <span>Override the gate. The reason below is required and is kept in the audit log.</span>
           </label>
         ) : (
-          <p className="muted">Run an eval that covers this version and the live one, or ask an admin to override the gate.</p>
+          <p className="muted">Run its eval pack on this version and the live one, or ask an admin to override the gate.</p>
         ))}
       {admin && liveVersion !== null && (
         <label className="check">

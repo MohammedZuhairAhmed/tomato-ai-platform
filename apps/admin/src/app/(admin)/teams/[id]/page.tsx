@@ -2,12 +2,14 @@ import { formatInr } from '@tomato/shared';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { Guard, LastRun } from '@/components/last-run.tsx';
 import { PiiForm } from '@/components/pii-form.tsx';
 import { BudgetEdit, CacheForm, CreateKey, FlagsForm, LimitsForm, RoutingForm, TopicsForm, TopUp } from '@/components/team-forms.tsx';
 import { Badge, Card, Empty, fmtInt, fmtPct, Meter, Money } from '@/components/ui.tsx';
 import { ConfirmAction, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
-import { getTeam, type TeamDetail } from '@/lib/data.ts';
+import { getTeam, listPrompts, type TeamDetail } from '@/lib/data.ts';
+import { guardOf } from '@/lib/packs.ts';
 import { policyOptions } from '@/lib/policies.ts';
 import { refreshKnown } from '@/lib/providers.ts';
 import { providers } from '@/lib/schemas.ts';
@@ -63,6 +65,7 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
       </div>
       <Budgets detail={detail} admin={admin} />
       <Keys detail={detail} admin={admin} />
+      <TeamPrompts teamId={team.id} />
       {team.shadow && new Date(team.shadow.ends_at) > new Date() && (
         <p className="note">
           A <Link href={`/policies/shadow/${team.shadow.id}`}>shadow test</Link> is running: copies of {team.shadow.percent}% of this team's requests go to {team.shadow.model}, with placeholders in place of personal data, until <LocalTime at={team.shadow.ends_at} />.
@@ -102,6 +105,50 @@ export default async function TeamPage({ params }: { params: Promise<{ id: strin
         </div>
       </div>
     </>
+  );
+}
+
+async function TeamPrompts({ teamId }: { teamId: string }) {
+  const prompts = await listPrompts(teamId);
+  const guards = await guardOf(prompts.map((p) => p.id));
+  return (
+    <Card title="Prompts" flush>
+      {prompts.length === 0 ? (
+        <Empty>
+          This team owns no prompt yet. <Link href="/prompts">Create one</Link>, or import an eval pack that names this team.
+        </Empty>
+      ) : (
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Prompt</th>
+                <th>Live</th>
+                <th>Eval gate</th>
+                <th>Last run</th>
+              </tr>
+            </thead>
+            <tbody>
+              {prompts.map((p) => (
+                <tr key={p.id}>
+                  <th scope="row">
+                    <Link href={`/prompts/${p.id}`}>{p.name}</Link>
+                    <div className="muted small">{p.description}</div>
+                  </th>
+                  <td>{p.live_version === null ? <span className="muted">none</span> : `v${p.live_version}`}</td>
+                  <td>
+                    <Guard critical={p.critical} pack={guards.get(p.id)?.pack ?? false} />
+                  </td>
+                  <td>
+                    <LastRun run={guards.get(p.id)?.last ?? null} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }
 

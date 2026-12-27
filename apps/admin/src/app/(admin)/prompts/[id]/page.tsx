@@ -4,13 +4,15 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
+import { PackCard } from '@/components/pack-card.tsx';
 import { AddVersion, Promote, Revoke } from '@/components/prompt-forms.tsx';
 import { Badge, Card, Empty, errorRateOf, fmtInt, fmtMs, fmtPct, Unavailable } from '@/components/ui.tsx';
 import { ConfirmAction, LocalTime, QuerySelect } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { ch } from '@/lib/clients.ts';
-import { getPrompt, type PromptDetail } from '@/lib/data.ts';
+import { evalModels, getPrompt, type PromptDetail } from '@/lib/data.ts';
 import { diffLines } from '@/lib/diff.ts';
+import { getPack } from '@/lib/packs.ts';
 import { parseRange } from '@/lib/ranges.ts';
 
 export const metadata: Metadata = { title: 'Prompt' };
@@ -24,6 +26,7 @@ export default async function PromptPage({
   const { role } = await requireUser();
   const p = await getPrompt((await params).id);
   if (!p) notFound();
+  const [pack, models] = await Promise.all([getPack(p.id), evalModels()]);
   const q = await searchParams;
   const live = p.versions.find((v) => v.version === p.live_version);
   // By default: what would change if the newest version replaced the live one.
@@ -53,6 +56,7 @@ export default async function PromptPage({
           />
         </div>
       </div>
+      <PackCard promptId={p.id} critical={p.critical} pack={pack} variables={newest?.variables ?? []} models={models.usable} role={role} />
       <div className="grid2">
         <Versions p={p} role={role} />
         <div className="stack" style={{ gap: 16 }}>

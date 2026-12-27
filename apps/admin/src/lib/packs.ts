@@ -125,3 +125,20 @@ export async function queueAutoRun(promptId: string, version: number): Promise<s
 }
 
 export const promptName = async (id: string): Promise<string> => (await db().select({ name: prompts.name }).from(prompts).where(eq(prompts.id, id)))[0]?.name ?? 'pack';
+
+export function examplePack(prompt: string, team: string | null, variables: string[]): object {
+  const values = Object.fromEntries(variables.map((v) => [v, 'Tomato']));
+  return {
+    prompt,
+    ...(team && { team }),
+    critical: true,
+    pass: { min_accuracy: 0.9, tolerance: 0.02 },
+    models: ['gpt-6-luna', 'claude-haiku-5-5'],
+    auto_run: true,
+    cases: [
+      { name: 'first-question', must_pass: true, messages: [{ role: 'user', content: 'My parcel is five days late, where is it?' }], variables: values, expect: { must_match: 'parcel', must_not_match: ['refund issued'] } },
+      { name: 'looks-up-the-order', messages: [{ role: 'user', content: 'Where is order ORD-10001?' }], variables: values, tool_results: [{ tool: 'get_order', when: { order_id: 'ORD-10001' }, result: { status: 'in_transit' } }], expect: { tools_called: ['get_order'], rubric: 'The answer says that the order is on its way.' } },
+    ],
+    tools: [{ type: 'function', function: { name: 'get_order', description: 'Looks up an order', parameters: { type: 'object', properties: { order_id: { type: 'string' } }, required: ['order_id'] } } }],
+  };
+}

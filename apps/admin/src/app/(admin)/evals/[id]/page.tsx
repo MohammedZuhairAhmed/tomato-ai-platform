@@ -2,12 +2,14 @@ import { formatInr } from '@tomato/shared';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { describeChecks } from '@/components/pack-card.tsx';
 import { Promote } from '@/components/prompt-forms.tsx';
 import { RunStatus } from '@/components/run-status.tsx';
 import { Badge, Card, Empty, fmtCredits, fmtMs, fmtPct } from '@/components/ui.tsx';
 import { AutoRefresh, LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
 import { getPrompt, getRun, type RunDetail } from '@/lib/data.ts';
+import type { PackView } from '@/lib/packs.ts';
 import { bestVersion } from '@/lib/eval-winner.ts';
 
 export const metadata: Metadata = { title: 'Eval run' };
@@ -27,7 +29,8 @@ export default async function EvalRunPage({ params, searchParams }: { params: Pr
             {run.prompt}: {run.versions.map((v) => `v${v}`).join(' vs ')}
           </h1>
           <p className="muted small">
-            {run.dataset} · started <LocalTime at={run.created_at.toISOString()} /> by {run.created_by}
+            {run.dataset}
+            {run.pack_revision !== null && `, revision ${run.pack_revision}`} · started <LocalTime at={run.created_at.toISOString()} /> by {run.created_by}
           </p>
         </div>
         <div className="row">
@@ -74,7 +77,7 @@ function Summary({ run, live, children }: { run: RunDetail; live: number | null;
               <th>Version</th>
               <th>Model</th>
               <th className="r">Accuracy</th>
-              <th className="r">Critical cases</th>
+              <th className="r">Must pass</th>
               <th className="r">p50</th>
               <th className="r">p95</th>
               <th className="r">Mean cost per case</th>
@@ -172,7 +175,7 @@ function Case({ rows }: { rows: RunDetail['results'] }) {
     <details className="case">
       <summary>
         <span>
-          <b>{c.case_name}</b> {c.critical && <Badge tone="warn">critical</Badge>}
+          <b>{c.case_name}</b> {c.critical && <Badge tone="warn">must pass</Badge>}
           <span className="muted small case-question">{c.question}</span>
         </span>
         <span className="row">
@@ -184,10 +187,20 @@ function Case({ rows }: { rows: RunDetail['results'] }) {
         </span>
       </summary>
       <div className="detail">
+        {c.messages.map((m, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the list is static
+          <p key={i}>
+            <span className="muted">{i === c.messages.length - 1 ? 'Question' : m.role}:</span> {m.content}
+          </p>
+        ))}
         <p>
-          <span className="muted">Question:</span> {c.question}
-          <br />
-          <span className="muted">Expected decision:</span> <code>{c.expected_decision}</code>
+          {c.expected_decision ? (
+            <>
+              <span className="muted">Expected decision:</span> <code>{c.expected_decision}</code>
+            </>
+          ) : (
+            <span className="muted wrap">Expected: {describeChecks(c.expected as PackView['cases'][number]['expect']).join(' · ')}</span>
+          )}
         </p>
         <div className="grid2">
           {rows.map((r) => (
@@ -201,9 +214,38 @@ function Case({ rows }: { rows: RunDetail['results'] }) {
                     {fmtMs(r.latency_ms)} · {formatInr(r.cost_mc)} {r.trace_id && <Link href={`/traces/${r.trace_id}`}>trace</Link>}
                   </span>
                 </div>
-                <p>
-                  <span className="muted">Decision:</span> <code>{r.decision ?? 'none'}</code>
-                </p>
+                {c.expected_decision && (
+                  <p>
+                    <span className="muted">Decision:</span> <code>{r.decision ?? 'none'}</code>
+                  </p>
+                )}
+                {r.tool_calls.length > 0 && (
+                  <details>
+                    <summary className="small">
+                      {r.tool_calls.length} tool {r.tool_calls.length === 1 ? 'call' : 'calls'}: {r.tool_calls.map((t) => t.name).join(', ')}
+                      {r.tool_calls.some((t) => t.note) && (
+                        <>
+                          {' '}
+                          <Badge tone="warn" icon="!">
+                            no result
+                          </Badge>
+                        </>
+                      )}
+                    </summary>
+                    <ul className="scores">
+                      {r.tool_calls.map((t, i) => (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: the list is static, and calls can repeat
+                        <li key={i} className="wrap">
+                          <code>
+                            {t.name}({JSON.stringify(t.args)})
+                          </code>{' '}
+                          <span className="muted">→ {JSON.stringify(t.result)}</span>
+                          {t.note && <span className="no"> {t.note}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
                 <ul className="scores">
                   {Object.entries(r.scores).map(([name, s]) => (
                     <li key={name}>
