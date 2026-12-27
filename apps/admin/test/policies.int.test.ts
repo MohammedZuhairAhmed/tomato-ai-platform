@@ -81,6 +81,7 @@ describe.skipIf(!canRun)('policies in the admin app', () => {
       expect((await editor.call('POST', `/api/admin/policies/${p.id}/end`, { model: 'claude-haiku-5-5', expected_revision: p.revision })).status).toBe(200);
       const page = (await viewer.call('GET', `/policies/${p.id}`)).text;
       expect(page).toContain('The test has ended');
+      expect(page).toContain('Start a new A/B test');
       expect(page).toMatch(/gpt-6-luna(<!-- -->)? only steps in when it fails/);
       // The same policy can start another test. It is on the list before its first request, next to the old one.
       const { policy } = (await viewer.call('GET', `/api/admin/policies/${p.id}`)).json;

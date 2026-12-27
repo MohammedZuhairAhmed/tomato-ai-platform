@@ -96,7 +96,7 @@ export default async function PolicyPage({ params, searchParams }: { params: Pro
           .
         </div>
       )}
-      {(policy.definition.kind === 'split' || (report?.versions.length ?? 0) > 0) && <AbReportCard policy={policy} report={report} range={range.key} role={role} />}
+      {(policy.definition.kind === 'split' || (report?.versions.length ?? 0) > 0) && <AbReportCard policy={policy} report={report} range={range.key} role={role} choices={{ models, later }} />}
       <PolicyForm key={policy.revision} policy={policy} models={models} later={later} teams={teams} role={role} />
     </>
   );

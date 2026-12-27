@@ -7,7 +7,7 @@ import type { PolicyView, Preview } from '@/lib/policies.ts';
 import { balance } from '@/lib/weights.ts';
 import { useSend } from './client.ts';
 import { Badge, Card, fmtMs } from './ui.tsx';
-import { FormError, WholeNumber } from './widgets.tsx';
+import { Dialog, FormError, WholeNumber } from './widgets.tsx';
 
 interface Model {
   id: string;
@@ -207,6 +207,49 @@ function Arms({ arms, models, later, change }: { arms: ArmValues; models: Model[
         B gets the other {100 - arms.percent} percent. A caller stays on one side. Only requests that both models could answer are compared.
       </span>
     </div>
+  );
+}
+
+/** On a policy whose last test has ended. The settings can do the same, but nobody looks for a test there. */
+export const NewAbTest = ({ policy, models, later, disabled }: { policy: PolicyView; models: Model[]; later: Later[]; disabled: boolean }) => (
+  <Dialog label="Start a new A/B test" title="Start a new A/B test" tone="primary" disabled={disabled}>
+    {(close) => <NewAbTestForm policy={policy} models={models} later={later} close={close} />}
+  </Dialog>
+);
+
+function NewAbTestForm({ policy, models, later, close }: { policy: PolicyView; models: Model[]; later: Later[]; close: () => void }) {
+  const { send, busy, error } = useSend();
+  const now = policy.definition.kind === 'ordered' ? policy.definition.models : [];
+  // The model that answers now, against the one before it, or any other.
+  const a = now[0] ?? models[0]?.id ?? '';
+  const [arms, setArms] = useState<ArmValues>({ a, b: now[1] ?? models.find((m) => m.id !== a)?.id ?? '', percent: 50 });
+  const problem = splitProblem(arms);
+  return (
+    <form
+      className="stack"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (problem) return;
+        const definition: PolicyDefinition = { kind: 'split', arms: [{ model: arms.a, percent: arms.percent }, { model: arms.b, percent: 100 - arms.percent }], others: policy.definition.others };
+        if (await send('PATCH', `/api/admin/policies/${policy.id}`, { definition, expected_revision: policy.revision }, 'A/B test started')) close();
+      }}
+    >
+      <h2>Start a new A/B test</h2>
+      <p className="muted">
+        {policy.teams.length ? `It starts in about a second for ${policy.teams.map((t) => t.name).join(', ')}.` : 'No team uses this policy yet, so nothing is measured until one does.'} The numbers of the earlier tests stay, as versions of their own.
+      </p>
+      <Arms arms={arms} models={models} later={later} change={setArms} />
+      <FormError error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy || problem !== null}>
+          Start the test
+        </button>
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        {problem && <span className="muted small">{problem}</span>}
+      </div>
+    </form>
   );
 }
 

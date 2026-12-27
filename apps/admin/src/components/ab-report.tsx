@@ -2,8 +2,9 @@ import type { SplitSide } from '@tomato/analytics';
 import { formatInr } from '@tomato/shared/money';
 import Link from 'next/link';
 import { type AbReport, ENOUGH } from '@/lib/ab-report.ts';
-import type { PolicyView } from '@/lib/policies.ts';
+import type { ModelChoices, PolicyView } from '@/lib/policies.ts';
 import { RANGES } from '@/lib/ranges.ts';
+import { NewAbTest } from './policy-form.tsx';
 import { Badge, Card, Empty, fmtInt, fmtMs, fmtPct } from './ui.tsx';
 import { ConfirmAction, QuerySelect } from './widgets.tsx';
 
@@ -23,7 +24,7 @@ const ROWS: [string, (s: SplitSide) => string][] = [
   ['Cost per request', (s) => (s.cost_mc === null ? '–' : formatInr(s.cost_mc))],
 ];
 
-export function AbReportCard({ policy, report, range, role }: { policy: PolicyView; report: AbReport | null; range: string; role: string }) {
+export function AbReportCard({ policy, report, range, role, choices }: { policy: PolicyView; report: AbReport | null; range: string; role: string; choices: ModelChoices }) {
   const d = policy.definition;
   const running = d.kind === 'split';
   /** Who answers now that the test is over. Only a fixed order says that in advance. */
@@ -51,6 +52,11 @@ export function AbReportCard({ policy, report, range, role }: { policy: PolicyVi
             'The test has ended. The settings below decide now which model answers.'
           )}
         </p>
+      )}
+      {!running && (
+        <div className="row" style={{ margin: 14 }}>
+          <NewAbTest policy={policy} models={choices.models} later={choices.later} disabled={role === 'viewer'} />
+        </div>
       )}
       {!report || report.sides.length === 0 || report.sides.every((s) => s.requests === 0) ? (
         <Empty>No data yet. A request appears here a few seconds after its answer.</Empty>
