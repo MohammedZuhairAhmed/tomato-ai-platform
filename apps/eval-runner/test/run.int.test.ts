@@ -183,7 +183,9 @@ describe('executeRun', () => {
   it('stops the whole run when the budget is used up', async () => {
     gateway.model = () => ({ status: 429, headers: { 'retry-after': '9999' }, error: { code: 'budget_exceeded', message: 'daily budget used' } });
     const id = await newRun();
-    await expect(executeRun(deps, id, never)).rejects.toThrow(RunError);
+    const stopped = executeRun(deps, id, never);
+    await expect(stopped).rejects.toThrow(RunError);
+    await expect(stopped).rejects.toThrow('The team "platform" pays for this run. daily budget used');
     expect(gateway.requests.length).toBeLessThanOrEqual(4);
   });
 });

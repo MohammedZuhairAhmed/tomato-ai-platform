@@ -50,7 +50,7 @@ export async function executeRun(deps: RunDeps, runId: string, signal: AbortSign
     if (!b) throw new RunError('the team that owns this eval pack does not exist any more, so nobody can pay for the run');
     const why = evalsStopped(b);
     if (why) throw new RunError(why);
-    deps.client.payer = { id: payer, allowed: b.allowed_providers };
+    deps.client.payer = { id: payer, name: b.team, allowed: b.allowed_providers };
   };
   await checkBudget();
 
