@@ -983,11 +983,11 @@ function assertOwn(p: ProviderRow, fields: Record<string, unknown>, names: Recor
 
 /** A list names providers that exist, and at least one that is on. The lock keeps them from being deleted before the team is saved. */
 async function checkAllowed(tx: Tx, ids: string[]): Promise<void> {
-  const rows = await tx.select({ id: providers.id, enabled: providers.enabled }).from(providers).where(and(inArray(providers.id, ids), isNull(providers.deletedAt))).orderBy(asc(providers.id)).for('share');
+  const rows = await tx.select({ id: providers.id, kind: providers.kind, enabled: providers.enabled }).from(providers).where(and(inArray(providers.id, ids), isNull(providers.deletedAt))).orderBy(asc(providers.id)).for('share');
   // The mock is not in the table. It exists for load tests only.
   const unknown = ids.find((id) => id !== 'mock' && !rows.some((r) => r.id === id));
   if (unknown) throw new ApiError('invalid_request', `There is no provider called "${unknown}"`, { param: 'allowed_providers' });
-  if (!rows.some((r) => r.enabled) && !ids.includes('mock')) throw new ApiError('invalid_request', 'All of these providers are switched off, so the team could not send anything', { param: 'allowed_providers' });
+  if (!rows.some((r) => r.enabled && isAllowedProvider(r)) && !ids.includes('mock')) throw new ApiError('invalid_request', 'All of these providers are switched off, so the team could not send anything', { param: 'allowed_providers' });
 }
 
 /** Held by whoever may switch something off, so that two providers of one team cannot go at the same moment. Always the first lock. */
@@ -1021,7 +1021,7 @@ const lockTeams = async (tx: Tx, ids: string[]): Promise<TeamRow[]> => {
 /** Writes what the form of the team would write: exactly the usual providers means "no list", so one that is opened to all teams later is allowed too. */
 async function changeTeamLists(tx: Tx, providerId: string, rows: TeamRow[], change: TeamAccess, actor: Actor): Promise<void> {
   const all = (await loadProviders(tx)).filter((p) => !p.deleted);
-  const usual = all.filter((p) => p.access === 'all' && p.id !== providerId).map((p) => p.id);
+  const usual = all.filter((p) => p.access === 'all' && p.enabled && p.id !== providerId).map((p) => p.id);
   const on = new Set(all.filter((p) => p.enabled && p.id !== providerId).map((p) => p.id));
   for (const t of rows) {
     const add = change.add.includes(t.id);
@@ -1057,7 +1057,7 @@ export async function updateProvider(db: Db, id: string, patch: ProviderPatch, e
     const changed = access ? await lockTeams(tx, [...access.add, ...access.remove]) : [];
     const p = await lockAdded(tx, id, expectedRevision);
     assertOwn(p, next, { name: 'The name', baseUrl: 'The address', settings: 'The format' });
-    if (patch.enabled) assertAllowed(p);
+    if (patch.enabled || next.baseUrl !== undefined || next.settings !== undefined) assertAllowed(p);
     const moved = next.baseUrl !== undefined && next.baseUrl !== p.baseUrl;
     const models = await tx.select().from(providerModels).where(and(eq(providerModels.providerId, id), isNull(providerModels.deletedAt)));
     if (moved) {
@@ -1065,9 +1065,11 @@ export async function updateProvider(db: Db, id: string, patch: ProviderPatch, e
       next.enabled = false;
       await dropKeys(tx, id);
     }
-    // A model whose check does not fit the new settings goes off until it is checked again.
+    // A model whose check does not fit the new settings goes off until it is checked again. Any other change
+    // leaves it alone, also when a new release has changed the list: the page then asks for a new check.
+    const format = next.baseUrl !== undefined || next.settings !== undefined;
     const now = { id, base_url: next.baseUrl ?? p.baseUrl, settings: next.settings ?? p.settings };
-    const outdated = models.filter((m) => m.enabled && !isChecked(now, m)).map((m) => m.id);
+    const outdated = models.filter((m) => format && m.enabled && !isChecked(now, m)).map((m) => m.id);
     if (outdated.length) await tx.update(providerModels).set({ enabled: false }).where(inArray(providerModels.id, outdated));
     const left = models.filter((m) => m.enabled && !outdated.includes(m.id));
     if (patch.enabled && left.length === 0) throw new ApiError('conflict', 'Switch on a model first. That needs a check that has passed');
@@ -1168,7 +1170,8 @@ export async function updateModel(db: Db, providerId: string, modelId: string, p
     if (price) await setPrices(tx, providerId, [{ id: modelId, price }], actor);
     const checked = isChecked(addressAndSettings(p), { ...m, ...fields });
     if (fields.enabled && !checked) throw new ApiError('conflict', 'This model has not passed a check with its current settings');
-    const enabled = (fields.enabled ?? m.enabled) && checked;
+    const untouched = fields.enabled === undefined && fields.upstreamId === undefined && fields.caps === undefined;
+    const enabled = untouched ? m.enabled : (fields.enabled ?? m.enabled) && checked;
     if (m.enabled && !enabled && (await providerOnOnlyThrough(tx, p, modelId))) await assertTeamsKeepOne(tx, providerId, 'switch it off');
     await tx.update(providerModels).set({ ...fields, enabled }).where(eq(providerModels.id, modelId));
     if (Object.keys(fields).length || enabled !== m.enabled) {

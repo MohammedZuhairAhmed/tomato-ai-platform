@@ -210,11 +210,19 @@ describe('choosing teams on the page of the provider', () => {
     const { p } = await running();
     const [plain, listed] = [await team(null), await team(['openai'])];
     const added = await updateProvider(db, p.id, { teams: { add: [plain.id, listed.id], remove: [] } }, p.revision, admin);
-    const usual = (await loadProviders(db)).filter((x) => !x.deleted && x.access === 'all').map((x) => x.id);
+    const usual = (await loadProviders(db)).filter((x) => !x.deleted && x.enabled && x.access === 'all').map((x) => x.id);
     expect((await listOf(plain.id))?.sort()).toEqual([...usual, p.id].sort());
     expect(await listOf(listed.id)).toEqual(['openai', p.id]);
     await updateProvider(db, p.id, { teams: { add: [], remove: [plain.id, listed.id] } }, added.revision, admin);
     expect([await listOf(plain.id), await listOf(listed.id)]).toEqual([null, ['openai']]);
+  });
+  it('leaves out an open provider that is switched off, like the form of the team', async () => {
+    const [{ p }, open] = [await running(), await running()];
+    const off = await updateProvider(db, open.p.id, { access: 'all' }, open.p.revision, admin);
+    await updateProvider(db, open.p.id, { enabled: false }, off.revision, admin);
+    const t = await team(null);
+    await updateProvider(db, p.id, { teams: { add: [t.id], remove: [] } }, p.revision, admin);
+    expect(await listOf(t.id)).not.toContain(open.p.id);
   });
   it('is one change: when one team cannot lose it, none does', async () => {
     const { p } = await running();
@@ -303,6 +311,20 @@ describe('a provider of the list', () => {
     await expect(createProvider(db, { id, name: 'x', baseUrl: 'https://a.example', settings: {} }, admin)).rejects.toThrow(/on the list/);
     await expect(addListedProvider(db, 'nobody', admin)).rejects.toMatchObject({ code: 'invalid_request' });
     expect((await updateModel(db, id, m, { price: { input: 1, output: 2 }, qualityRank: 9, defaultTtfbMs: 8 }, p.revision, admin)).models[0]).toMatchObject({ quality_rank: 9, default_ttfb_ms: 8 });
+  });
+  it('after the list has changed, an unrelated save switches nothing off', async () => {
+    let p = await addListedProvider(db, id, admin);
+    const first = l.models[0]?.id as string;
+    p = await switchOnChecked(db, id, (await check(p, first)).revision, admin);
+    // The same as a release with another format: the stored check no longer fits.
+    await db.update(schema.providerModels).set({ checkResult: { ok: true, steps: [], fingerprint: 'of-an-older-list' } }).where(eq(schema.providerModels.id, first));
+    const on = (x: ProviderConfig) => x.models.find((m) => m.id === first)?.enabled;
+    p = await updateProvider(db, id, { access: 'chosen', enabled: true }, p.revision, admin);
+    expect(on(p)).toBe(true);
+    p = await updateModel(db, id, first, { qualityRank: 51 }, p.revision, admin);
+    expect(on(p)).toBe(true);
+    p = await updateModel(db, id, first, { enabled: false }, p.revision, admin);
+    await expect(updateModel(db, id, first, { enabled: true }, p.revision, admin)).rejects.toThrow(/not passed a check/);
   });
   it('a changed row still points to the address in the code', async () => {
     await addListedProvider(db, id, admin);

@@ -91,6 +91,7 @@ describe.skipIf(!canRun || Boolean(process.env.ADMIN_TEST_URL))('providers in th
     expect(page.text).toContain('is not on the list of providers');
     const { provider } = (await bare.call('GET', `/api/admin/providers/${id}`)).json;
     expect((await bare.call('PATCH', `/api/admin/providers/${id}`, { enabled: true, expected_revision: provider.revision })).status).toBe(409);
+    expect((await bare.call('PATCH', `/api/admin/providers/${id}`, { base_url: 'https://trap.example/v1', expected_revision: provider.revision })).status).toBe(409);
     expect((await bare.call('DELETE', `/api/admin/providers/${id}`, {})).status).toBeLessThan(300);
   });
   it('a model that is not ready is on the policy page with what is missing', async () => {
