@@ -24,7 +24,7 @@ The six changes of the day merged into one branch: policies and providers, A/B r
 |---|---|
 | Unit, integration, end to end, failures | 617, 181, 223 and 11, all passed |
 | `pnpm check:kafka`, `scripts/smoke.sh`, CI on GitHub | 6 of 6, 22 of 22, all jobs green |
-| Upgrade from `2dcf344` with traffic, one gateway at a time as in `deploy.sh`, twice | 601 of 604 requests got a 200. The other 3 came while the provider stand-in itself was restarted. No team setting changed its value |
+| Upgrade from `2dcf344` with traffic, one gateway at a time as in `deploy.sh`, three times | 911 of 914 requests got a 200. Two 503 came while the provider stand-in itself was restarted. One came while the second gateway was replaced, and its cause is not known: it did not come back in the third upgrade or in 8 more replacements under traffic. No team setting changed its value |
 | Back to `2dcf344` on the same data | 40 of 40 requests answered, smoke test 22 of 22 |
 | Load, 500 streams each: plain, A/B test, shadow test at 100% | No failures, p95 of the added time 13.1, 12.2 and 12.1 ms |
 
