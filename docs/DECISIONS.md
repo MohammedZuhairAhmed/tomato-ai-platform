@@ -1,6 +1,6 @@
 # Technical decisions made while building
 
-[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D30. This page records what changed while the code was written, and the facts about the providers that the code relies on.
+[ARCHITECTURE.md](../ARCHITECTURE.md) section 3 lists the design decisions D1 to D32. This page records what changed while the code was written, and the facts about the providers that the code relies on.
 
 ## 1. Where the first design changed
 
@@ -22,6 +22,7 @@
 | D27 Labels | One form of label for every key | `openai-1-3f9a` for keys in the settings, `openai-9G5FAV-3f9a` for keys from the admin app | A key in the settings has no id, and alerts and tests know the old form |
 | D28 First key | Checked with a call to the cheapest model | Before there is a model, with the provider's list of models | The key comes before the model in the steps, so there is nothing to call yet. A provider without such a list passes, and the check of the first model tests the key |
 | D28 Keys in the settings | Shown without buttons | One button: "Switch on", only when the provider had refused the key | The table on the dashboard that had this button is gone, and somebody has to be able to end it |
+| D21 Eval gate | Any finished run of the prompt counts | Only a run of its own pack, in its current revision, on every model of the pack (D32) | A run on an easy data set would have opened the gate |
 
 ## 2. Rules that are easy to miss
 
@@ -35,6 +36,10 @@
 - **Caller errors never touch a breaker,** whether the provider reports them or our own translation finds them.
 - **An unknown message field is not passed on.** It could carry personal data past the redaction.
 - **Promotion looks at the newest eval result of every model.** A failure on one model cannot be hidden by a later run on another.
+- **Any change to an eval pack except its two switches raises the revision** and so closes the gate until the next run, also a change that only makes it stricter.
+- **An edit of a case keeps its name, and is still a new row.** Results point to the row, so an old run shows the old text.
+- **`must_match` takes plain words.** A dot is a dot. A pattern has to be asked for with `{"pattern": "..."}`.
+- **A deleted eval pack keeps its row,** and a new import for the same prompt continues its revision numbers.
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
 
 - **A gateway can answer `overloaded` with few requests open.** Then its one core is busy, for example with very long prompts. `gateway_loop_lag_ms` in `/metrics` shows it, `MAX_LOOP_LAG_MS` sets the limit and `0` switches it off.
@@ -62,6 +67,7 @@
 - **A provider that counts wrong.** Charges rest on the token counts the provider reports. Impossible ones (negative, missing, not whole) are refused, too high ones are not noticed.
 - **An added provider that keeps or sells prompts.** Personal data is replaced before it is sent, everything else is not.
 - **The refund agent** has no login, so it cannot know whose order it is talking about.
+- **An eval pack with only easy cases.** The gate checks what a team wrote down, not whether that is enough. An editor may also add easy cases to raise the percentage. `must_pass` is the protection.
 
 ## 4. Provider facts used by the code
 
@@ -117,4 +123,4 @@ Sources: the pricing and model pages on `developers.openai.com`; pricing, models
 
 ## 7. Not built
 
-Rules by content or size of a request · keys that belong to one team · providers with a format of their own · prices in another currency than USD · changing the key pair on a schedule · more than two sides or an automatic winner in an A/B test · a model as judge of shadow answers · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage.
+Rules by content or size of a request · keys that belong to one team · providers with a format of their own · prices in another currency than USD · changing the key pair on a schedule · more than two sides or an automatic winner in an A/B test · a model as judge of shadow answers · topic classifier · budget reservations · fetching the providers' usage reports for the daily reconciliation · S3 cold storage · a login that belongs to one team.

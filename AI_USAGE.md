@@ -33,6 +33,7 @@ I steered the system by asking questions and making decisions, and the AI then m
 | 24 December | A list of opposite words in the cache only fixes the cases on the list | The list was taken out. One general rule compares the words of both questions, and also refuses some that mean the same |
 | 24 December | Lower the cache threshold from 0.95 to 0.90 | 24 of 110 reworded questions hit, up from 4. Similarity alone is less strict now, so extra rules catch questions that only look alike |
 | 27 December | I asked the MCP server about yesterday, and it showed today's budget. That is a bug | A closed day now shows its own budget, with a test. Token limits are missing for days closed before the fix |
+| 27 December | Each team has its own critical cases, so evals must be plug and play, and the platform stays stateless | A team imports one file with its cases and its rule, and the gate works at once. The refund rules left the core of the eval runner. Making a gate weaker needs an admin |
 
 ## Where the AI was wrong
 

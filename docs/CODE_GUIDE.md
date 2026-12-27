@@ -68,7 +68,7 @@ Where things live and how one request travels. Read the files in this order and 
 | App | Start reading at |
 |---|---|
 | `apps/admin` | `src/lib/api.ts` (login and roles for every route), `src/app/(admin)/` (pages), `packages/db/src/control.ts` (what the buttons do) |
-| `apps/eval-runner` | `src/worker.ts`, `run.ts`, `play-case.ts`, `scorers.ts` |
+| `apps/eval-runner` | `src/worker.ts`, `run.ts`, `play-case.ts`, `players/` (one for each kind of pack). The file format is `packages/shared/src/eval-pack.ts`, changing a pack and the gate `packages/db/src/packs.ts` |
 | `apps/refund-agent` | `src/tools.ts` (the server checks every refund again), `policy.ts` |
 | `apps/mcp-server` | `src/server.ts` |
 | `apps/provider-standin` | its `README.md` |

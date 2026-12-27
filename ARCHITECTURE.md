@@ -127,6 +127,7 @@ Multi-region active-active · keys that belong to a single team (the provider ke
 | D28 | Providers as configuration | OpenAI and Anthropic stay built in. An admin can add providers that speak OpenAI Chat Completions: off until checked, for chosen teams only, at a public https address (§7.1) | An adapter in code for each provider; plugins | Most new providers speak this format. One with a format of its own needs a real translation, which is code |
 | D29 | A/B routing | A third kind of custom policy splits callers between two models. The side is a hash of policy and caller. Only requests that both models could serve count, and an outage does not change the side (§8.6) | A random choice per request; more than two sides; an automatic winner | A customer or an agent's tool loop never changes its model halfway, every gateway agrees without asking anybody, and the numbers compare like with like |
 | D30 | Shadow traffic | After the answer, a copy of some requests goes to a candidate model and is only measured. One try, no queue, no influence on breakers, keys, times, budgets or dashboards, paid by the platform with hard limits (§8.7) | Copying before the answer; a queue; a model as judge | A copy must never harm real traffic. With two providers in the comparison a judge model would grade its own family |
+| D32 | Eval packs | Every prompt has one pack: its cases, its rule for passing and the models to test, imported as one file. The gate only counts runs of that pack in its current revision. Stricter is free, weaker needs an admin (§14) | One data set for everybody; test code of each team in our repository; a separate eval service | A team can guard its prompt without a change to our code, the platform knows nothing about any team's business, and nobody can remove the case that fails in order to go live |
 
 ---
 
@@ -292,7 +293,7 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 
 ### 6.4 Control plane (admin)
 
-`/api/admin/*` (session-authenticated, role-checked): teams (CRUD, routing policy, limits, PII rules, cache settings, purge cache), keys (create, shown once; revoke), budgets (limits, top-up), provider keys (state, switch back on), provider faults (for demos, end by themselves), prompts (create, add version, promote, rollback, revoke, un-revoke), evals (datasets, runs, results), dashboard queries, audit log.
+`/api/admin/*` (session-authenticated, role-checked): teams (CRUD, routing policy, limits, PII rules, cache settings, purge cache), keys (create, shown once; revoke), budgets (limits, top-up), provider keys (state, switch back on), provider faults (for demos, end by themselves), prompts (create, add version, promote, rollback, revoke, un-revoke), evals (runs, results), eval packs (import with a preview, export, add, edit and retire a case, change the rule), dashboard queries, audit log.
 
 ---
 
@@ -689,11 +690,66 @@ Every turn of a conversation re-sends `prompt_id`. To keep a conversation on one
 
 ## 14. Evals
 
-- **Dataset (synthetic):** 24 refund queries with expected outcomes (`eligible`, `not_eligible`, `escalate`, `ask_for_order_id`), including PII cases and mid-conversation rule-change cases; 8 cases are `critical`. Tools are simulated during evals, so no case can change data that the next one reads.
-- **Run:** dataset × prompt versions × models, enqueued as a BullMQ job; the runner calls the **gateway** with the `eval-runner` team key, pinned model and `prompt_id@N`, so evals share limits, budgets and traces with everyone else and can't starve production.
-- **Scorers:** structured match on the decision label; tool-call correctness (eligibility checked before refund, escalation above the threshold); regex; LLM-as-judge with a rubric (a different model from the candidate, fixed judge prompt).
-- **Results** per (version × model): accuracy, p50/p95 latency, mean cost (₹ and credits); counts shown alongside percentages given the small sample.
-- **Gate:** optional per prompt, **required for prompts marked `critical`** (`refund-resolution` is seeded critical). Promotion requires, for the newest result of every model tested, candidate accuracy ≥ live − tolerance (2 points or one case, whichever is more) **and** every critical case passing. Admins can override with a mandatory reason.
+### 14.1 Eval packs
+
+One prompt has one **eval pack**: its cases, its rule for passing and the models to test. A team writes it as one file and imports it. Nothing about a team is in our code.
+
+```json
+{
+  "prompt": "ticket-triage",
+  "team": "support",
+  "critical": true,
+  "pass": {"min_accuracy": 0.9, "tolerance": 0.02},
+  "models": ["gpt-6-luna", "claude-haiku-5-5"],
+  "auto_run": true,
+  "cases": [
+    {"name": "late-delivery", "must_pass": true, "messages": [{"role": "user", "content": "My parcel is five days late, where is it?"}], "variables": {"brand": "Tomato"}, "expect": {"json_fields": {"category": "delivery"}, "must_not_match": ["refund issued"]}},
+    {"name": "looks-up-the-order", "must_pass": true, "messages": [{"role": "user", "content": "Where is order ORD-10001?"}], "variables": {"brand": "Tomato"}, "tool_results": [{"tool": "get_order", "when": {"order_id": "ORD-10001"}, "result": {"status": "in_transit"}}], "expect": {"tools_called": ["get_order"], "tools_forbidden": ["issue_refund"]}}
+  ],
+  "tools": [
+    {"type": "function", "function": {"name": "get_order", "description": "Looks up an order", "parameters": {"type": "object", "properties": {"order_id": {"type": "string"}}, "required": ["order_id"]}}},
+    {"type": "function", "function": {"name": "issue_refund", "description": "Refunds an order", "parameters": {"type": "object", "properties": {"order_id": {"type": "string"}}, "required": ["order_id"]}}}
+  ]
+}
+```
+
+A case passes when all its checks pass:
+
+| Check | Passes when |
+|---|---|
+| `equals` | The answer is this text. Case and outer spaces do not matter |
+| `must_match`, `must_not_match` | The words are there, or not there. `{"pattern": "..."}` instead of words is a pattern |
+| `json_schema`, `json_fields` | The answer is valid JSON for this schema, or has these values. `a.b` is a field inside another one |
+| `tools_called`, `tools_forbidden` | These tools were called in this order, or never |
+| `rubric` | A model of the other provider says so |
+
+- **Tools are never called.** The pack says what they return: the first entry of `tool_results` whose `when` fits the arguments. A call without one gets an error as its result, and the run says so.
+- **Patterns run on RE2,** also those inside a JSON schema, so none can hang the runner. Schemas are compiled when the pack is saved.
+- **Import is all or nothing.** A file with mistakes changes nothing, and the answer names the place of each one. A preview shows what would change. Limits: 100 cases, 20 messages and 20,000 characters per case, 20 tools, 4 models, 6 steps.
+- **Personal data:** our own detectors read every new case. If they find something, the person has to confirm that it is made up.
+
+### 14.2 The gate
+
+Checked in the control plane at the moment of promotion, and nowhere else. A gateway only learns which version is live, as before.
+
+- **Needed:** a finished run of the prompt's own pack, in its current revision, with the candidate and the live version, on every model of the pack. The newest result of each model counts.
+- **Rule:** every `must_pass` case passes, accuracy is at least `min_accuracy`, and it is not worse than the live version by more than `tolerance`. A refusal names the cases that failed.
+- **`critical`** switches it on. It needs a pack with at least one `must_pass` case. A critical prompt without a pack stays closed.
+- **Stricter is free, weaker needs an admin and a reason.** On a critical prompt an editor may add cases, mark more of them and raise the limit. Removing or changing a case, taking a mark away, lowering a limit, removing a model, changing the tools or switching the gate off is a 403.
+- **Two ways around it,** both as before: an admin passes over it with a reason, and a rollback returns to a version that was live already. The first version of a new prompt can also be made live when the prompt is created.
+- **Not covered:** an editor may add easy cases, which raises the accuracy. Cases that must pass are the protection against that, not the percentage.
+
+### 14.3 Runs
+
+- **Fixed at the start:** the revision, the ids of the cases and the tools. A case never changes. An edit adds a row and retires the old one, so a running run is not touched and an old run still shows what was asked.
+- **Path:** a BullMQ job. The runner calls the gateway with the key of the `eval-runner` team, a pinned model and `prompt_id@N`. An answer from a fallback model is an error of the case, not a result.
+- **`auto_run`:** a new version writes its run in the same transaction, against the live version. At most 10 per prompt and day, and one for each version and revision.
+- **State** is in Postgres and Redis only. Results are stored one by one, so any eval runner continues where another one stopped. A run whose job was lost is found again within a minute.
+- **Two players.** The generic one plays the packs of all teams. The refund rules are a second one in a folder of its own (`apps/eval-runner/src/players/support-agent`), with the 24 conversations from before. A test fails when the word "refund" appears in the gateway, or in the runner outside that folder.
+- **Judge:** a fixed prompt with a version, one for the refund agent (unchanged, so old scores stay comparable) and a neutral one for everybody else. What a case says is material inside tags that it cannot close.
+- **Results** per version and model: accuracy with counts, p50 and p95, mean cost, errors. For every case the question, the tool calls, the answer and each check with its reason.
+
+**What is not there:** a login has a role and not a team. An editor can work on the prompts and packs of every team.
 
 ---
 
@@ -797,6 +853,8 @@ erDiagram
   providers ||--o{ provider_keys : has
   prompts ||--o{ prompt_versions : has
   prompts ||--o{ prompt_events : records
+  prompts ||--o| eval_datasets : "has one pack"
+  teams |o--o{ prompts : owns
   prompts ||--o{ eval_runs : "is tested by"
   eval_datasets ||--o{ eval_cases : has
   eval_datasets ||--o{ eval_runs : "is used by"
@@ -869,7 +927,9 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | `routing_policies` | Custom policies (§8.5), with a `version` that counts changes of the definition |
 | `shadow_tests`, `shadow_votes` | Shadow tests, old ones included, and what people preferred (§8.7) |
 | `config_outbox` | Transactional outbox |
-| `eval_datasets`, `eval_cases`, `eval_runs`, `eval_results` | Evals (§14) |
+| `eval_datasets` | Eval packs (§14): prompt, team, kind, tools, rule, models, `auto_run`, `revision`, `deleted_at` |
+| `eval_cases` | Never changed: an edit adds a row and sets `retired_at` on the old one |
+| `eval_runs`, `eval_results` | A run with the revision, the case ids and the tools it started with, and one row per case, version and model |
 | `cache_entries` | Team, epoch, system hash, prompt version, route, key text, `embedding vector(1536)`, response, `hit_count`, `created_at`, `expires_at`; btree on the filter columns, no vector index (§12.3) |
 | `admin_users`, `admin_sessions`, `audit_log` | Admin identities, roles, logins, every control-plane change |
 | `platform_settings` | Values for all teams, such as the global cache epoch |
@@ -889,8 +949,8 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 | Role | Can |
 |---|---|
 | viewer | Read dashboards, traces, prompts, evals |
-| editor | Manage prompts (add versions, run evals, promote non-critical prompts or with a passing gate), team policies, custom routing policies, custom PII detectors, allow-lists, cache settings |
-| admin | Everything, plus providers, models, prices and provider keys, keys, limits, top-ups, disabling default PII detectors, revoking prompt versions, overriding the eval gate, purging caches, creating teams |
+| editor | Manage prompts (add versions, run evals, promote non-critical prompts or with a passing gate), import eval packs and make them stricter, team policies, custom routing policies, custom PII detectors, allow-lists, cache settings |
+| admin | Everything, plus providers, models, prices and provider keys, keys, limits, top-ups, disabling default PII detectors, revoking prompt versions, overriding the eval gate or making it weaker, purging caches, creating teams |
 
 - Every control-plane change writes an `audit_log` row (actor, action, target, before/after, reason) and, where it affects gateways, an outbox event.
 - API keys are shown once at creation; only the hash and a display prefix are stored.
