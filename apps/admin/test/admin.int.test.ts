@@ -291,6 +291,15 @@ describe.skipIf(!canRun)('admin', () => {
       expect(prompt.events[0]).toMatchObject({ action: 'promote', mode: 'gate_overridden', reason: 'incident' });
     });
 
+    it('a description can be added later, by an editor and not by a viewer', async () => {
+      const id = await newPrompt();
+      const path = `/api/admin/prompts/${id}`;
+      expect((await viewer.call('PATCH', path, { description: 'x' })).status).toBe(403);
+      expect((await editor.call('PATCH', path, { description: ' Greets customers ' })).status).toBe(200);
+      expect((await viewer.call('GET', path)).json.prompt.description).toBe('Greets customers');
+      expect((await lastAudit(id))?.action).toBe('prompt.describe');
+    });
+
     it('keeps the revoke rules', async () => {
       const id = await newPrompt();
       const path = `/api/admin/prompts/${id}`;

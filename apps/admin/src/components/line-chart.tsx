@@ -134,6 +134,7 @@ export function LineChart({ title, unit, times, series }: { title: string; unit:
           </div>
         )}
       </div>
+      {series.some((x) => bridgePath(x.values, (i) => i, (v) => v) !== '') && <p className="muted small" style={{ margin: '4px 0 0' }}>Dotted: no requests in this time</p>}
       <details>
         <summary className="muted">Show as table</summary>
         <div className="scroll">

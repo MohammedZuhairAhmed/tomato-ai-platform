@@ -130,6 +130,35 @@ function AddVersionForm({ promptId, from, close }: { promptId: string; from: str
   );
 }
 
+export function EditDescription({ promptId, description, disabled }: { promptId: string; description: string; disabled: boolean }) {
+  return (
+    <Dialog label={description ? 'Edit' : 'Add a description'} title="Description" tone="link" disabled={disabled}>
+      {(close) => <DescriptionForm promptId={promptId} description={description} close={close} />}
+    </Dialog>
+  );
+}
+
+function DescriptionForm({ promptId, description, close }: { promptId: string; description: string; close: () => void }) {
+  const { send, busy, error } = useSend();
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (await send('PATCH', `/api/admin/prompts/${promptId}`, { description: new FormData(e.currentTarget).get('description') }, 'Description saved')) close();
+      }}
+    >
+      <h2>Description</h2>
+      <label className="field">
+        <span>What this prompt is for</span>
+        <input name="description" maxLength={500} defaultValue={description} />
+        <span className="muted small">For people who look at the list. No model sees it.</span>
+      </label>
+      <FormError error={error} />
+      <Buttons submit="Save" busy={busy} close={close} />
+    </form>
+  );
+}
+
 interface PromoteProps {
   promptId: string;
   version: number;

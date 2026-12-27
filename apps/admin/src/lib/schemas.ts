@@ -151,6 +151,7 @@ export const createPromptBody = z.strictObject({
   make_live: z.boolean().default(false),
   team_id: text(100).nullish(),
 });
+export const describePromptBody = z.strictObject({ description: z.string().trim().max(500) });
 export const addVersionBody = z.strictObject({ template, notes: z.string().trim().max(500).default('') });
 
 const revokeFields = { mode: z.enum(['block', 'redirect']), migration_note: z.string().trim().max(1000).nullish() };

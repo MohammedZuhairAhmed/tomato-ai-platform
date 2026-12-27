@@ -70,7 +70,7 @@ export default async function EvalRunPage({ params, searchParams }: { params: Pr
           )
         }
       </Summary>
-      <Cases run={run} onlyFailed={onlyFailed} />
+      <Cases run={run} onlyFailed={onlyFailed} live={prompt?.live_version ?? null} />
     </>
   );
 }
@@ -154,8 +154,13 @@ function Summary({ run, live, children }: { run: RunDetail; live: number | null;
   );
 }
 
-function Cases({ run, onlyFailed }: { run: RunDetail; onlyFailed: boolean }) {
-  const all = [...Map.groupBy(run.results, (r) => r.case_id).values()];
+/** One column for each version and model, versions side by side, so that a look down shows which version is better. */
+function Cases({ run, onlyFailed, live }: { run: RunDetail; onlyFailed: boolean; live: number | null }) {
+  // Those that must pass come first. They decide.
+  const all = [...Map.groupBy(run.results, (r) => r.case_id).values()].sort((a, b) => Number(b[0]?.critical) - Number(a[0]?.critical));
+  const versions = run.versions.toSorted((a, b) => a - b);
+  const models = run.models.toSorted();
+  const columns = { '--columns': `minmax(220px, 1fr) ${versions.map(() => `repeat(${models.length}, 104px)`).join(' ')}`, '--matrix-width': `${250 + versions.length * models.length * 104}px` } as React.CSSProperties;
   const cases = onlyFailed ? all.filter((rows) => rows.some((r) => !r.passed)) : all;
   return (
     <Card
@@ -173,32 +178,81 @@ function Cases({ run, onlyFailed }: { run: RunDetail; onlyFailed: boolean }) {
       }
     >
       {cases.length === 0 && <Empty>{onlyFailed && all.length ? 'No case failed.' : 'No results yet.'}</Empty>}
-      <div className="cases">
-        {cases.map((rows) => (
-          <Case key={rows[0]?.case_id} rows={rows} />
-        ))}
-      </div>
+      {cases.length > 0 && (
+        <div className="scroll">
+          <div className="cases matrix" style={columns}>
+            <div className="matrix-row matrix-head">
+              <span className="muted small">Open a case to see the answers and why it failed</span>
+              {versions.map((v) => {
+                const mine = run.results.filter((x) => x.version === v);
+                return (
+                  <span key={v} className="matrix-version" style={{ gridColumn: `span ${models.length}` }}>
+                    <b>Version {v}</b>{' '}
+                    {v === live && (
+                      <Badge tone="good" icon="●">
+                        live
+                      </Badge>
+                    )}
+                    <span className="muted small">
+                      {' '}
+                      {mine.filter((x) => x.passed).length} of {mine.length} passed
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+            <div className="matrix-row matrix-models small muted">
+              <span>{fmtCases(cases.length)}</span>
+              {versions.flatMap((v) =>
+                models.map((m, i) => (
+                  <span key={`${v}/${m}`} className={i === 0 ? 'matrix-first' : ''}>
+                    {m}
+                  </span>
+                )),
+              )}
+            </div>
+            {cases.map((rows) => (
+              <Case key={rows[0]?.case_id} rows={rows} versions={versions} models={models} />
+            ))}
+          </div>
+        </div>
+      )}
     </Card>
   );
 }
 
-function Case({ rows }: { rows: RunDetail['results'] }) {
+const fmtCases = (n: number): string => `${n} ${n === 1 ? 'case' : 'cases'}`;
+
+function Case({ rows, versions, models }: { rows: RunDetail['results']; versions: number[]; models: string[] }) {
   const c = rows[0];
   if (!c) return null;
   return (
     <details className="case">
-      <summary>
+      <summary className="matrix-row">
         <span>
           <b>{c.case_name}</b> {c.critical && <Badge tone="warn">must pass</Badge>}
           <span className="muted small case-question">{c.question}</span>
         </span>
-        <span className="row">
-          {rows.map((r) => (
-            <Badge key={`${r.version}/${r.model}`} tone={r.passed ? 'good' : 'bad'} icon={r.passed ? '✓' : '✕'}>
-              v{r.version} {r.model}
-            </Badge>
-          ))}
-        </span>
+        {versions.flatMap((v) =>
+          models.map((m, i) => {
+            const one = rows.find((x) => x.version === v && x.model === m);
+            return (
+              <span key={`${v}/${m}`} className={`matrix-cell ${i === 0 ? 'matrix-first' : ''}`}>
+                {one ? (
+                  <Badge tone={one.passed ? 'good' : 'bad'} icon={one.passed ? '✓' : '✕'}>
+                    {one.passed ? 'pass' : one.error ? 'error' : 'fail'}
+                    <span className="sr-only">
+                      {' '}
+                      version {v} on {m}
+                    </span>
+                  </Badge>
+                ) : (
+                  <span className="muted">–</span>
+                )}
+              </span>
+            );
+          }),
+        )}
       </summary>
       <div className="detail">
         {c.messages.map((m, i) => (

@@ -120,7 +120,7 @@ ask -d '{"model":"auto"}' | tail -2
 
 ## 3. Editor: the prompt
 
-Sign in as the editor. Prompts → "New prompt": name `order-assistant`, team `customer-care`, text from [prompts/order-assistant.v1.txt](prompts/order-assistant.v1.txt), "Make version 1 live now". Then "Add version" with [prompts/order-assistant.v2.txt](prompts/order-assistant.v2.txt).
+Sign in as the editor. Prompts → "New prompt": name `order-assistant`, description "Agent that looks up, cancels and changes orders", team `customer-care`, text from [prompts/order-assistant.v1.txt](prompts/order-assistant.v1.txt), "Make version 1 live now". Then "Add version" with [prompts/order-assistant.v2.txt](prompts/order-assistant.v2.txt).
 
 Or with curl:
 
@@ -135,6 +135,8 @@ echo "$ID"
 ## 4. Editor: what must pass
 
 On the prompt's page: "Import a pack" → [packs/order-assistant.pack.json](packs/order-assistant.pack.json) → "Check the file" → "Import".
+
+Finder hides the folder `.claude`. Run `open qa/packs` in the terminal and drag the file onto "Choose file".
 
 Or with curl, first a preview, then for real:
 
@@ -166,6 +168,8 @@ promote 2
 ```
 
 With the stand-in version 2 does not pass, because it does not really read the rules. With real models it should. If it does not, that is a finding: is the prompt wrong, or the case?
+
+**A real example, 27 December:** version 2 passed all five cases that must pass and 11 of 12 in all. On both models it refused to change the address of an accepted order. The case was right and the prompt was unclear: rule 3 says that "accepted" is too late for cancelling, and the models applied that to rule 4 as well. [prompts/order-assistant.v3.txt](prompts/order-assistant.v3.txt) says it clearly. Add it as version 3 and run versions 2 and 3.
 
 ## 6. Developer: the agent
 

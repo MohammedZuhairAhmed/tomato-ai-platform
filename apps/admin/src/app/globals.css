@@ -238,6 +238,16 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 .case > summary { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; padding: 8px 14px; cursor: pointer; }
 .case > summary:hover { background: var(--sunken); }
 .case-question { display: block; }
+/* Run results: the case, then one column for each version and model. */
+.matrix { min-width: var(--matrix-width); }
+.matrix-row, .case > summary.matrix-row { display: grid; grid-template-columns: var(--columns); gap: 0; align-items: center; padding: 0 14px; }
+.matrix-row > * { padding: 8px 10px 8px 0; min-width: 0; }
+.matrix-row > .matrix-version, .matrix-row > .matrix-first { border-left: 2px solid var(--border-strong); padding-left: 10px; align-self: stretch; }
+.matrix-row > .matrix-cell { display: flex; align-items: center; }
+.matrix-row > .matrix-cell:not(.matrix-first), .matrix-models > span:not(:first-child):not(.matrix-first) { padding-left: 10px; }
+.matrix-head, .matrix-models { background: var(--sunken); }
+.matrix-models { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.matrix-row > span:first-child { max-width: 640px; }
 .scores { list-style: none; margin: 0; padding: 0; }
 .scores .ok { color: var(--good-ink); }
 .scores .no { color: var(--bad-ink); }
