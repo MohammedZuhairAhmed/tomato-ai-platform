@@ -161,3 +161,16 @@ it('when embeddings fail, answers still come and exact repeats still hit', async
   expect(first.ms).toBeLessThan(1500);
   expect(cache(await ask(key, q))).toBe('hit');
 });
+
+it('an answer whose embedding was slow is still found by other words later', async () => {
+  const tag = uid();
+  const q = `Which flour do I need for soft homemade naan ${tag}?`;
+  // More than a request waits for it (500 ms), less than the call may take (2 s).
+  await fault({ provider: 'openai', mode: 'slow', delay_ms: 900, route: 'embeddings' });
+  const first = await ask(key, q);
+  await clearFaults();
+  await eventually(async () => (await db.select().from(schema.cacheEntries).where(eq(schema.cacheEntries.question, q))).length === 1, 'cache row');
+  const again = await ask(key, `For soft homemade naan ${tag}, which flour do I need?`);
+  expect(cache(again)).toBe('hit');
+  expect(text(again)).toBe(text(first));
+});

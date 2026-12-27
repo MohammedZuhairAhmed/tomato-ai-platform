@@ -29,7 +29,10 @@ export const settings = {
     /** How long a slow reader may stop reading before the stream is closed. */
     clientStallMs: envNum('CLIENT_STALL_TIMEOUT_MS', 30_000),
     /** OpenAI needed 350 ms at p50 and 440 ms at most, measured from India. Only awaited when the cache has something to compare with. */
+    /** How long a request waits for an embedding before it goes on without the semantic cache. */
     embeddingMs: envNum('EMBEDDING_TIMEOUT_MS', 500),
+    /** The call itself may take longer: nobody waits any more, and the answer can still be stored for later questions. */
+    embeddingMaxMs: envNum('EMBEDDING_MAX_MS', 2_000),
     drainMs: envNum('SHUTDOWN_DRAIN_MS', 30_000),
   },
   retry: { maxPerProvider: 2, baseMs: 200, capMs: 2000, budgetRatio: 0.2, budgetFloor: 3, budgetWindowMs: 10_000 },

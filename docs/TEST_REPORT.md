@@ -188,7 +188,7 @@ The changes of the two sections below, checked against their logs, plus:
 
 Without the new rule 4 of the 130 were wrong hits **at 0.95 too** (16 at 0.87): "from Mumbai to Nagpur" and "from Nagpur to Mumbai" are 0.981 alike. Now refused: words that trade places, and one word exchanged in the same sentence. A part that only moves to the front is still allowed. A longer list of opposites (times of day, weekdays) was tried as well and taken out again: it caught nothing that this rule does not catch, and refused three paraphrases. The rule is no guarantee: "visa fee for Indians travelling to Japan" and "for Japanese travelling to India" passed it, at 0.944 (refused since, see above). An end to end test caught a first version of this rule that refused too much.
 
-**The time limit for embeddings** is 500 ms now. All 39 timed calls took 409 ms at most, the 37 of the afternoon 440 ms. At 300 ms, 17 of 39 were too late, at 400 ms one.
+**The time limit for embeddings** is 500 ms now (since 27 December only for the waiting, the call may take 2 seconds: that afternoon 4 of 5 real calls took longer than 500 ms, and none of their answers was stored). All 39 timed calls took 409 ms at most, the 37 of the afternoon 440 ms. At 300 ms, 17 of 39 were too late, at 400 ms one.
 
 **Settings under load.** `MAX_LOOP_LAG_MS` 15, 30, 60 and off, `PG_POOL_MAX` 10 and 20, `LOG_LEVEL` info and warn: all 16 combinations, each twice in random order, with 100, 200 and 300 streams (4 CPUs, 8 GB). **None was better than the noise.** The same settings run twice differed by 24 ms (200 streams) and 59 ms (300 streams) at p95, as a median. Every answer was charged in all 32 runs. The defaults stay.
 

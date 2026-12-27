@@ -29,6 +29,7 @@
 - **Usage events have their own id.** The trace id can come from the caller (`traceparent`). Deduplicating on it would let a caller repeat it and pay once.
 - **Settling happens before the last byte.** The spend counter and the exact cache entry are written first, so the caller's very next request sees both.
 - **The embedding call waits for a reason.** It starts together with a cheap "is there anything to compare with?" query. If there is nothing, the request goes on at once.
+- **A request waits 500 ms for an embedding, and the call may take 2 seconds.** After the wait the request goes on without the semantic cache, but its answer is still stored when the embedding arrives. Until 27 December the call was cut off at 500 ms, so with a slow provider such answers were never found by other words.
 - **`x-tomato-cache` is only `hit` or `miss`.** A request that may not use the cache says `miss`. The trace says why.
 - **`x-tomato-fallback` is true only when the provider differs** from the policy's first choice, not when a second key or a second model of the same provider answered.
 - **`fastest` tries an unmeasured model 5% of the time.** Otherwise a provider that became faster would never be noticed.
