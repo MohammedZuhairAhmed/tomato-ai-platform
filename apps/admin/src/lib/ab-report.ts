@@ -27,7 +27,10 @@ export async function abReport(policy: PolicyView, wanted: number | null, range:
     if (version === null) return null;
     const rows = await splitReport(ch(), { policyId: policy.id, version, from: range.from, to: range.to });
     const names = d.kind === 'split' && version === policy.version ? d.arms.map((a) => a.model) : (versions.find((v) => v.version === version)?.arms ?? []);
-    return { versions: versions.map(({ arms: _a, ...v }) => v), version, sides: names.map((arm) => rows.find((r) => r.arm === arm) ?? { arm, ...EMPTY }) };
+    const listed = versions.map(({ arms: _a, ...v }) => v);
+    // A test that has just begun is on the list before its first request.
+    if (d.kind === 'split' && !listed.some((v) => v.version === policy.version)) listed.unshift({ version: policy.version, requests: 0, first: '', last: '' });
+    return { versions: listed, version, sides: names.map((arm) => rows.find((r) => r.arm === arm) ?? { arm, ...EMPTY }) };
   } catch {
     // ClickHouse is away, or its table is older than this app.
     return null;

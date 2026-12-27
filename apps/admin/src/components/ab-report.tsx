@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { type AbReport, ENOUGH } from '@/lib/ab-report.ts';
 import type { PolicyView } from '@/lib/policies.ts';
 import { RANGES } from '@/lib/ranges.ts';
-import { Card, Empty, fmtInt, fmtMs, fmtPct } from './ui.tsx';
+import { Badge, Card, Empty, fmtInt, fmtMs, fmtPct } from './ui.tsx';
 import { ConfirmAction, QuerySelect } from './widgets.tsx';
 
 const share = (n: number, of: number): string => (of === 0 ? '–' : `${fmtInt(n)} (${fmtPct(n / of)})`);
@@ -24,7 +24,10 @@ const ROWS: [string, (s: SplitSide) => string][] = [
 ];
 
 export function AbReportCard({ policy, report, range, role }: { policy: PolicyView; report: AbReport | null; range: string; role: string }) {
-  const running = policy.definition.kind === 'split';
+  const d = policy.definition;
+  const running = d.kind === 'split';
+  /** Who answers now that the test is over. Only a fixed order says that in advance. */
+  const [winner, ...spares] = d.kind === 'ordered' ? d.models : [];
   return (
     <Card
       title={running ? 'A/B test' : 'Earlier A/B tests'}
@@ -38,6 +41,17 @@ export function AbReportCard({ policy, report, range, role }: { policy: PolicyVi
         </>
       }
     >
+      {!running && (
+        <p className="note good" style={{ margin: 14 }}>
+          {winner ? (
+            <>
+              The test has ended. <b>{winner}</b> now answers everyone on this policy.{spares.length > 0 && ` ${spares.join(', then ')} only steps in when it fails.`}
+            </>
+          ) : (
+            'The test has ended. The settings below decide now which model answers.'
+          )}
+        </p>
+      )}
       {!report || report.sides.length === 0 || report.sides.every((s) => s.requests === 0) ? (
         <Empty>No data yet. A request appears here a few seconds after its answer.</Empty>
       ) : (
@@ -51,6 +65,14 @@ export function AbReportCard({ policy, report, range, role }: { policy: PolicyVi
                 {report.sides.map((s) => (
                   <th key={s.arm} className="r">
                     {s.arm}
+                    {s.arm === winner && (
+                      <>
+                        {' '}
+                        <Badge tone="good" icon="●">
+                          answers now
+                        </Badge>
+                      </>
+                    )}
                   </th>
                 ))}
               </tr>
