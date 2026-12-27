@@ -29,6 +29,7 @@ const METRICS = `
   countIf(status = 429 AND ${CALLED}) AS limited,
   quantileIf(0.5)(latency_ms, status < 400 AND ${CALLED}) AS p50_ms,
   quantileIf(0.95)(latency_ms, status < 400 AND ${CALLED}) AS p95_ms,
+  quantileIf(0.5)(overhead_ms, status < 400 AND cache != 'hit' AND ${CALLED}) AS overhead_p50_ms,
   quantileIf(0.95)(overhead_ms, status < 400 AND cache != 'hit' AND ${CALLED}) AS overhead_p95_ms,
   sumIf(requests.cost_mc, ${PAID}) AS cost_mc,
   sumIf(requests.cost_mc, payer_id != '' AND ${PAID}) AS eval_cost_mc,
@@ -44,6 +45,8 @@ export interface Metrics {
   limited: number;
   p50_ms: number | null;
   p95_ms: number | null;
+  /** The gateway's own time, without the provider. Cache hits are left out, because they are faster still. */
+  overhead_p50_ms: number | null;
   overhead_p95_ms: number | null;
   /** What was paid. For a team this includes its evals. */
   cost_mc: number;
@@ -83,7 +86,7 @@ export async function byTeam(ch: ClickHouseClient, r: Range): Promise<(Metrics &
   return [...own, ...only].sort((a, b) => Number(b.cost_mc) - Number(a.cost_mc) || b.requests - a.requests);
 }
 const NOTHING: Metrics = {
-  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
+  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p50_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
   cache_hits: 0, cache_misses: 0, fallbacks: 0,
 };
 

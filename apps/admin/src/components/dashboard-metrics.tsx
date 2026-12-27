@@ -20,15 +20,15 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
       <div className="tiles">
         <Tile label="Requests" value={fmtInt(t.requests)} sub={`${fmtInt(t.limited)} answered 429`} />
         <Tile label="Spend" value={formatInr(t.cost_mc)} sub={fmtCredits(t.cost_mc)} />
-        <Tile label="p50 latency" value={fmtMs(t.p50_ms)} sub="successful requests" />
-        <Tile label="p95 latency" value={fmtMs(t.p95_ms)} sub="successful requests" />
-        <Tile label="Gateway overhead p95" value={fmtMs(t.overhead_p95_ms)} sub="provider time excluded" />
+        <Tile label="Customer wait, p50" value={fmtMs(t.p50_ms)} sub="half were faster, model included" />
+        <Tile label="Customer wait, p95" value={fmtMs(t.p95_ms)} sub="95 of 100 were faster, model included" />
+        <Tile label="Our own time, p95" value={fmtMs(t.overhead_p95_ms)} sub={`goal under 50 ms · p50 ${fmtMs(t.overhead_p50_ms)} · model excluded`} />
         <Tile label="Error rate" value={fmtPct(errorRateOf(t))} sub={`${fmtInt(t.errors)} with status 5xx`} />
         <Tile label="Cache hit rate" value={fmtPct(hitRateOf(t))} sub={`${fmtInt(t.cache_hits)} of ${fmtInt(t.cache_hits + t.cache_misses)}`} />
         <Tile label="Fallbacks" value={fmtInt(t.fallbacks)} sub="another provider answered" />
       </div>
       <div className="grid3">
-        <Card title="Latency">
+        <Card title="Customer wait">
           <LineChart
             title="Latency over time"
             unit="ms"

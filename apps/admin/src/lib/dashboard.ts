@@ -5,7 +5,7 @@ import { budgetsByTeam, listPrompts } from './data.ts';
 import { fillBuckets, type TimeRange } from './ranges.ts';
 
 const EMPTY: Metrics = {
-  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
+  requests: 0, errors: 0, limited: 0, p50_ms: null, p95_ms: null, overhead_p50_ms: null, overhead_p95_ms: null, cost_mc: 0, eval_cost_mc: 0, tokens_in: 0, tokens_out: 0,
   cache_hits: 0, cache_misses: 0, fallbacks: 0,
 };
 
