@@ -16,7 +16,6 @@ export function answer(ask: Ask): Answer {
 
 function think(ask: Ask): Answer {
   if (ask.system.includes('You are grading')) return grade(ask);
-  if (isTriage(ask) && ask.tools.length === 0 && !ask.schema) return { text: triage(ask), toolCalls: [] };
 
   let decision: Decision | undefined;
   let plain: string | undefined;
@@ -28,6 +27,7 @@ function think(ask: Ask): Answer {
   } else {
     const calls = genericToolCalls(ask);
     if (calls.length > 0) return { text: '', toolCalls: calls };
+    if (isTriage(ask) && !ask.schema) return { text: triage(ask), toolCalls: [] };
   }
   plain ??= summariseToolResults(ask) ?? chat(lastUserText(ask));
 
