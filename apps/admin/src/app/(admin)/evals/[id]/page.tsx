@@ -93,7 +93,7 @@ function Summary({ run, live, children }: { run: RunDetail; live: number | null;
               <th className="r">Must pass</th>
               <th className="r">p50</th>
               <th className="r">p95</th>
-              <th className="r">Mean cost per case</th>
+              <th className="r">Cost per case</th>
               <th className="r">Errors</th>
               <th>
                 <span className="sr-only">Actions</span>
@@ -139,7 +139,8 @@ function Summary({ run, live, children }: { run: RunDetail; live: number | null;
                   <td className="r">{fmtMs(s.p50_ms)}</td>
                   <td className="r">{fmtMs(s.p95_ms)}</td>
                   <td className="r">
-                    {formatInr(s.mean_cost_mc)} <span className="muted small">{fmtCredits(s.mean_cost_mc)}</span>
+                    {formatInr(s.mean_cost_mc)}
+                    <div className="muted small">{fmtCredits(s.mean_cost_mc)}</div>
                   </td>
                   <td className="r">{s.errors}</td>
                   <td className="r">{s.version === best && s.version !== live && firstOfVersion && children(s.version)}</td>

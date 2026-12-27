@@ -257,7 +257,7 @@ function CaseForm({ promptId, variables, revision, critical, role, hasTools, gen
           ))}
           <div className="row">
             <button type="button" className="link" onClick={() => setMessages([...messages, { role: 'assistant', content: '' }, { role: 'user', content: '' }])}>
-              Add an earlier turn
+              Add another turn
             </button>
             {messages.length > 2 && (
               <button type="button" className="link" onClick={() => setMessages(messages.slice(0, -2))}>

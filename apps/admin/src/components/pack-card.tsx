@@ -65,7 +65,8 @@ export function PackCard({ promptId, critical, pack, variables, models, role }: 
           {pack.team && `, owned by ${pack.team}`}.
         </span>
       </p>
-      <div className="cases">
+      {/* A long list scrolls by itself, so that the versions below stay near. */}
+      <div className="cases" style={{ maxHeight: 460, overflowY: 'auto' }}>
         {pack.cases.map((c) => (
           <details className="case" key={c.id}>
             <summary>
