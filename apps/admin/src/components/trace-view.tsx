@@ -2,6 +2,7 @@ import type { ShadowCopy, TraceRow } from '@tomato/analytics';
 import type { LedgerLine } from '@tomato/db';
 import { formatInr } from '@tomato/shared/money';
 import Link from 'next/link';
+import { conversations, readable, type Turn } from '@/lib/conversation.ts';
 import { orderSpans, type SpanNode } from '@/lib/span-tree.ts';
 import { Badge, Card, Empty, fmtCredits, fmtInt, fmtMs } from './ui.tsx';
 import { LocalTime } from './widgets.tsx';
@@ -13,6 +14,7 @@ export function TraceView({ requests, spans, charges = [], copies = [], isPublic
   const total = Math.max(1, ...spans.map((s) => s.start_ms + s.duration_ms - start));
   return (
     <>
+      <Conversations spans={spans} />
       <Card title={`Timeline, ${fmtMs(spans.length ? total : null)}`} flush>
         {nodes.length === 0 ? (
           <Empty>No spans are stored for this trace.</Empty>
@@ -32,6 +34,65 @@ export function TraceView({ requests, spans, charges = [], copies = [], isPublic
       ))}
       {charges.length > 0 && <Charges lines={charges} />}
     </>
+  );
+}
+
+/** The same text as in the spans below, but in the order in which it was said. */
+function Conversations({ spans }: { spans: Parameters<typeof conversations>[0] }) {
+  const all = conversations(spans);
+  if (all.length === 0) {
+    if (!spans.some((s) => s.service === 'gateway')) return null;
+    return <Card title="Conversation">No text is stored for this trace. The team has switched that off, or the request was refused before it was read.</Card>;
+  }
+  return all.map((c, i) => (
+    <Card key={c.span_id} title={all.length > 1 ? `Conversation ${i + 1} of ${all.length}` : 'Conversation'} actions={<span className="muted small">{c.model && `${c.model} · `}personal data removed</span>} flush>
+      <ol className="talk">
+        {c.turns.map((t, n) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the list is static, and the same thing can be said twice
+          <TurnRow key={n} t={t} />
+        ))}
+        {c.error && (
+          <li>
+            <span className="muted">No answer</span>
+            <span>{c.error}</span>
+          </li>
+        )}
+      </ol>
+    </Card>
+  ));
+}
+
+const SPEAKER: Record<string, string> = { user: 'User', assistant: 'Model' };
+
+function TurnRow({ t }: { t: Turn }) {
+  if (t.kind === 'text') {
+    if (t.role === 'system' || t.role === 'developer') {
+      return (
+        <li>
+          <span className="muted">Instructions</span>
+          <details>
+            <summary>Show the system prompt</summary>
+            <pre>{t.text}</pre>
+          </details>
+        </li>
+      );
+    }
+    return (
+      <li>
+        <b>{SPEAKER[t.role] ?? t.role}</b>
+        <pre className="said">{t.text}</pre>
+      </li>
+    );
+  }
+  const call = t.kind === 'call';
+  return (
+    <li className="tool">
+      <span>{call ? <Badge tone="info" icon="→">tool call</Badge> : <Badge icon="←">tool result</Badge>}</span>
+      <div>
+        {t.tool && <code>{t.tool}</code>}
+        <pre className="said">{readable(call ? t.args : t.text)}</pre>
+      </div>
+    </li>
   );
 }
 

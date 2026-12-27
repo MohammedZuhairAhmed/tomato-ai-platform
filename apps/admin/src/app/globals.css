@@ -200,6 +200,14 @@ dialog > form, dialog > .stack { padding: 18px; display: grid; gap: 14px; }
 .track i { position: absolute; top: 0; height: 10px; min-width: 2px; border-radius: 3px; background: var(--series-1); }
 .track i.other { background: var(--series-2); }
 .track i.err { background: var(--critical); }
+/* What was said in a trace: who on the left, what on the right. */
+.talk { list-style: none; margin: 0; padding: 0; }
+.talk > li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 14px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.talk > li:last-child { border-bottom: 0; }
+.talk > .tool { background: var(--sunken); }
+.talk pre { max-height: 300px; overflow-y: auto; }
+.talk .said { font: inherit; }
+.talk summary { cursor: pointer; color: var(--link); }
 .detail { padding: 10px 14px 14px; display: grid; gap: 12px; background: var(--sunken); }
 .detail pre { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; max-height: 360px; overflow-y: auto; }
 dl.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 8px 16px; margin: 0; }

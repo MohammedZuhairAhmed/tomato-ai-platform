@@ -1,6 +1,7 @@
 import type { TraceSpan } from '@tomato/analytics';
 import { describe, expect, it } from 'vitest';
 import { niceTicks } from '../src/components/ticks.ts';
+import { conversations, readable } from '../src/lib/conversation.ts';
 import { diffLines } from '../src/lib/diff.ts';
 import { tally } from '../src/lib/eval-progress.ts';
 import { bestVersion } from '../src/lib/eval-winner.ts';
@@ -73,6 +74,37 @@ describe('trace tree', () => {
     expect(isPublicTrace({ requests: [ours], spans: [ours, other] })).toBe(false);
     expect(isPublicTrace({ requests: [other], spans: [ours] })).toBe(false);
     expect(isPublicTrace({ requests: [], spans: [] })).toBe(false);
+  });
+});
+
+describe('conversations', () => {
+  const ask = { role: 'user', content: 'Move ORD-1' };
+  const span = (span_id: string, start_ms: number, input: unknown, output: string, o: object = {}) =>
+    ({ span_id, start_ms, service: 'gateway', input: input ? JSON.stringify(input) : '', output, attributes: { 'gen_ai.response.model': 'm' }, ...o }) as unknown as Parameters<typeof conversations>[0][number];
+  const call = { name: 'get_order', arguments: '{"order_id":"ORD-1"}' };
+  const first = span('a', 1, [ask], JSON.stringify({ content: null, tool_calls: [{ id: 't', ...call }] }));
+
+  it('joins the calls of an agent into one, in order, with the name of the tool at its result', () => {
+    const second = span('b', 2, [ask, { role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', content: '{"status":"placed"}', tool_call_id: 't' }], 'Done.');
+    const [c, ...rest] = conversations([second, first]);
+    expect(rest).toEqual([]);
+    expect(c?.turns).toEqual([
+      { kind: 'text', role: 'user', text: 'Move ORD-1' },
+      { kind: 'call', tool: 'get_order', args: '{"order_id":"ORD-1"}' },
+      { kind: 'result', tool: 'get_order', text: '{"status":"placed"}' },
+      { kind: 'text', role: 'assistant', text: 'Done.' },
+    ]);
+  });
+  it('keeps a request about something else, and the same question asked twice, apart', () => {
+    expect(conversations([first, span('j', 2, [{ role: 'user', content: 'Is it good?' }], '{"pass":true}'), span('c', 3, [ask], 'Hi')]).map((c) => c.span_id)).toEqual(['a', 'j', 'c']);
+  });
+  it('leaves out tool spans of an app and spans without text, and says why there is no answer', () => {
+    expect(conversations([span('x', 1, { order_id: 1 }, '{}', { service: 'app' }), span('y', 1, null, '')])).toEqual([]);
+    expect(conversations([span('z', 1, [ask], '', { attributes: { 'error.type': 'budget_exceeded' } })])[0]).toMatchObject({ error: 'budget_exceeded', turns: [{ role: 'user' }] });
+  });
+  it('readable: a plain object as lines, anything else as it is', () => {
+    expect(readable('{"a":"x","b":{"c":1}}')).toBe('a: x\nb: {"c":1}');
+    expect([readable('plain'), readable('[1]'), readable('{}'), readable('5')]).toEqual(['plain', '[1]', 'nothing', '5']);
   });
 });
 
