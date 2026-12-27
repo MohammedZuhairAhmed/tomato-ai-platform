@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import type { BlindPair, ShadowChoices } from '@/lib/shadow.ts';
 import { useSend } from './client.ts';
 import { Card, fmtInt } from './ui.tsx';
-import { Dialog, FormError } from './widgets.tsx';
+import { Dialog, FormError, WholeNumber } from './widgets.tsx';
 
 export const StartShadow = ({ choices, disabled }: { choices: ShadowChoices; disabled: boolean }) => (
   <Dialog label="New shadow test" title="New shadow test" tone="primary" disabled={disabled}>
@@ -62,7 +62,7 @@ function StartShadowForm({ choices, close }: { choices: ShadowChoices; close: ()
       <div className="fields">
         <label className="field">
           <span>Share of requests in percent</span>
-          <input type="number" min={1} max={100} step={1} required value={percent} onChange={(e) => setPercent(Number(e.target.value))} />
+          <WholeNumber value={percent} min={1} max={100} onChange={setPercent} />
         </label>
         <label className="field">
           <span>Daily limit ₹</span>

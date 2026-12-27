@@ -8,6 +8,7 @@ import { bestVersion } from '../src/lib/eval-winner.ts';
 import { clientIp, sameOrigin, secureCookie } from '../src/lib/origin.ts';
 import { fillBuckets, parseRange } from '../src/lib/ranges.ts';
 import { faultBody, patchTeamBody, startRunBody } from '../src/lib/schemas.ts';
+import { balance } from '../src/lib/weights.ts';
 import { isPublicTrace, orderSpans } from '../src/lib/span-tree.ts';
 
 describe('origin', () => {
@@ -140,6 +141,20 @@ it('tally: totals are fixed from the start, and an error is an answer that did n
     { case_id: 'b', passed: false, error: 'timeout', cost_mc: 0 },
   ];
   expect(tally(answers, cases, 2)).toEqual({ answered: 3, total: 6, passed: 1, errors: 1, must: { answered: 1, total: 2, passed: 0 }, meanCostMc: 15 });
+});
+
+it('balance: the other two weights share the rest in their old proportion', () => {
+  const base = { cost: 50, speed: 30, quality: 20 };
+  expect(balance(base, 'cost', 100)).toEqual({ cost: 100, speed: 0, quality: 0 });
+  expect(balance(base, 'cost', 0)).toEqual({ cost: 0, speed: 60, quality: 40 });
+  expect(balance(base, 'speed', 30)).toEqual(base);
+  // Both are 0, so nothing says how to share.
+  expect(balance({ cost: 100, speed: 0, quality: 0 }, 'cost', 50)).toEqual({ cost: 50, speed: 25, quality: 25 });
+  for (const v of [-5, 1, 33, 67, 999, Number.NaN]) {
+    const w = balance({ cost: 1, speed: 1, quality: 98 }, 'quality', v);
+    expect(w.cost + w.speed + w.quality).toBe(100);
+    expect(Math.min(w.cost, w.speed, w.quality)).toBeGreaterThanOrEqual(0);
+  }
 });
 
 it('niceTicks covers the maximum with round steps', () => {

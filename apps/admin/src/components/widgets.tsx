@@ -220,3 +220,31 @@ export const ReasonField = ({ required }: { required: boolean }) => (
     <span className="muted small">Kept in the audit log.</span>
   </label>
 );
+
+/**
+ * A field for a whole number. While somebody types, the text is theirs: an emptied field stays empty instead of
+ * turning into a 0 that the next digits are put behind. A click selects the old number, so typing replaces it.
+ */
+export function WholeNumber({ value, min, max, onStart, onChange }: { value: number; min: number; max: number; onStart?: () => void; onChange: (n: number) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={1}
+      required
+      value={text ?? String(value)}
+      onFocus={(e) => {
+        setText(String(value));
+        e.target.select();
+        onStart?.();
+      }}
+      onBlur={() => setText(null)}
+      onChange={(e) => {
+        setText(e.target.value.replace(/^0+(?=\d)/, ''));
+        onChange(Number(e.target.value));
+      }}
+    />
+  );
+}
