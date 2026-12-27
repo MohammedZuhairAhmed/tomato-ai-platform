@@ -1,9 +1,10 @@
+import { customProviders } from '@tomato/shared';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AddProvider } from '@/components/provider-forms.tsx';
 import { Badge, Card } from '@/components/ui.tsx';
 import { requireUser } from '@/lib/auth.ts';
-import { type KeyView, listProviders } from '@/lib/providers.ts';
+import { type KeyView, listProviders, providerChoices } from '@/lib/providers.ts';
 
 export const metadata: Metadata = { title: 'Providers' };
 
@@ -11,12 +12,12 @@ const usable = (k: KeyView) => k.state === 'in_use' || k.state === 'spare';
 
 export default async function ProvidersPage() {
   const { role } = await requireUser();
-  const providers = await listProviders();
+  const [providers, choices] = await Promise.all([listProviders(), providerChoices()]);
   return (
     <>
       <div className="head">
         <h1>Providers</h1>
-        <AddProvider disabled={role !== 'admin'} />
+        <AddProvider choices={choices} custom={customProviders()} disabled={role !== 'admin'} />
       </div>
       <Card title={`${providers.length} providers`} flush>
         <div className="scroll">

@@ -37,6 +37,8 @@ export interface ModelInfo {
   /** Some models charge more for the whole request above a prompt size. */
   longPrompt?: { overTokens: number; usd: { input: number; cached: number; cacheWrite: number; output: number } };
   caps: ModelCaps;
+  /** Sent with every request to this model. Only for providers of the list. */
+  always?: Readonly<Record<string, unknown>>;
 }
 
 export const MODELS: readonly ModelInfo[] = [

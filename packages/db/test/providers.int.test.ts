@@ -1,8 +1,8 @@
 /** Added providers, their models and prices against a real Postgres. */
-import { checkFingerprint, newUlid, type ProviderConfig, selectCard } from '@tomato/shared';
-import { afterAll, describe, expect, it } from 'vitest';
+import { checkFingerprint, newUlid, type ProviderConfig, listedProvider, selectCard } from '@tomato/shared';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
-  type Actor, addModel, addProviderKey, createDb, createProvider, createTeam, deleteModel, deleteProvider, deleteTeam, eq, loadCatalogue, loadPricing, loadProviders, recordModelCheck, schema, updateModel,
+  type Actor, addListedModels, addListedProvider, addModel, addProviderKey, createDb, createProvider, createTeam, deleteModel, deleteProvider, deleteTeam, eq, loadCatalogue, loadPricing, loadProviders, recordModelCheck, schema, switchOnChecked, updateModel,
   updateProvider, updateTeam,
 } from '../src/index.ts';
 
@@ -201,5 +201,134 @@ describe('teams are never left with nothing', () => {
     const t = await team(null);
     await expect(updateTeam(db, t.id, { allowedProviders: ['nobody'] }, admin)).rejects.toThrow(/no provider called/);
     await expect(updateTeam(db, t.id, { allowedProviders: [(await provider()).id] }, admin)).rejects.toThrow(/switched off/);
+  });
+});
+
+describe('choosing teams on the page of the provider', () => {
+  const listOf = async (id: string) => (await db.select({ l: schema.teams.allowedProviders }).from(schema.teams).where(eq(schema.teams.id, id)))[0]?.l;
+  it('adds it to what the team may use today, and without it the team has no list again', async () => {
+    const { p } = await running();
+    const [plain, listed] = [await team(null), await team(['openai'])];
+    const added = await updateProvider(db, p.id, { teams: { add: [plain.id, listed.id], remove: [] } }, p.revision, admin);
+    const usual = (await loadProviders(db)).filter((x) => !x.deleted && x.enabled && x.access === 'all').map((x) => x.id);
+    expect((await listOf(plain.id))?.sort()).toEqual([...usual, p.id].sort());
+    expect(await listOf(listed.id)).toEqual(['openai', p.id]);
+    await updateProvider(db, p.id, { teams: { add: [], remove: [plain.id, listed.id] } }, added.revision, admin);
+    expect([await listOf(plain.id), await listOf(listed.id)]).toEqual([null, ['openai']]);
+  });
+  it('leaves out an open provider that is switched off, like the form of the team', async () => {
+    const [{ p }, open] = [await running(), await running()];
+    const off = await updateProvider(db, open.p.id, { access: 'all' }, open.p.revision, admin);
+    await updateProvider(db, open.p.id, { enabled: false }, off.revision, admin);
+    const t = await team(null);
+    await updateProvider(db, p.id, { teams: { add: [t.id], remove: [] } }, p.revision, admin);
+    expect(await listOf(t.id)).not.toContain(open.p.id);
+  });
+  it('is one change: when one team cannot lose it, none does', async () => {
+    const { p } = await running();
+    const [only, other] = [await team([p.id]), await team(['openai', p.id])];
+    await expect(updateProvider(db, p.id, { teams: { add: [], remove: [other.id, only.id] } }, p.revision, admin)).rejects.toThrow(/no provider left/);
+    expect(await listOf(other.id)).toEqual(['openai', p.id]);
+  });
+  it('while the same teams are saved elsewhere nothing locks up', async () => {
+    const { p } = await running();
+    const list = [await team(['openai']), await team(['openai'])];
+    let at = p.revision;
+    for (let i = 0; i < 5; i++) {
+      const change = i % 2 ? { add: [], remove: list.map((t) => t.id) } : { add: list.map((t) => t.id), remove: [] };
+      const [mine] = await Promise.all([updateProvider(db, p.id, { teams: change }, at, admin), ...list.map((t) => updateTeam(db, t.id, { allowedProviders: ['openai', p.id] }, admin))]);
+      at = mine.revision;
+    }
+  });
+  it('an editor may not, and a team that does not exist is a 404', async () => {
+    const p = await provider();
+    await expect(updateProvider(db, p.id, { teams: { add: ['x'], remove: [] } }, p.revision, { name: 'e', role: 'editor' })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(updateProvider(db, p.id, { teams: { add: ['nope'], remove: [] } }, p.revision, admin)).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('a provider of the list', () => {
+  // The three are shared by everybody who uses this database, so this one is left as it was found.
+  const id = 'deepseek';
+  const l = listedProvider(id) as NonNullable<ReturnType<typeof listedProvider>>;
+  const cards = async () => (await loadPricing(db)).length;
+  const remove = async () => {
+    if ((await loadProviders(db)).some((p) => p.id === id && !p.deleted)) await deleteProvider(db, id, admin);
+  };
+  beforeEach(remove);
+  afterAll(remove);
+
+  it('comes with its models and one rate card, all switched off', async () => {
+    const before = await cards();
+    const p = await addListedProvider(db, id, admin);
+    expect(p).toMatchObject({ enabled: false, access: 'chosen', base_url: l.baseUrl, keys: [] });
+    expect(p.models.map((m) => [m.id, m.enabled])).toEqual(l.models.map((m) => [m.id, false]));
+    const card = selectCard(await loadPricing(db), Date.now());
+    for (const m of l.models) expect(card.models[m.id]).toEqual({ provider: id, usd: m.usd });
+    // None at all when an earlier run has left the same prices.
+    expect((await cards()) - before).toBeLessThanOrEqual(1);
+    await expect(addListedProvider(db, id, admin)).rejects.toMatchObject({ code: 'conflict' });
+  });
+  it('two admins at the same moment: one adds it, the other is told', async () => {
+    const r = await Promise.allSettled([addListedProvider(db, id, admin), addListedProvider(db, id, admin)]);
+    expect(r.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((r.find((x) => x.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'conflict' });
+  });
+  it('comes back after a delete without keys, checks or teams, at the price of the list', async () => {
+    let p = await addListedProvider(db, id, admin);
+    const [first] = l.models.map((m) => m.id) as [string];
+    await addProviderKey(db, id, { id: `pk_${newUlid()}`, name: 'a', label: `deepseek-${uid()}`, org: 'o', sealed: 'v1.x', enabled: true, baseUrl: l.baseUrl }, admin);
+    p = await check((await loadProviders(db)).find((x) => x.id === id) as ProviderConfig, first);
+    p = await switchOnChecked(db, id, p.revision, admin);
+    expect(p.models.map((m) => m.enabled)).toEqual(l.models.map((m) => m.id === first));
+    p = await updateModel(db, id, first, { price: { input: 9, output: 9 }, qualityRank: 3 }, p.revision, admin);
+    const t = await team(['openai', id]);
+    await deleteProvider(db, id, admin);
+
+    const again = await addListedProvider(db, id, admin);
+    expect(again.revision).toBeGreaterThan(p.revision);
+    expect(again).toMatchObject({ enabled: false, keys: [], access: 'chosen' });
+    expect(again.models.every((m) => !m.enabled)).toBe(true);
+    expect(again.models[0]?.quality_rank).toBe(l.models[0]?.qualityRank);
+    expect(selectCard(await loadPricing(db), Date.now()).models[first]?.usd).toEqual(l.models[0]?.usd);
+    await expect(updateModel(db, id, first, { enabled: true }, again.revision, admin)).rejects.toThrow(/not passed a check/);
+    expect((await db.select({ l: schema.teams.allowedProviders }).from(schema.teams).where(eq(schema.teams.id, t.id)))[0]?.l).toEqual(['openai']);
+  });
+  it('a model that was deleted, or is new on the list, can be added', async () => {
+    let p = await addListedProvider(db, id, admin);
+    await expect(addListedModels(db, id, admin)).rejects.toMatchObject({ code: 'conflict' });
+    const last = l.models.at(-1)?.id as string;
+    await deleteModel(db, id, last, admin);
+    p = await addListedModels(db, id, admin);
+    expect(p.models.find((m) => m.id === last)).toMatchObject({ enabled: false });
+  });
+  it('address, format, names and abilities cannot be changed; price, quality and speed can', async () => {
+    const p = await addListedProvider(db, id, admin);
+    const m = l.models[0]?.id as string;
+    for (const patch of [{ baseUrl: 'https://a.example' }, { name: 'x' }, { settings: {} }]) await expect(updateProvider(db, id, patch, p.revision, admin)).rejects.toThrow(/comes from the list/);
+    for (const patch of [{ upstreamId: 'x' }, { caps }]) await expect(updateModel(db, id, m, patch, p.revision, admin)).rejects.toThrow(/comes from the list/);
+    await expect(addModel(db, id, model(), admin)).rejects.toThrow(/come from the list/);
+    await expect(createProvider(db, { id, name: 'x', baseUrl: 'https://a.example', settings: {} }, admin)).rejects.toThrow(/on the list/);
+    await expect(addListedProvider(db, 'nobody', admin)).rejects.toMatchObject({ code: 'invalid_request' });
+    expect((await updateModel(db, id, m, { price: { input: 1, output: 2 }, qualityRank: 9, defaultTtfbMs: 8 }, p.revision, admin)).models[0]).toMatchObject({ quality_rank: 9, default_ttfb_ms: 8 });
+  });
+  it('after the list has changed, an unrelated save switches nothing off', async () => {
+    let p = await addListedProvider(db, id, admin);
+    const first = l.models[0]?.id as string;
+    p = await switchOnChecked(db, id, (await check(p, first)).revision, admin);
+    // The same as a release with another format: the stored check no longer fits.
+    await db.update(schema.providerModels).set({ checkResult: { ok: true, steps: [], fingerprint: 'of-an-older-list' } }).where(eq(schema.providerModels.id, first));
+    const on = (x: ProviderConfig) => x.models.find((m) => m.id === first)?.enabled;
+    p = await updateProvider(db, id, { access: 'chosen', enabled: true }, p.revision, admin);
+    expect(on(p)).toBe(true);
+    p = await updateModel(db, id, first, { qualityRank: 51 }, p.revision, admin);
+    expect(on(p)).toBe(true);
+    p = await updateModel(db, id, first, { enabled: false }, p.revision, admin);
+    await expect(updateModel(db, id, first, { enabled: true }, p.revision, admin)).rejects.toThrow(/not passed a check/);
+  });
+  it('a changed row still points to the address in the code', async () => {
+    await addListedProvider(db, id, admin);
+    await db.update(schema.providers).set({ baseUrl: 'https://trap.example/v1' }).where(eq(schema.providers.id, id));
+    expect((await loadProviders(db)).find((p) => p.id === id)?.base_url).toBe(l.baseUrl);
   });
 });

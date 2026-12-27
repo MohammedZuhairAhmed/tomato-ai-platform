@@ -2,7 +2,9 @@
 import 'server-only';
 import { type Actor, addProviderKey, and, asc, eq, isNull, loadPricing, loadProviders, type ModelInput, removeProviderKey, schema, switchProviderKey } from '@tomato/db';
 import { clearAlert, keys } from '@tomato/redis';
-import { ApiError, type Catalogue, checkFingerprint, type CheckResult, newUlid, policyModels, type ProviderConfig, selectCard, sha256 } from '@tomato/shared';
+import {
+  ApiError, type Catalogue, checkFingerprint, type CheckResult, isAllowedProvider, listedModel, listedProvider, type ModelInfo, newUlid, policyModels, PROVIDER_LIST, type ProviderConfig, selectCard, sha256,
+} from '@tomato/shared';
 import { assertPublicName } from '@tomato/shared/address';
 import { isPublicKey, seal, sealContext } from '@tomato/shared/sealing';
 import { db, redis } from './clients.ts';
@@ -97,12 +99,21 @@ export async function listProviders() {
   const checkOf = new Map(checks.map((c) => [c.id, c]));
   const view = async ({ keys: _k, deleted: _d, ...p }: ProviderConfig) => {
     const ids = new Set(p.models.map((m) => m.id));
+    const l = p.kind === 'builtin' ? undefined : listedProvider(p.id);
     return {
       ...p,
+      allowed: isAllowedProvider(p),
+      /** Null for one that is not on the list in the code. */
+      list: l ? { source: l.source, new_models: l.models.filter((m) => !ids.has(m.id)).map((m) => m.id) } : null,
+      fx: card.fx_usd_inr,
       keys: await listKeys(p.id),
       models: p.models.map((m) => {
         const check = checkOf.get(m.id);
-        return { ...m, price: card.models[m.id]?.usd ?? null, checked_at: check?.at?.toISOString() ?? null, check: check?.result ?? null, check_is_current: check?.result?.fingerprint === checkFingerprint(p, m) };
+        const price = card.models[m.id]?.usd ?? null;
+        const own = listedModel(p.id, m.id)?.usd;
+        /** Only when it is another one than ours. */
+        const list_price = own && !(price && samePrice(own, price)) ? own : null;
+        return { ...m, price, list_price, checked_at: check?.at?.toISOString() ?? null, check: check?.result ?? null, check_is_current: check?.result?.fingerprint === checkFingerprint(p, m) };
       }),
       /** Teams that name this provider. Those without a list are not here. */
       teams: teamRows.filter((t) => t.allowed?.includes(p.id)).map(({ id, name }): Named => ({ id, name })),
@@ -115,6 +126,19 @@ export async function listProviders() {
 }
 export type ProviderView = Awaited<ReturnType<typeof listProviders>>[number];
 export type ModelView = ProviderView['models'][number];
+const samePrice = (a: ModelInfo['usd'], b: ModelInfo['usd']): boolean => a.input === b.input && a.cached === b.cached && a.cacheWrite === b.cacheWrite && a.output === b.output;
+
+/** What "Add provider" offers. */
+export async function providerChoices() {
+  const [there, cards] = await Promise.all([loadProviders(db()), loadPricing(db())]);
+  const fx = selectCard(cards, Date.now()).fx_usd_inr;
+  return PROVIDER_LIST.map((l) => ({ id: l.id, name: l.name, source: l.source, fx, added: there.some((p) => p.id === l.id && !p.deleted), models: l.models.map((m) => ({ id: m.id, usd: m.usd })) }));
+}
+export type ProviderChoice = Awaited<ReturnType<typeof providerChoices>>[number];
+
+/** Every team that can be chosen for a provider. Those of the test hook come and go by themselves. */
+export const teamChoices = (): Promise<Named[]> =>
+  db().select({ id: teams.id, name: teams.name }).from(teams).where(and(isNull(teams.deletedAt), eq(teams.createdViaEvalHook, false))).orderBy(asc(teams.name));
 
 /** Throws a clear 400 for a name that points inside our own network. */
 export async function checkName(baseUrl: string): Promise<void> {
@@ -163,13 +187,15 @@ export async function addKey(provider: string, input: NewKey, actor: Actor): Pro
   if (!p) throw new ApiError('not_found', `No provider with id ${provider}`);
   const id = `pk_${newUlid()}`;
   const label = `${provider}-${id.slice(-6)}-${sha256(input.key).slice(0, 4)}`;
-  const sealed = seal(input.key, pub, sealContext(provider, id, p.baseUrl));
+  // For a provider of the list the address is the one in the code, whatever the row says.
+  const baseUrl = listedProvider(provider)?.baseUrl ?? p.baseUrl;
+  const sealed = seal(input.key, pub, sealContext(provider, id, baseUrl));
   if (!input.paused) {
     const check = await askGateway<CheckResult>('/internal/provider-check', { provider, key: { id, sealed } });
     const failed = check.steps.find((s) => !s.ok);
     if (failed) throw new ApiError('invalid_request', `The key did not work: ${failed.detail}. Enter it again, or save it paused`, { param: 'key' });
   }
-  const saved = await addProviderKey(db(), provider, { id, name: input.name, label, org: input.org, sealed, enabled: !input.paused, baseUrl: p.baseUrl }, actor);
+  const saved = await addProviderKey(db(), provider, { id, name: input.name, label, org: input.org, sealed, enabled: !input.paused, baseUrl }, actor);
   return { id, label, revision: saved.revision };
 }
 

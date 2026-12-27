@@ -146,6 +146,12 @@ legend { padding: 0; font-weight: 500; margin-bottom: 6px; }
 .badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
 .badge.bad { background: var(--bad-bg); color: var(--bad-ink); }
 .badge.info { background: var(--info-bg); color: var(--info-ink); }
+.choice { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+.choice ul { margin: 0; padding-left: 18px; }
+.picker { border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); }
+.picker > summary { padding: 8px 12px; cursor: pointer; }
+.picker > .stack { padding: 8px 12px 12px; border-top: 1px solid var(--border); }
+.picker .options { display: grid; gap: 6px; max-height: 240px; overflow-y: auto; }
 .note { border-radius: 6px; padding: 8px 12px; background: var(--sunken); }
 .note.warn { background: var(--warn-bg); color: var(--warn-ink); }
 .note.bad { background: var(--bad-bg); color: var(--bad-ink); }

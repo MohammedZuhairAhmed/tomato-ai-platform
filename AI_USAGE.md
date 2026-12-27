@@ -33,6 +33,7 @@ I steered the system by asking questions and making decisions, and the AI then m
 | 24 December | A list of opposite words in the cache only fixes the cases on the list | The list was taken out. One general rule compares the words of both questions, and also refuses some that mean the same |
 | 24 December | Lower the cache threshold from 0.95 to 0.90 | 24 of 110 reworded questions hit, up from 4. Similarity alone is less strict now, so extra rules catch questions that only look alike |
 | 27 December | I asked the MCP server about yesterday, and it showed today's budget. That is a bug | A closed day now shows its own budget, with a test. Token limits are missing for days closed before the fix |
+| 27 December | An admin shouldn't type in any address, only pick a provider whose format we support | A fixed list with models and prices, ready to use in a policy (D31). A new company needs a small code change |
 
 ## Where the AI was wrong
 

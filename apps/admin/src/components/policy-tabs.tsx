@@ -10,3 +10,16 @@ export const PolicyTabs = ({ current }: { current: 'policies' | 'shadow' }) => (
     </Link>
   </nav>
 );
+
+/** Who uses a policy, with links. */
+export const Teams = ({ teams }: { teams: { id: string; name: string }[] }) =>
+  teams.length === 0 ? (
+    <span className="muted">no team</span>
+  ) : (
+    teams.map((t, i) => (
+      <span key={t.id}>
+        {i > 0 && ', '}
+        <Link href={`/teams/${t.id}`}>{t.name}</Link>
+      </span>
+    ))
+  );

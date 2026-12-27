@@ -1,16 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { PolicyTabs } from '@/components/policy-tabs.tsx';
+import { PolicyTabs, Teams } from '@/components/policy-tabs.tsx';
 import { Badge, Card, Empty } from '@/components/ui.tsx';
 import { LocalTime } from '@/components/widgets.tsx';
 import { requireUser } from '@/lib/auth.ts';
-import { listPolicies } from '@/lib/policies.ts';
+import { listPolicies, standardPolicies } from '@/lib/policies.ts';
 
 export const metadata: Metadata = { title: 'Policies' };
 
 export default async function PoliciesPage() {
   const { role } = await requireUser();
-  const policies = await listPolicies();
+  const [policies, standard] = await Promise.all([listPolicies(), standardPolicies()]);
   return (
     <>
       <div className="head">
@@ -25,9 +25,38 @@ export default async function PoliciesPage() {
         <PolicyTabs current="policies" />
       </div>
       <p className="muted">
-        A policy decides in which order models are tried. Every team can use the standard ones: cheapest, fastest and best quality. The ones below are your own. Choose them in the settings of a team.
+        A policy decides in which order models are tried. The built-in ones are always there and cannot be changed. Choose a policy in the settings of a team.
       </p>
-      <Card title={policies.length === 1 ? '1 policy' : `${policies.length} policies`} flush>
+      <Card title={`${standard.length} built-in policies`} flush>
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Policy</th>
+                <th>Kind</th>
+                <th>Used by</th>
+              </tr>
+            </thead>
+            <tbody>
+              {standard.map((p) => (
+                <tr key={p.id}>
+                  <th scope="row">
+                    <Link href={`/policies/${p.id}`}>{p.title}</Link>
+                    <div className="muted small wrap">{p.about}</div>
+                  </th>
+                  <td>
+                    <Badge>Built in</Badge>
+                  </td>
+                  <td>
+                    <Teams teams={p.teams} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      <Card title={policies.length === 1 ? '1 policy of your own' : `${policies.length} policies of your own`} flush>
         {policies.length === 0 ? (
           <Empty>No policies of your own yet. Make one for a fixed order of models, or for a mix of cost, speed and quality.</Empty>
         ) : (
@@ -52,13 +81,7 @@ export default async function PoliciesPage() {
                       {p.definition.kind === 'split' ? <Badge tone="info">A/B test</Badge> : <Badge>{p.definition.kind === 'ordered' ? 'Fixed order' : 'Weighted'}</Badge>}
                     </td>
                     <td>
-                      {p.teams.length === 0 && <span className="muted">no team</span>}
-                      {p.teams.map((t, i) => (
-                        <span key={t.id}>
-                          {i > 0 && ', '}
-                          <Link href={`/teams/${t.id}`}>{t.name}</Link>
-                        </span>
-                      ))}
+                      <Teams teams={p.teams} />
                     </td>
                     <td className="nw">
                       <LocalTime at={p.updated_at} />

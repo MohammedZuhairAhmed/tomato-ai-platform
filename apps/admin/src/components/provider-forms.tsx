@@ -1,9 +1,9 @@
 'use client';
 import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
-import type { ModelView, ProviderView } from '@/lib/providers.ts';
+import type { ModelView, ProviderChoice, ProviderView } from '@/lib/providers.ts';
 import { useSend } from './client.ts';
-import { Badge, Card, Empty } from './ui.tsx';
+import { Badge, Card, Empty, fmtInt } from './ui.tsx';
 import { ConfirmAction, Dialog, FormError, LocalTime } from './widgets.tsx';
 
 const names = (l: { name: string }[]): string => l.map((x) => x.name).join(', ');
@@ -21,11 +21,80 @@ const LimitField = ({ value }: { value: string | undefined }) => (
   </label>
 );
 
-export const AddProvider = ({ disabled }: { disabled: boolean }) => (
-  <Dialog label="Add provider" title="Add a provider" tone="primary" disabled={disabled}>
-    {(close) => <AddProviderForm close={close} />}
-  </Dialog>
+export const AddProvider = ({ choices, custom, disabled }: { choices: ProviderChoice[]; custom: boolean; disabled: boolean }) => (
+  <div className="row">
+    {custom && (
+      <Dialog label="Add by address" title="Add a provider by its address" disabled={disabled}>
+        {(close) => <AddProviderForm close={close} />}
+      </Dialog>
+    )}
+    <Dialog label="Add provider" title="Add a provider" tone="primary" disabled={disabled}>
+      {(close) => <ProviderCards choices={choices} close={close} />}
+    </Dialog>
+  </div>
 );
+
+const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumSignificantDigits: 3 });
+/** Per million tokens. */
+const inr = (usd: number, fx: number): string => rupees.format(usd * fx);
+
+/** The list in the code. Nothing to type in: address, models, abilities and prices come with it. */
+function ProviderCards({ choices, close }: { choices: ProviderChoice[]; close: () => void }) {
+  const { send, busy, error } = useSend();
+  const router = useRouter();
+  return (
+    <div className="stack">
+      <h2>Add a provider</h2>
+      <p className="muted">Its models and prices come with it. Everything starts switched off, and nothing is sent there before you enter a key.</p>
+      {choices.map((c) => (
+        <section key={c.id} className="choice stack" aria-label={c.name}>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h3>{c.name}</h3>
+            {c.added ? (
+              <Badge>Already there</Badge>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                aria-label={`Add ${c.name}`}
+                onClick={async () => {
+                  const made = await send<{ provider: { id: string } }>('POST', '/api/admin/providers', { id: c.id }, `${c.name} added. It is still switched off`);
+                  if (made) router.push(`/providers/${made.provider.id}`);
+                }}
+              >
+                Add
+              </button>
+            )}
+          </div>
+          <ul className="small">
+            {c.models.map((m) => (
+              <li key={m.id}>
+                <b>{m.id}</b>: input {inr(m.usd.input, c.fx)}, output {inr(m.usd.output, c.fx)}{' '}
+                <span className="muted">
+                  (${m.usd.input} / ${m.usd.output})
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="muted small">
+            Per million tokens. Read on {c.source.checkedOn} at{' '}
+            <a href={c.source.url} target="_blank" rel="noreferrer">
+              {new URL(c.source.url).hostname}
+            </a>
+            .
+          </p>
+        </section>
+      ))}
+      <FormError error={error} />
+      <div className="row">
+        <button type="button" onClick={close}>
+          Close
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function AddProviderForm({ close }: { close: () => void }) {
   const { send, busy, error } = useSend();
@@ -76,13 +145,17 @@ function AddProviderForm({ close }: { close: () => void }) {
 export function Steps({ p }: { p: ProviderView }) {
   const usable = p.keys.some((k) => k.state === 'in_use' || k.state === 'spare');
   const checked = p.models.some((m) => m.check?.ok && m.check_is_current);
-  const steps: [string, boolean][] = [
+  const on = p.enabled && p.models.some((m) => m.enabled);
+  const open = p.access === 'all' || p.teams.length > 0;
+  const steps: [string, boolean][] = p.list
+    ? [['Enter a key that works', usable], ['Check the models', checked], ['Switch on a model and the provider', on], ['Choose who may use it', open]]
+    : [
     ['Name and address', true],
     ['A key that works', usable],
     ['A model with its price', p.models.length > 0],
     ['A check that has passed', checked],
-    ['The model and the provider are switched on', p.enabled && p.models.some((m) => m.enabled)],
-    [p.access === 'all' ? 'Open to all teams' : 'Teams that may use it', p.access === 'all' || p.teams.length > 0],
+    ['The model and the provider are switched on', on],
+    [p.access === 'all' ? 'Open to all teams' : 'Teams that may use it', open],
   ];
   if (steps.every(([, done]) => done)) return null;
   const next = steps.findIndex(([, done]) => !done);
@@ -101,7 +174,7 @@ export function Steps({ p }: { p: ProviderView }) {
 }
 
 export function ProviderSwitch({ p, admin }: { p: ProviderView; admin: boolean }) {
-  const ready = p.models.some((m) => m.enabled);
+  const ready = p.allowed && p.models.some((m) => m.enabled);
   const path = `/api/admin/providers/${p.id}`;
   return p.enabled ? (
     <ConfirmAction
@@ -136,7 +209,7 @@ export const DeleteProvider = ({ p, admin }: { p: ProviderView; admin: boolean }
   <ConfirmAction
     label="Delete provider"
     title={`Delete ${p.name}?`}
-    text={`Its keys are deleted and its models can no longer be used. Old traces and charges stay, and the names are not used again. ${usersOf(p)}`}
+    text={`Its keys are deleted and its models can no longer be used. Old traces and charges stay. ${p.list ? 'You can add it again from the list, then with new keys and new checks.' : 'The names are not used again.'} ${usersOf(p)}`}
     confirm="Delete provider"
     method="DELETE"
     path={`/api/admin/providers/${p.id}`}
@@ -145,6 +218,30 @@ export const DeleteProvider = ({ p, admin }: { p: ProviderView; admin: boolean }
     next="/providers"
     disabled={!admin}
   />
+);
+
+/** What the code says about a provider of the list. */
+export const ListedSettings = ({ p }: { p: ProviderView }) => (
+  <Card title="Settings">
+    <div className="stack">
+      <div className="field">
+        <span>Address</span>
+        <span className="mono wrap">{p.base_url}</span>
+      </div>
+      {p.list && (
+        <div className="field">
+          <span>Prices and address read</span>
+          <span>
+            {p.list.source.checkedOn}, at{' '}
+            <a className="wrap" href={p.list.source.url} target="_blank" rel="noreferrer">
+              {p.list.source.url}
+            </a>
+          </span>
+        </div>
+      )}
+      <p className="muted small">Address, model names and abilities come from the list in the code and cannot be changed here. Price, quality and expected speed can.</p>
+    </div>
+  </Card>
 );
 
 export function ProviderSettingsForm({ p, admin }: { p: ProviderView; admin: boolean }) {
@@ -190,16 +287,59 @@ export function ProviderSettingsForm({ p, admin }: { p: ProviderView; admin: boo
   );
 }
 
-export function AccessForm({ p, admin }: { p: ProviderView; admin: boolean }) {
+interface Team {
+  id: string;
+  name: string;
+}
+/** A list that opens, with a search and one box per team. */
+function TeamPicker({ all, chosen, change }: { all: Team[]; chosen: ReadonlySet<string>; change: (ids: Set<string>) => void }) {
+  const [query, setQuery] = useState('');
+  const found = all.filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const toggle = (id: string) => {
+    const next = new Set(chosen);
+    if (!next.delete(id)) next.add(id);
+    change(next);
+  };
+  const names_ = names(all.filter((t) => chosen.has(t.id)));
+  return (
+    <details className="picker">
+      <summary>
+        <span className="wrap">{names_ || 'Choose teams'}</span>
+      </summary>
+      <div className="stack">
+        {all.length > 8 && <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()} placeholder="Search a team" aria-label="Search a team" />}
+        <div className="options" role="group" aria-label="Teams">
+          {found.map((t) => (
+            <label className="check" key={t.id}>
+              <input type="checkbox" checked={chosen.has(t.id)} onChange={() => toggle(t.id)} />
+              <span className="wrap">{t.name}</span>
+            </label>
+          ))}
+          {found.length === 0 && <span className="muted small">No team has this name.</span>}
+        </div>
+      </div>
+    </details>
+  );
+}
+
+export function AccessForm({ p, all, admin }: { p: ProviderView; all: Team[]; admin: boolean }) {
   const { send, busy, error } = useSend();
   const [access, setAccess] = useState(p.access);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(p.teams.map((t) => t.id)));
+  const before = new Set(p.teams.map((t) => t.id));
+  const add = [...chosen].filter((id) => !before.has(id));
+  const remove = [...before].filter((id) => !chosen.has(id));
+  const moved = access === 'chosen' && add.length + remove.length > 0;
+  const opens = access === 'all' && p.access !== 'all';
   return (
     <Card title="Who may use it">
       <form
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          void send('PATCH', `/api/admin/providers/${p.id}`, { access, expected_revision: p.revision }, 'Access saved');
+          // Only what was changed here, so a team that somebody else saves at the same time is left alone.
+          const body = { ...(access === p.access ? {} : { access }), ...(moved ? { teams: { add, remove } } : {}), expected_revision: p.revision };
+          void send('PATCH', `/api/admin/providers/${p.id}`, body, 'Access saved');
         }}
       >
         <fieldset disabled={!admin || busy} className="stack">
@@ -208,9 +348,11 @@ export function AccessForm({ p, admin }: { p: ProviderView; admin: boolean }) {
             <span>
               Chosen teams
               <br />
-              <span className="muted small">Only teams that tick this provider in their own settings. Now: {p.teams.length ? names(p.teams) : 'none'}.</span>
+              <span className="muted small">Only the teams you choose here. It is the same setting as "Allowed providers" of a team.</span>
             </span>
           </label>
+          {access === 'chosen' && <TeamPicker all={all} chosen={chosen} change={setChosen} />}
+          {access === 'chosen' && add.length > 0 && <p className="muted small">The prompts of {add.length === 1 ? 'this team' : 'these teams'} can then be sent to {p.name}, besides the providers they use today.</p>}
           <label className="check">
             <input type="radio" name="access" checked={access === 'all'} onChange={() => setAccess('all')} />
             <span>
@@ -228,8 +370,8 @@ export function AccessForm({ p, admin }: { p: ProviderView; admin: boolean }) {
         <FormError error={error} />
         {admin && (
           <div>
-            <button type="submit" className={access === 'all' && p.access !== 'all' ? 'danger' : 'primary'} disabled={busy || access === p.access}>
-              {access === 'all' && p.access !== 'all' ? 'Open to all teams' : 'Save'}
+            <button type="submit" className={opens ? 'danger' : 'primary'} disabled={busy || (access === p.access && !moved)}>
+              {opens ? 'Open to all teams' : 'Save'}
             </button>
           </div>
         )}
@@ -250,7 +392,7 @@ const ABILITIES = [
 
 export function Models({ p, admin }: { p: ProviderView; admin: boolean }) {
   return (
-    <Card title="Models" flush actions={<ModelDialog p={p} m={null} disabled={!admin} />}>
+    <Card title="Models" flush actions={p.list ? <ListedActions p={p} admin={admin} /> : <ModelDialog p={p} m={null} disabled={!admin} />}>
       {p.models.length === 0 ? (
         <Empty>No model yet. A model needs a price, because every request is charged.</Empty>
       ) : (
@@ -259,7 +401,7 @@ export function Models({ p, admin }: { p: ProviderView; admin: boolean }) {
             <thead>
               <tr>
                 <th>Model</th>
-                <th className="r">USD per M, in / out</th>
+                <th className="r">Input / cached / output, per million</th>
                 <th className="r">Quality</th>
                 <th>State</th>
                 <th>Last check</th>
@@ -287,11 +429,29 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
   const passed = m.check?.ok === true && m.check_is_current;
   return (
     <tr>
-      <th scope="row">
+      <th scope="row" style={{ minWidth: 130 }}>
         {m.id}
         <div className="muted small mono wrap">{m.upstream_id}</div>
       </th>
-      <td className="r num nw">{m.price ? `${m.price.input} / ${m.price.output}` : <Badge tone="bad">no price</Badge>}</td>
+      <td className="r num">
+        {m.price ? <Price usd={m.price} fx={p.fx} /> : <Badge tone="bad">no price</Badge>}
+        {m.list_price && (
+          <div className="stack" style={{ gap: 4, marginTop: 6, justifyItems: 'end' }}>
+            <span className="muted small">The list has another price:</span>
+            <Price usd={m.list_price} fx={p.fx} />
+            <button
+              type="button"
+              disabled={!admin || busy}
+              onClick={() => {
+                const { input, output, cached, cacheWrite: cache_write } = m.list_price as NonNullable<ModelView['list_price']>;
+                void send('PATCH', path, { price: { input, output, cached, cache_write }, expected_revision: p.revision }, 'List price saved');
+              }}
+            >
+              Use the list price
+            </button>
+          </div>
+        )}
+      </td>
       <td className="r num">{m.quality_rank}</td>
       <td>{m.enabled ? <Badge tone="good" icon="●">On</Badge> : <Badge>Off</Badge>}</td>
       <td>
@@ -318,7 +478,7 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
           <ConfirmAction
             label="Delete"
             title={`Delete ${m.id}?`}
-            text={`It can no longer be used, and its name is not used again. Old traces and charges stay. ${p.policies.length ? `Policies that name models of this provider: ${names(p.policies)}.` : ''}`}
+            text={`It can no longer be used${p.list ? '. You can add it again from the list' : ', and its name is not used again'}. Old traces and charges stay. ${p.policies.length ? `Policies that name models of this provider: ${names(p.policies)}.` : ''}`}
             confirm="Delete model"
             method="DELETE"
             path={path}
@@ -332,10 +492,56 @@ function ModelRow({ p, m, admin }: { p: ProviderView; m: ModelView; admin: boole
   );
 }
 
+const Price = ({ usd, fx }: { usd: { input: number; cached: number; output: number }; fx: number }) => (
+  <>
+    <div className="nw">{[usd.input, usd.cached, usd.output].map((x) => inr(x, fx)).join(' / ')}</div>
+    <div className="muted small nw">${[usd.input, usd.cached, usd.output].join(' / ')}</div>
+  </>
+);
+
+/** As many as one minute allows. The gateway refuses more, because each check is a paid call. */
+const CHECKS_AT_ONCE = 10;
+function ListedActions({ p, admin }: { p: ProviderView; admin: boolean }) {
+  const { send, busy, error } = useSend();
+  const [at, setAt] = useState<string | null>(null);
+  const passed = (m: ModelView) => m.check?.ok === true && m.check_is_current;
+  const open = p.models.filter((m) => !passed(m));
+  const ready = p.models.filter((m) => passed(m) && !m.enabled);
+  const path = `/api/admin/providers/${p.id}`;
+  const usable = p.keys.some((k) => k.state === 'in_use' || k.state === 'spare');
+  const checkAll = async () => {
+    for (const m of open.slice(0, CHECKS_AT_ONCE)) {
+      setAt(m.id);
+      if (!(await send('POST', `${path}/models/${m.id}/check`, {}))) break;
+    }
+    setAt(null);
+  };
+  return (
+    <div className="row">
+      <FormError error={error} />
+      {p.list && p.list.new_models.length > 0 && (
+        <button type="button" disabled={!admin || busy} onClick={() => void send('POST', `${path}/new-models`, {}, 'Models added, switched off')}>
+          Add new models ({fmtInt(p.list.new_models.length)})
+        </button>
+      )}
+      {open.length > 0 && (
+        <button type="button" className={usable ? 'primary' : ''} disabled={!admin || busy || at !== null || !usable} onClick={() => void checkAll()}>
+          {at ? `Checking ${at}…` : 'Check all models'}
+        </button>
+      )}
+      {ready.length > 0 && (
+        <button type="button" className="primary" disabled={!admin || busy || at !== null} onClick={() => void send('POST', `${path}/switch-on`, { expected_revision: p.revision }, 'Models switched on')}>
+          Switch on all that passed
+        </button>
+      )}
+    </div>
+  );
+}
+
 function CheckResult({ m }: { m: ModelView }) {
   if (!m.check) return <span className="muted">not checked yet</span>;
   return (
-    <div className="stack" style={{ gap: 4, minWidth: 220 }}>
+    <div className="stack" style={{ gap: 4, minWidth: 130 }}>
       <span>
         {!m.check_is_current ? <Badge tone="warn" icon="!">Settings changed since</Badge> : m.check.ok ? <Badge tone="good" icon="✓">Passed</Badge> : <Badge tone="bad" icon="✕">Failed</Badge>}{' '}
         {m.checked_at && (
@@ -385,10 +591,9 @@ function ModelForm({ p, m, close }: { p: ProviderView; m: ModelView | null; clos
         e.preventDefault();
         const f = new FormData(e.currentTarget);
         const body = {
-          upstream_id: f.get('upstream_id'),
+          ...(p.list ? {} : { upstream_id: f.get('upstream_id'), caps: Object.fromEntries(ABILITIES.map(([name]) => [name, f.get(name) === 'on'])) }),
           quality_rank: Number(f.get('quality_rank')),
           default_ttfb_ms: Number(f.get('default_ttfb_ms')),
-          caps: Object.fromEntries(ABILITIES.map(([name]) => [name, f.get(name) === 'on'])),
           price: { input: Number(f.get('input')), output: Number(f.get('output')), cached: optional(f, 'cached'), cache_write: optional(f, 'cache_write') },
         };
         const done = m
@@ -398,6 +603,8 @@ function ModelForm({ p, m, close }: { p: ProviderView; m: ModelView | null; clos
       }}
     >
       <h2>{m ? `Edit ${m.id}` : 'Add a model'}</h2>
+      {!p.list && (
+        <>
       <div className="fields">
         {!m && (
           <label className="field">
@@ -422,6 +629,8 @@ function ModelForm({ p, m, close }: { p: ProviderView; m: ModelView | null; clos
           ))}
         </div>
       </fieldset>
+        </>
+      )}
       <div className="fields">
         <NumberField label="Quality, 1 to 100" name="quality_rank" min={1} max={100} step="1" value={m?.quality_rank ?? 30} />
         <NumberField label="Expected first byte (ms)" name="default_ttfb_ms" min={1} max={60000} step="1" value={m?.default_ttfb_ms ?? 500} />
@@ -434,7 +643,7 @@ function ModelForm({ p, m, close }: { p: ProviderView; m: ModelView | null; clos
         <NumberField label="Cache write" name="cache_write" min={0} max={10000} value={extra(price?.cacheWrite)} required={false} />
       </div>
       <p className="muted small">Prices in USD per million tokens. A new price counts from now on, earlier requests keep the old one.</p>
-      {m?.enabled && <p className="note">Another name at the provider, or other abilities, switch this model off until it is checked again.</p>}
+      {m?.enabled && !p.list && <p className="note">Another name at the provider, or other abilities, switch this model off until it is checked again.</p>}
       <FormError error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>

@@ -7,6 +7,7 @@ import type { Fault } from './faults.ts';
 import { type Json, isObject, parseJson } from './json.ts';
 import { effortOf, openaiError } from './openai-validate.ts';
 import { type Output, THINKING_TOKENS, fit } from './output.ts';
+import type { Played } from './listed.ts';
 import type { PromptCache } from './prompt-cache.ts';
 import { type ApiError, type Pace, sendEvents, sendJson } from './reply.ts';
 import { chars, hash, pieces, tokens } from './text.ts';
@@ -152,11 +153,13 @@ export interface CallContext {
   fault?: Fault | undefined;
   /** Plays a server that never says what a call used. */
   noUsage?: boolean;
+  /** A company of the list, and how its answer differs. */
+  played?: Played | undefined;
 }
 
-export async function openaiChat({ body, key, res, pace, cache, fault, noUsage }: CallContext): Promise<void> {
+export async function openaiChat({ body, key, res, pace, cache, fault, noUsage, played }: CallContext): Promise<void> {
   const limit = typeof body.max_completion_tokens === 'number' ? body.max_completion_tokens : 128_000;
-  const out = fit(answer(toAsk(body)), THINKING_TOKENS[effortOf(body)] ?? 0, limit);
+  const out = fit(answer(toAsk(body)), played ? played.thinkingTokens : (THINKING_TOKENS[effortOf(body)] ?? 0), limit);
   cutAtStop(out, body.stop);
   const finish = out.cut ? 'length' : out.calls.length > 0 ? 'tool_calls' : 'stop';
   const usage = usageOf(body, out, cache, key);
@@ -165,7 +168,8 @@ export async function openaiChat({ body, key, res, pace, cache, fault, noUsage }
   const headers = commonHeaders();
 
   if (body.stream !== true) {
-    const content = calls.length > 0 && out.text === '' ? null : out.text;
+    const text = calls.length > 0 && out.text === '' ? null : out.text;
+    const content = played?.parts ? [{ type: 'thinking', thinking: [{ type: 'text', text: '…' }] }, { type: 'text', text }] : text;
     const message = { role: 'assistant', content, refusal: null, annotations: [], ...(calls.length > 0 && { tool_calls: calls }) };
     sendJson(res, 200, { ...base, object: 'chat.completion', choices: [{ index: 0, message, logprobs: null, finish_reason: finish }], ...(noUsage ? {} : { usage }) }, headers);
     return;
@@ -184,7 +188,7 @@ export async function openaiChat({ body, key, res, pace, cache, fault, noUsage }
     };
     events.push(`data: ${JSON.stringify(chunk)}\n\n`);
   };
-  const delta = (d: Json, finishReason: string | null = null): void => push([{ index: 0, delta: d, logprobs: null, finish_reason: finishReason }]);
+  const delta = (d: Json, finishReason: string | null = null, usageField: unknown = null): void => push([{ index: 0, delta: d, logprobs: null, finish_reason: finishReason }], usageField);
 
   delta({ role: 'assistant', content: calls.length > 0 && out.text === '' ? null : '', refusal: null });
   for (const piece of pieces(out.text)) delta({ content: piece });
@@ -193,8 +197,8 @@ export async function openaiChat({ body, key, res, pace, cache, fault, noUsage }
     delta({ tool_calls: [{ index, id: c.id, type: 'function', function: { name: c.function.name, arguments: '' } }] });
     for (const piece of pieces(c.function.arguments)) delta({ tool_calls: [{ index, function: { arguments: piece } }] });
   });
-  delta({}, finish);
-  if (options.include_usage === true && !noUsage) push([], usage);
+  delta({}, finish, played?.usageWithFinish ? usage : null);
+  if (options.include_usage === true && !noUsage && !played?.usageWithFinish) push([], usage);
   events.push('data: [DONE]\n\n');
 
   const midStreamError = `data: ${JSON.stringify({ error: { message: 'The server had an error while processing your request. Sorry about that!', type: 'server_error', param: null, code: null } })}\n\n`;

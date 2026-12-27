@@ -9,7 +9,7 @@ import { type CallOptions, type FaultKind, type ProviderAdapter, ProviderError }
 
 const DEFAULT_MAX_TOKENS = 4096;
 /** Models that always think spend output tokens on it, so a small limit would leave no answer. */
-const THINKING_HEADROOM = 2048;
+export const THINKING_HEADROOM = 2048;
 
 type Block = Record<string, unknown> & { type: string };
 interface ClaudeMessage {
