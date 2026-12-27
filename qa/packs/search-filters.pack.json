@@ -1,0 +1,673 @@
+{
+  "prompt": "search-filters",
+  "team": "catalogue",
+  "critical": true,
+  "pass": {
+    "min_accuracy": 0.85,
+    "tolerance": 0.02
+  },
+  "models": [
+    "gpt-6-luna",
+    "claude-haiku-5-5"
+  ],
+  "auto_run": false,
+  "cases": [
+    {
+      "name": "simple",
+      "must_pass": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "biryani"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": "biryani",
+          "max_price_inr": null,
+          "max_minutes": null
+        }
+      }
+    },
+    {
+      "name": "price-and-diet",
+      "must_pass": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "veg pizza under 200"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": "pizza",
+          "diet": "veg",
+          "max_price_inr": 200
+        }
+      }
+    },
+    {
+      "name": "time",
+      "must_pass": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "something south indian within half an hour"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "cuisine": "south indian",
+          "max_minutes": 30,
+          "dish": null
+        }
+      }
+    },
+    {
+      "name": "hinglish",
+      "must_pass": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "200 rupaye ke andar veg momos"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": "momo",
+          "diet": "veg",
+          "max_price_inr": 200
+        }
+      }
+    },
+    {
+      "name": "hindi",
+      "messages": [
+        {
+          "role": "user",
+          "content": "सस्ता नहीं, बस 20 मिनट में डोसा"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": "dosa",
+          "max_minutes": 20,
+          "max_price_inr": null
+        }
+      }
+    },
+    {
+      "name": "jain",
+      "messages": [
+        {
+          "role": "user",
+          "content": "thali without onion and garlic"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": "thali",
+          "diet": "jain"
+        }
+      }
+    },
+    {
+      "name": "meat-dish",
+      "messages": [
+        {
+          "role": "user",
+          "content": "chicken burger max 250"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "diet": "non_veg",
+          "max_price_inr": 250
+        }
+      }
+    },
+    {
+      "name": "vegan",
+      "messages": [
+        {
+          "role": "user",
+          "content": "vegan chinese food"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "cuisine": "chinese",
+          "diet": "vegan",
+          "dish": null
+        }
+      }
+    },
+    {
+      "name": "nothing-said",
+      "must_pass": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "I'm hungry"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": null,
+          "cuisine": null,
+          "diet": null,
+          "max_price_inr": null,
+          "max_minutes": null
+        }
+      }
+    },
+    {
+      "name": "everything",
+      "messages": [
+        {
+          "role": "user",
+          "content": "veg punjabi thali under 300 in 40 minutes"
+        }
+      ],
+      "variables": {
+        "brand": "Tomato"
+      },
+      "expect": {
+        "json_schema": {
+          "type": "object",
+          "properties": {
+            "dish": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cuisine": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diet": {
+              "enum": [
+                "veg",
+                "non_veg",
+                "vegan",
+                "jain",
+                null
+              ]
+            },
+            "max_price_inr": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_minutes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "dish",
+            "cuisine",
+            "diet",
+            "max_price_inr",
+            "max_minutes"
+          ],
+          "additionalProperties": false
+        },
+        "json_fields": {
+          "dish": "thali",
+          "cuisine": "punjabi",
+          "diet": "veg",
+          "max_price_inr": 300,
+          "max_minutes": 40
+        }
+      }
+    }
+  ]
+}
