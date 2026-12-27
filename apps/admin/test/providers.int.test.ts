@@ -58,6 +58,17 @@ describe.skipIf(!canRun || Boolean(process.env.ADMIN_TEST_URL))('providers in th
     expect(provider.models).toMatchObject([{ id: name, enabled: false, price: { input: 0.1, cached: 0.1, cacheWrite: 0.1, output: 0.4 }, check: null }]);
     expect((await admin.call('PATCH', `/api/admin/providers/${id}/models/${name}`, { enabled: true, expected_revision: provider.revision })).status).toBe(409);
   });
+  it('what is not said about a model is what most models do', async () => {
+    const { id } = await create();
+    const [usual, claude] = [`m-${randomUUID().slice(0, 8)}`, `m-${randomUUID().slice(0, 8)}`];
+    expect((await admin.call('POST', `/api/admin/providers/${id}/models`, model(usual))).status).toBe(201);
+    const r = await admin.call('POST', `/api/admin/providers/${id}/models`, { ...model(claude), caps: { ...model('').caps, sampling: false, alwaysThinks: true, forcedToolChoice: false } });
+    expect(r.status, r.text).toBe(201);
+    const { models } = (await viewer.call('GET', `/api/admin/providers/${id}`)).json.provider;
+    const caps = (name: string) => models.find((m: { id: string }) => m.id === name).caps;
+    expect(caps(usual)).toMatchObject({ alwaysThinks: false, forcedToolChoice: true });
+    expect(caps(claude)).toMatchObject({ alwaysThinks: true, forcedToolChoice: false, sampling: false });
+  });
   it('without a gateway a check is a clear 503, and an active key is not saved', async () => {
     const { id } = await create();
     const key = `made-up-${randomUUID()}`;

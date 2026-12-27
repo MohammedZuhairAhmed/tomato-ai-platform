@@ -21,6 +21,12 @@ export function toCompatibleBody(req: ChatRequest, model: ModelInfo, stream: boo
   if (req.tools?.length) {
     body.tools = req.tools;
     if (req.tool_choice != null) body.tool_choice = req.tool_choice;
+    // This model refuses a forced call, so the closest thing is a clear instruction.
+    if (!caps.forcedToolChoice && req.tool_choice && req.tool_choice !== 'auto' && req.tool_choice !== 'none') {
+      const name = typeof req.tool_choice === 'object' ? req.tool_choice.function.name : null;
+      body.tool_choice = 'auto';
+      body.messages = [{ role: 'system', content: name ? `You must answer by calling the tool "${name}".` : 'You must answer by calling one of the tools.' }, ...(body.messages as object[])];
+    }
     if (req.parallel_tool_calls != null) body.parallel_tool_calls = req.parallel_tool_calls;
   }
   if (req.response_format != null) body.response_format = req.response_format;

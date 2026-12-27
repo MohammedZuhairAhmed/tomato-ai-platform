@@ -117,7 +117,7 @@ export const previewPolicyBody = z.strictObject({ definition: policyDefinitionSc
 /** The value is never repeated in an error message, so every rule about it has a text of its own. */
 const secret = z.string('Enter the key').trim().regex(/^[\x21-\x7e]{8,500}$/, 'A key has 8 to 500 characters and no spaces');
 export const addProviderKeyBody = z.strictObject({ name: text(60), org: text(60), key: secret, paused: z.boolean().default(false) });
-const caps = modelCapsSchema.omit({ forcedToolChoice: true, alwaysThinks: true }).strict();
+const caps = modelCapsSchema.partial({ forcedToolChoice: true, alwaysThinks: true }).strict();
 const usd = z.number().min(0).max(10_000);
 const price = z.strictObject({ input: usd, output: usd, cached: usd.optional(), cache_write: usd.optional() });
 const providerFields = { name: text(60), base_url: z.string().trim().min(1).max(300), settings: providerSettingsSchema.strict() };
