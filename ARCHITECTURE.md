@@ -407,7 +407,7 @@ An editor or admin makes one, and any team can use it as its default or on a nam
 - The best-of-each-provider rule of §8.1 does not apply: the written order is kept.
 - A policy that a gateway does not know yet never fails a request. It uses `cheapest` and says so in the log and on the span.
 - The cache key holds the policy's id and revision, so an edited policy starts without old answers.
-- **Going back to a version without custom policies:** such a team is still answered, but in the order of `fastest`. Give these teams a standard policy first. A team that lists only added providers has no model there.
+- **Going back to a version without custom policies:** such a team is still answered, but in the order of `fastest`. Give these teams a standard policy first. A team that lists only added providers has no model there. For an A/B test between two cheap models this is expensive: in a try the same requests cost 28 times more.
 - A policy in use cannot be deleted, and one that no model can satisfy cannot be saved.
 
 ### 8.6 A/B routing

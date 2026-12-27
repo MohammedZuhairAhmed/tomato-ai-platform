@@ -1,7 +1,8 @@
 # Test report
 
-Eleven rounds of testing:
+Twelve rounds of testing:
 
+- **27 December 2026, on a Mac with Docker and on GitHub.** A/B routing and shadow traffic. Section "A/B routing and shadow traffic".
 - **27 December 2026, on a Mac with Docker and on GitHub.** Custom policies, sealed key pools and providers from the admin app. Section "Policies, key pools and providers".
 - **25 December 2026, on AWS.** The first deployment, checked from the internet. Section "Live on AWS".
 - **24 December 2026, night, on Linux without Docker.** The changes from the Mac merged, one more cache rule, and every suite again. Section "Merged code".
@@ -13,6 +14,35 @@ Eleven rounds of testing:
 - **24 December 2026, night, on Linux without Docker.** Tracing, logs, the stress test and the Kubernetes files, and every suite again after these changes. Section "Tracing, logs, stress and Kubernetes".
 - **24 December 2026, on a Mac with Docker.** The first run of the Docker setup, real Kafka and the official ClickHouse server, with the code before the tracing changes. Section "Run on a Mac with Docker".
 - **23 December 2026, on Linux without Docker.** The load test, and the first run of every suite, with a small stand-in for Kafka and an embedded ClickHouse engine. The tables further down were written then; a row says so where the Mac run changed its result.
+
+## A/B routing and shadow traffic, 27 December 2026
+
+Decisions D29 and D30, on top of the section below. **The provider stand-in answered, no real model was called.** Nothing of this ran on AWS.
+
+| Suite | Result |
+|---|---|
+| Unit | 609 of 609 |
+| Integration, in Docker | 180 of 180 |
+| End to end, in Docker | 222 of 222, none skipped |
+| `pnpm check:kafka`, `scripts/smoke.sh` | 6 of 6, 22 of 22 |
+| Failures, in Docker | 10 of 10 |
+| CI on GitHub, Node 22 | All jobs green, failure tests included |
+| New worker with gateways of phase one, and the worker of `2dcf344` with new gateways, by hand | 30 of 30 requests charged and traced in both |
+| Back to `2dcf344` with a team on an A/B test and a shadow test running, by hand | 40 of 40 requests answered and charged. The team on the A/B test gets the order of `fastest`: the same requests cost 28 times more. End such tests before going back |
+
+**Load** (`pnpm loadtest`, 500 streams, 50 at a time, two runs each, in turns), overhead of the gateway:
+
+| Team | p50 | p95 | p99 |
+|---|---|---|---|
+| Plain | 5.9, 7.5 | 14.3, 16.9 | 23.0, 26.3 ms |
+| On an A/B test | 6.6, 7.3 | 15.8, 17.9 | 64.3, 29.4 ms |
+| Shadow test at 100% | 6.2, 6.9 | 15.0, 15.8 | 40.1, 24.4 ms |
+
+No stream failed. **Of 1,600 copies, 392 ran and 1,208 were skipped,** because only 10 run at a time on each gateway. That is on purpose: at such load the report covers a part of the requests, and the page shows how many.
+
+With a stand-in that answers in about 5 ms the gateways get far more requests per second. Nothing failed there either, but the p95 was 68 to 163 ms in twelve runs, for plain teams (68 to 101) as well.
+
+**Not tested:** real providers, so nothing is known about the quality or the real price of a candidate. A shadow test while Redis is away and one that reaches its end date have unit tests only.
 
 ## Policies, key pools and providers, 27 December 2026
 
