@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { type BudgetStatus, inrToMc, periodKey, type UsageEvent } from '@tomato/shared';
 import { describe, expect, it } from 'vitest';
 import { BudgetGuard } from '../src/budget.ts';
-import { cacheKey, guardTokens, sameMeaningAllowed } from '../src/cache/keys.ts';
+import { cacheKey, cacheSkip, guardTokens, sameMeaningAllowed } from '../src/cache/keys.ts';
 import { UsageSpool } from '../src/events/spool.ts';
 import { spansFromOtlp } from '../src/otlp.ts';
 import type { Services } from '../src/services.ts';
@@ -166,6 +166,17 @@ describe('cache keys', () => {
     ].map((c) => key(c)?.exact);
     expect(new Set(variants).size).toBe(variants.length);
     expect(key(context(chat(`  ${base}\n`, { stream: true })))?.exact).toBe(variants[0]);
+  });
+  it('names the reason when the cache is not used', () => {
+    const picture = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:x' } }] }] as never;
+    const off = team({ cache: { enabled: false, ttl_s: 60, threshold: 0.95 } });
+    expect([
+      context(chat(base)), context(chat(base), { chaos: 'openai' }), context(chat(base), { team: off }), context(chat(base, { temperature: 0.7 })),
+      context(chat(base, { tools: [{ type: 'function', function: { name: 'f' } }] })), context(chat(base, { messages: picture })), context(chat('  ')),
+    ].map(cacheSkip)).toEqual([null, 'chaos', 'cache-off', 'temperature', 'tools', 'attachments', 'no-question']);
+    const personal = context(chat(base));
+    personal.redaction.redact('call 98765 43210');
+    expect(cacheSkip(personal)).toBe('personal-data');
   });
   it.each([
     ['temperature above 0.3', context(chat(base, { temperature: 0.7 }))],

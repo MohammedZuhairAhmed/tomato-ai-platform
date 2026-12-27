@@ -1,6 +1,6 @@
 import { keys } from '@tomato/redis';
 import { type ChatResult, EMBEDDING_MODEL, makeUsage } from '@tomato/shared';
-import { type CacheKey, cacheKey, sameMeaningAllowed } from '../cache/keys.ts';
+import { type CacheKey, cacheKey, cacheSkip, sameMeaningAllowed } from '../cache/keys.ts';
 import type { CachedAnswer } from '../cache/semantic.ts';
 import type { RequestContext } from '../context.ts';
 import type { OpenAiAdapter } from '../providers/openai.ts';
@@ -18,7 +18,10 @@ export interface CacheMiss {
 /** Exact text first (Redis, about 1 ms), then meaning (embedding + pgvector). Any problem is a miss. */
 export async function lookUp(ctx: RequestContext, s: Services): Promise<{ hit: CachedAnswer } | { miss: CacheMiss | null }> {
   const key = cacheKey(ctx, s.config.cacheEpoch(ctx.team));
-  if (!key) return { miss: null };
+  if (!key) {
+    ctx.cacheSkip = cacheSkip(ctx);
+    return { miss: null };
+  }
   ctx.cache = 'miss';
   const span = ctx.tracer.start('cache.lookup');
 

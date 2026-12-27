@@ -66,7 +66,7 @@ ask -d '{"model":"auto","stream":true,"messages":[{"role":"user","content":"Say 
 ask -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"Name three lentils"}]}'
 ```
 
-Look at the headers: `x-tomato-provider`, `x-tomato-route`, `x-tomato-cache`, `x-tomato-credits`, `x-tomato-trace-id`. Paste the trace id into Traces in the admin app.
+Look at the headers: `x-tomato-provider`, `x-tomato-route`, `x-tomato-cache` (and `x-tomato-cache-reason` when the cache was not used at all), `x-tomato-credits`, `x-tomato-trace-id`. Paste the trace id into Traces in the admin app.
 
 What a developer runs into sooner or later. A provider is down, and the other one answers:
 

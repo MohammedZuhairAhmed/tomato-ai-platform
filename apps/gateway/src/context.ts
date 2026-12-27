@@ -2,6 +2,7 @@ import {
   type ChatRequest, type ErrorCode, type KeyConfig, type ModelInfo, newSpanId, newUlid, incomingTrace, type RedactionSession, type Span,
   type TeamConfig, type Usage,
 } from '@tomato/shared';
+import type { CacheSkip } from './cache/keys.ts';
 import { type Logger, log } from './logger.ts';
 
 type Attributes = Span['attributes'];
@@ -103,6 +104,8 @@ export interface RequestContext {
 
   cache: 'hit' | 'miss' | 'bypass';
   cacheLayer: '' | 'exact' | 'semantic';
+  /** Why the cache was not used at all. Null when it was asked. */
+  cacheSkip: CacheSkip | null;
 
   /** Time spent waiting for providers and for the embedding call. */
   externalMs: number;
@@ -157,6 +160,7 @@ export function createContext(h: { traceparent?: string | undefined; requestId?:
     fallback: false,
     cache: 'bypass',
     cacheLayer: '',
+    cacheSkip: null,
     externalMs: 0,
     ttfbMs: 0,
     status: 0,

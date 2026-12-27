@@ -1,4 +1,4 @@
-import { type ChatRequest, contentText, normaliseText, sha256, type TeamConfig } from '@tomato/shared';
+import { contentText, normaliseText, sha256 } from '@tomato/shared';
 import type { RequestContext } from '../context.ts';
 import { settings } from '../settings.ts';
 
@@ -24,14 +24,27 @@ export interface CacheKey {
   guardTokens: string;
 }
 
+export type CacheSkip = 'chaos' | 'personal-data' | 'cache-off' | 'tools' | 'temperature' | 'attachments' | 'no-question';
+
+/** Why this request must not use the cache, or null when it may. Callers see it as `x-tomato-cache-reason`. */
+export function cacheSkip(ctx: Pick<RequestContext, 'req' | 'team' | 'chaos' | 'redaction'>): CacheSkip | null {
+  const { req, team } = ctx;
+  if (ctx.chaos) return 'chaos';
+  if (!team.cache.enabled || team.cache.ttl_s <= 0) return 'cache-off';
+  if (ctx.redaction.size > 0) return 'personal-data';
+  if (req.tools?.length) return 'tools';
+  if (req.temperature == null ? !settings.cacheMissingTemperature : req.temperature > MAX_TEMPERATURE) return 'temperature';
+  // Pictures and files are not part of the key, so requests with them are left out.
+  if (!req.messages.every((m) => !Array.isArray(m.content) || m.content.every((p) => p.type === 'text'))) return 'attachments';
+  const last = req.messages.at(-1);
+  return last?.role === 'user' && contentText(last.content).trim() ? null : 'no-question';
+}
+
 /** Null when this request must not use the cache. */
 export function cacheKey(ctx: RequestContext, epoch: string): CacheKey | null {
+  if (cacheSkip(ctx)) return null;
   const { req, team } = ctx;
-  if (!eligible(req, team) || ctx.chaos || ctx.redaction.size > 0) return null;
-  const last = req.messages.at(-1);
-  if (last?.role !== 'user') return null;
-  const question = contentText(last.content).trim();
-  if (!question) return null;
+  const question = contentText(req.messages.at(-1)?.content).trim();
 
   const isSystem = (r: string) => r === 'system' || r === 'developer';
   const { messages, model: _m, stream: _s, stream_options: _o, user: _u, prompt_id: _p, variables: _v, temperature, ...params } = req;
@@ -49,13 +62,6 @@ export function cacheKey(ctx: RequestContext, epoch: string): CacheKey | null {
 /** JSON.stringify replacer: the order in which a client writes its fields must not matter. */
 const sortKeys = (_: string, v: unknown): unknown =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v;
-
-function eligible(req: ChatRequest, team: TeamConfig): boolean {
-  if (!team.cache.enabled || team.cache.ttl_s <= 0 || req.tools?.length) return false;
-  if (req.temperature == null ? !settings.cacheMissingTemperature : req.temperature > MAX_TEMPERATURE) return false;
-  // Pictures and files are not part of the key, so requests with them are left out.
-  return req.messages.every((m) => !Array.isArray(m.content) || m.content.every((p) => p.type === 'text'));
-}
 
 /**
  * Words that flip or change an answer while hardly moving the embedding: numbers, negations and

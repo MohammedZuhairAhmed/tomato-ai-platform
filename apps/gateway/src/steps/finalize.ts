@@ -138,6 +138,7 @@ const rootAttributes = (ctx: RequestContext, r: RequestSummary, aborted: boolean
   'tomato.redactions': JSON.stringify(r.redactions), 'tomato.cost_inr': mcToInr(r.cost_mc), 'tomato.cost_credits': mcToCredits(r.cost_mc),
   'tomato.pricing_version': r.pricing_version, 'tomato.usage_estimated': r.usage_estimated, 'tomato.repaired': ctx.repaired, 'tomato.schema_valid': ctx.outputValid,
   'tomato.client_aborted': aborted,
+  ...(ctx.cacheSkip ? { 'tomato.cache_reason': ctx.cacheSkip } : {}),
   ...(ctx.billTo ? { 'tomato.payer': ctx.billTo.name } : {}),
   ...(ctx.policy ? { 'tomato.policy_id': ctx.policy.id, 'tomato.policy_version': ctx.policy.version } : {}),
   ...(ctx.policy?.arm ? { 'tomato.arm': ctx.policy.arm } : {}),

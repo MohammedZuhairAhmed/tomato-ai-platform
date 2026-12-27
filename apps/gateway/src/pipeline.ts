@@ -164,6 +164,7 @@ function responseHeaders(ctx: RequestContext): Record<string, string> {
     // The OpenAI SDKs read this one: `response._request_id`, and `request_id` on their errors.
     'x-request-id': ctx.traceId,
     'x-tomato-cache': ctx.cache === 'hit' ? 'hit' : 'miss',
+    ...(ctx.cacheSkip ? { 'x-tomato-cache-reason': ctx.cacheSkip } : {}),
     'x-tomato-fallback': String(ctx.fallback),
     ...(ctx.route ? { 'x-tomato-route': ctx.route } : {}),
     ...(ctx.served ? { 'x-tomato-provider': ctx.served.provider } : {}),

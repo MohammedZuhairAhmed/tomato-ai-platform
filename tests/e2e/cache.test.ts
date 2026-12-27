@@ -153,6 +153,15 @@ it("a stand-in model's answer is not kept under the name of the model that was a
   expect(second.headers.get('x-tomato-provider')).toBe('openai');
 });
 
+it('says why the cache was not used', async () => {
+  const reason = async (over: object, headers: Record<string, string> = {}) => (await ask(key, `Which tea is good in the rain? ${uid()}`, over, headers)).headers.get('x-tomato-cache-reason');
+  expect(await reason({})).toBeNull();
+  expect(await reason({}, { 'X-Tomato-Chaos': 'fail-provider=openai' })).toBe('chaos');
+  expect(await reason({ temperature: 0.9 })).toBe('temperature');
+  const personal = await ask(key, `Call me on 98765 43210 about tea ${uid()}`);
+  expect([cache(personal), personal.headers.get('x-tomato-cache-reason')]).toEqual(['miss', 'personal-data']);
+});
+
 it('when embeddings fail, answers still come and exact repeats still hit', async () => {
   await fault({ provider: 'openai', mode: 'slow', delay_ms: 3000, route: 'embeddings' });
   const q = `Do you deliver cut flowers in Bengaluru as well? ${uid()}`;

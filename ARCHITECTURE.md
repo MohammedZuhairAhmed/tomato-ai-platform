@@ -256,6 +256,7 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 | `x-tomato-provider` | Provider that served the response |
 | `x-tomato-route` | Policy used, e.g. `search/fastest` |
 | `x-tomato-cache` | `hit` / `miss` (also `miss` when the cache was not used) |
+| `x-tomato-cache-reason` | Only when the cache was not used: `chaos`, `cache-off`, `personal-data`, `tools`, `temperature`, `attachments` or `no-question` |
 | `x-tomato-fallback` | `true` if a provider other than the first candidate served it |
 | `x-tomato-trace-id`, `x-request-id` | Trace id, on every answer. The second name is the one the OpenAI SDKs show as `_request_id` (§15.6) |
 | `x-tomato-prompt-version` | Prompt version used (clients pin to it) |
