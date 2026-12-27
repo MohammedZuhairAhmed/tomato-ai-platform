@@ -16,6 +16,8 @@ pnpm --filter @tomato/eval-runner enqueue --wait --prompt ticket-triage
   (`src/judge.ts`, and one of its own for the refund conversations). If it gives no verdict, the case does not pass and the result says why.
 - **Latency** is the sum of the gateway calls of a case, without waiting for rate limits. **Cost** uses
   the live rate card. Both leave the judge out.
+- **Who pays**: the team that owns the pack. The runner names it in `X-Tomato-Bill-Team`, and stops when the
+  part of that team's budget for evals is used up. The admin app can continue such a run.
 - **Errors**: 429 waits for `Retry-After`. A case that fails for a technical reason, or that a fallback
   model answered, is recorded as an error. A used-up budget or a rejected key stops the run.
 - **Restart**: results are stored one by one. A run that was interrupted continues where it stopped, and

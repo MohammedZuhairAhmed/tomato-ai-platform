@@ -47,7 +47,7 @@ KEY=$(new_key '{"rpm":60,"budget_inr":50}')
 | M6 | Same prompt → Add version with a worse text, then try to promote it | The run starts by itself, and the promotion is refused with the name of the case that failed |
 | M7 | Dashboard, then Traces → your trace | Spend, p50 and p95, cache hits and errors. One request as a tree: auth, redaction, budget, cache, provider |
 | M8 | [Refund agent](https://13-206-0-240.sslip.io/agent/): "Where is my order ORD-48213?", then "I want a refund for it" | It looks the order up, checks the rules and answers. The link under an answer opens its trace |
-| G1 | Teams → `refund-agent` and → `support` | Two teams with their own prompts, eval packs and budgets |
+| G1 | Teams → `refund-agent` and → `support` | Two teams with their own prompts, eval packs and budgets. Each page shows what the team's evals cost and which part of the budget is for them |
 | G2 | [Load test](#load-test) | The numbers and how to run it again. It is not run against the live link |
 | G3 | Policies → Shadow tests | The page and its reports. Starting one needs an admin, because it sends a team's prompts to a second company |
 | Bonus | Policies → new policy → A/B test, and [MCP server](#use-it) | Two models side by side with a comparison. The MCP server needs its token |

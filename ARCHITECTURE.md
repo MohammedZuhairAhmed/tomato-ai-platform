@@ -127,7 +127,7 @@ Multi-region active-active · keys that belong to a single team (the provider ke
 | D28 | Providers as configuration | OpenAI and Anthropic stay built in. An admin can add providers that speak OpenAI Chat Completions: off until checked, for chosen teams only, at a public https address (§7.1) | An adapter in code for each provider; plugins | Most new providers speak this format. One with a format of its own needs a real translation, which is code |
 | D29 | A/B routing | A third kind of custom policy splits callers between two models. The side is a hash of policy and caller. Only requests that both models could serve count, and an outage does not change the side (§8.6) | A random choice per request; more than two sides; an automatic winner | A customer or an agent's tool loop never changes its model halfway, every gateway agrees without asking anybody, and the numbers compare like with like |
 | D30 | Shadow traffic | After the answer, a copy of some requests goes to a candidate model and is only measured. One try, no queue, no influence on breakers, keys, times, budgets or dashboards, paid by the platform with hard limits (§8.7) | Copying before the answer; a queue; a model as judge | A copy must never harm real traffic. With two providers in the comparison a judge model would grade its own family |
-| D32 | Eval packs | Every prompt has one pack: its cases, its rule for passing and the models to test, imported as one file. The gate only counts runs of that pack in its current revision. Stricter is free, weaker needs an admin (§14) | One data set for everybody; test code of each team in our repository; a separate eval service | A team can guard its prompt without a change to our code, the platform knows nothing about any team's business, and nobody can remove the case that fails in order to go live |
+| D32 | Eval packs | Every prompt has one pack: its cases, its rule for passing and the models to test, imported as one file. The team that owns it pays, from a part of its budget. The gate only counts runs of that pack in its current revision. Stricter is free, weaker needs an admin (§14) | One data set for everybody; test code of each team in our repository; a separate eval service | A team can guard its prompt without a change to our code, the platform knows nothing about any team's business, and nobody can remove the case that fails in order to go live |
 
 ---
 
@@ -293,7 +293,7 @@ Each step is a plain async function over a `RequestContext` (trace id, team, key
 
 ### 6.4 Control plane (admin)
 
-`/api/admin/*` (session-authenticated, role-checked): teams (CRUD, routing policy, limits, PII rules, cache settings, purge cache), keys (create, shown once; revoke), budgets (limits, top-up), provider keys (state, switch back on), provider faults (for demos, end by themselves), prompts (create, add version, promote, rollback, revoke, un-revoke), evals (runs, results), eval packs (import with a preview, export, add, edit and retire a case, change the rule), dashboard queries, audit log.
+`/api/admin/*` (session-authenticated, role-checked): teams (CRUD, routing policy, limits, PII rules, cache settings, purge cache), keys (create, shown once; revoke), budgets (limits, top-up), provider keys (state, switch back on), provider faults (for demos, end by themselves), prompts (create, add version, promote, rollback, revoke, un-revoke), evals (runs, results), eval packs (import with a preview, export, add, edit and retire a case, change the rule), continuing a run that stopped, dashboard queries, audit log.
 
 ---
 
@@ -749,6 +749,17 @@ Checked in the control plane at the moment of promotion, and nowhere else. A gat
 - **Judge:** a fixed prompt with a version, one for the refund agent (unchanged, so old scores stay comparable) and a neutral one for everybody else. What a case says is material inside tags that it cannot close.
 - **Results** per version and model: accuracy with counts, p50 and p95, mean cost, errors. For every case the question, the tool calls, the answer and each check with its reason.
 
+### 14.4 Who pays
+
+The team that owns the pack, judge included. A pack without a team is paid by the team `platform`.
+
+- **Header:** the runner keeps its own key and sends `X-Tomato-Bill-Team: <team id>`. The gateway takes it only from keys of `team_eval_runner`. From any other key it is a 403, never ignored: a caller could spend another team's money, or believe that somebody else had paid.
+- **Payer and caller:** the budget check, the spend counters, the daily pool, the list of allowed providers and the usage event belong to the payer. Rate limits, cache settings, redaction and the trace belong to the caller. So evals do not use up a team's requests per minute and do not change its p95 or error rate.
+- **One charge, one place:** the usage event and the ledger line carry `purpose: "eval"`. Everything else is as for every other request (§10.3).
+- **A part of the budget:** `budgets.eval_limit_mc` says how much of a limit evals may use, a tenth if nobody says otherwise. It is a ceiling, not money that is set aside, so what evals leave is there for customers. 0 switches evals off. A team without a limit in rupees gets ₹25 a day. Teams of the test hook get none.
+- **Stopping:** the runner adds up the team's `eval` lines before each case. When the part is used up, the run stops and says how much, of how much and when it starts again. Finished cases are kept, and "Continue the run" asks only the rest. The ledger is 1 to 2 seconds behind, so a run can pass the part by what is under way.
+- **The judge** follows the payer's list of providers. If only the candidate's own provider is left, it is used and the result says so.
+
 **What is not there:** a login has a role and not a team. An editor can work on the prompts and packs of every team.
 
 ---
@@ -916,8 +927,8 @@ Tables without a relation: `routing_policies` (teams name one by its id inside t
 |---|---|
 | `teams` | Name, routing policy (JSON), rpm/tpm defaults, PII config, cache settings (`enabled`, `ttl`, `threshold`, `cache_epoch`), `blocked_topics`, `registry_only`, `pii_rehydrate`, `payload_logging`, `allowed_providers`, `created_via_eval_hook` |
 | `api_keys` | `key_hash` (sha256, unique), `key_prefix`, team, name, rpm override, `revoked_at`, `last_used_at` |
-| `budgets` | Team, period (daily/monthly), limit in credits |
-| `ledger_entries` | Append-only: usage debits, `close_period`, `carry_forward`, `top_up`, `limit_change`; event id unique for dedupe |
+| `budgets` | Team, period (daily/monthly), limit in credits, and the part of it that evals may use |
+| `ledger_entries` | Append-only: usage debits, `close_period`, `carry_forward`, `top_up`, `limit_change`; event id unique for dedupe; `purpose` is `eval` for calls of the eval runner |
 | `balances` | Current balance per team/period (derived, updated with the ledger) |
 | `consumer_offsets` | Kafka offsets committed with the ledger |
 | `rate_cards` | `pricing_version`, `effective_from`, per-model rates, FX, markup |

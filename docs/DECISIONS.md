@@ -39,6 +39,9 @@
 - **Any change to an eval pack except its two switches raises the revision** and so closes the gate until the next run, also a change that only makes it stricter.
 - **An edit of a case keeps its name, and is still a new row.** Results point to the row, so an old run shows the old text.
 - **`must_match` takes plain words.** A dot is a dot. A pattern has to be asked for with `{"pattern": "..."}`.
+- **The part for evals is checked by the runner, the budget by the gateway.** A run can pass its part by what is under way. It cannot pass the team's budget by more than any other request could.
+- **Lowering a budget lowers the part for evals with it,** if it would be larger. A part that somebody names and that is too large is refused.
+- **The dashboard shows money by who paid and everything else by who called.** A team that only paid for evals has a row with no requests.
 - **A deleted eval pack keeps its row,** and a new import for the same prompt continues its revision numbers.
 - **Quality ranks and the "fast until measured" values** in `packages/shared/src/catalogue.ts` are our own estimates, not published numbers.
 

@@ -34,6 +34,7 @@ I steered the system by asking questions and making decisions, and the AI then m
 | 24 December | Lower the cache threshold from 0.95 to 0.90 | 24 of 110 reworded questions hit, up from 4. Similarity alone is less strict now, so extra rules catch questions that only look alike |
 | 27 December | I asked the MCP server about yesterday, and it showed today's budget. That is a bug | A closed day now shows its own budget, with a test. Token limits are missing for days closed before the fix |
 | 27 December | Each team has its own critical cases, so evals must be plug and play, and the platform stays stateless | A team imports one file with its cases and its rule, and the gate works at once. The refund rules left the core of the eval runner. Making a gate weaker needs an admin |
+| 27 December | The team that runs an eval should pay for it, not a shared team | Evals are charged to the team that owns them, from a part of its budget that is set when the team is created. The rest stays for its customers |
 
 ## Where the AI was wrong
 
