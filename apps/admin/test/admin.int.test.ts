@@ -5,7 +5,7 @@ import { createDb, type Db, schema } from '@tomato/db';
 import { createRedis, keys, raiseAlert, type Redis } from '@tomato/redis';
 import { newTraceId, sha256 } from '@tomato/shared';
 import { Queue } from 'bullmq';
-import { and, desc, eq, inArray } from '@tomato/db';
+import { and, desc, eq, inArray, like } from '@tomato/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { traceEvent } from './fixtures.ts';
 import { BASE, type Client, canRun, createUser, PASSWORD, post, REDIS_URL, removeCreatedBy, signIn, startServer } from './helpers.ts';
@@ -468,6 +468,7 @@ describe.skipIf(!canRun)('admin', () => {
       expect(d.totals).toMatchObject({ requests: 3, errors: 1, cache_hits: 1, fallbacks: 1, cost_mc: 16_200 });
       expect(d.teams[0].budgets.find((b: { period: string }) => b.period === 'monthly').limit_mc).toBe(100e6);
       expect(d.series.length).toBeGreaterThanOrEqual(30);
+      expect(d.platform, 'one team has no part in it').toBeNull();
       const errors = (await viewer.call('GET', `/api/admin/traces?team=${team.id}&errors=1`)).json.traces;
       expect(errors.map((t: { status: number }) => t.status)).toEqual([503]);
       const traceId = events[0]?.summary?.trace_id;
@@ -478,6 +479,25 @@ describe.skipIf(!canRun)('admin', () => {
       }
       expect((await viewer.call('GET', `/traces/${traceId}`)).text).toContain('provider.attempt');
       expect((await fetch(`${BASE}/t/${traceId}`)).status, "another team's trace").toBe(404);
+    });
+
+    it("shows the platform's own cost by reason, next to the teams", async () => {
+      const platform = async () => (await viewer.call('GET', '/api/admin/dashboard?range=15m')).json.platform;
+      const before = await platform();
+      const ts = new Date();
+      const line = (n: number, model: string, amountMc: number, purpose: 'cache' | 'shadow' | 'check' | null, teamId = 'team_platform') => ({ eventId: `test-${uid}-${n}`, teamId, kind: 'usage' as const, model, amountMc, purpose, periodKey: '2000-01-01', ts });
+      await db.insert(schema.ledgerEntries).values([
+        line(1, 'text-embedding-3-small', -1, 'cache'), line(2, 'text-embedding-3-small', -2, null), line(3, 'x', -10, 'shadow'), line(4, 'x', -100, 'check'), line(5, 'x', -1000, null), line(6, 'x', -5000, null, `team_other_${uid}`),
+      ]);
+      try {
+        const after = await platform();
+        const more = Object.fromEntries(Object.keys(after).map((k) => [k, after[k] - before[k]]));
+        expect(more).toEqual({ cache_mc: 3, shadow_mc: 10, check_mc: 100, other_mc: 1000, total_mc: 1113 });
+        const page = (await viewer.call('GET', '/?range=15m')).text;
+        for (const text of ['Total bill', 'own cost']) expect(page).toContain(text);
+      } finally {
+        await db.delete(schema.ledgerEntries).where(like(schema.ledgerEntries.eventId, `test-${uid}-%`));
+      }
     });
 
     it('opens a refund agent trace to everyone, unless another team is in it', async () => {

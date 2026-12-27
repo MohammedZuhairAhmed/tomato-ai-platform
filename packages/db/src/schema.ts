@@ -1,4 +1,4 @@
-import type { BudgetPeriodState, CheckResult, ModelCaps, PiiConfig, PolicyDefinition, ProviderSettings, RateCard, Routing, ShadowConfig } from '@tomato/shared';
+import type { BudgetPeriodState, CheckResult, ModelCaps, OwnCost, PiiConfig, PolicyDefinition, ProviderSettings, RateCard, Routing, ShadowConfig } from '@tomato/shared';
 import type { PackExpect, PackKind, PackTool, PassRule, ToolResultEntry } from '@tomato/shared/eval-pack';
 import { sql } from 'drizzle-orm';
 import {
@@ -98,8 +98,8 @@ export const ledgerEntries = pgTable(
     pricingVersion: text('pricing_version'),
     traceId: text('trace_id'),
     actor: text('actor'),
-    /** `eval` for a call that the eval runner made for this team. */
-    purpose: text('purpose').$type<'eval' | null>(),
+    /** `eval` for a call that the eval runner made for this team. The others are what the platform pays for itself. */
+    purpose: text('purpose').$type<'eval' | OwnCost | null>(),
     detail: jsonb('detail').$type<Record<string, unknown>>(),
     ts: at('ts').notNull(),
     recordedAt: at('recorded_at').notNull().defaultNow(),

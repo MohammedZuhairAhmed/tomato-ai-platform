@@ -19,7 +19,11 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
     <>
       <div className="tiles">
         <Tile label="Requests" value={fmtInt(t.requests)} sub={`${fmtInt(t.limited)} answered 429`} />
-        <Tile label="Spend" value={formatInr(t.cost_mc)} sub={fmtCredits(t.cost_mc)} />
+        {d.platform ? (
+          <Tile label="Total bill" value={formatInr(Number(t.cost_mc) + d.platform.total_mc)} sub={`teams ${formatInr(Number(t.cost_mc))} + platform ${formatInr(d.platform.total_mc)}`} />
+        ) : (
+          <Tile label="Spend" value={formatInr(t.cost_mc)} sub={fmtCredits(t.cost_mc)} />
+        )}
         <Tile label="Customer wait, p50" value={fmtMs(t.p50_ms)} sub="half were faster, model included" />
         <Tile label="Customer wait, p95" value={fmtMs(t.p95_ms)} sub="95 of 100 were faster, model included" />
         <Tile label="Our own time, p95" value={fmtMs(t.overhead_p95_ms)} sub={`goal under 50 ms · p50 ${fmtMs(t.overhead_p50_ms)} · model excluded`} />
@@ -50,7 +54,7 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
             ]}
           />
         </Card>
-        <Card title="Spend">
+        <Card title={d.platform ? 'Spend of the teams' : 'Spend'}>
           <LineChart title="Spend over time" unit="inr" times={times} series={[{ label: 'Spend', color: 'var(--series-1)', values: d.series.map((p) => p.cost_mc) }]} />
         </Card>
       </div>
@@ -66,7 +70,7 @@ export async function DashboardMetrics({ range, team }: { range: TimeRange; team
 function TeamTable({ d }: { d: Dashboard }) {
   return (
     <Card title="By team" flush>
-      {d.teams.length === 0 ? (
+      {d.teams.length === 0 && !d.platform?.total_mc ? (
         <Empty>No requests in this time range.</Empty>
       ) : (
         <div className="scroll">
@@ -106,10 +110,38 @@ function TeamTable({ d }: { d: Dashboard }) {
                 </tr>
               ))}
             </tbody>
+            {d.platform && <PlatformRows p={d.platform} teamsMc={Number(d.totals.cost_mc)} />}
           </table>
         </div>
       )}
     </Card>
+  );
+}
+
+/** Makes the table add up to the bill. No team asked for these calls, so no team pays for them. */
+function PlatformRows({ p, teamsMc }: { p: NonNullable<Dashboard['platform']>; teamsMc: number }) {
+  const parts = ([['cache lookups', p.cache_mc], ['shadow traffic', p.shadow_mc], ['checks of providers and keys', p.check_mc], ['shadow traffic and checks from before they had a label', p.other_mc]] as const).filter(([, mc]) => mc > 0);
+  return (
+    <tfoot>
+      <tr>
+        <th scope="row">Platform's own cost</th>
+        <td className="r">
+          <Money mc={p.total_mc} />
+        </td>
+        <td colSpan={7} className="muted small">
+          {parts.length ? `Paid by no team: ${parts.map(([name, mc]) => `${name} ${formatInr(mc)}`).join(', ')}` : 'Cache lookups, shadow traffic and checks. Nothing in this time range'}
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Total bill</th>
+        <td className="r">
+          <b>
+            <Money mc={teamsMc + p.total_mc} />
+          </b>
+        </td>
+        <td colSpan={7} />
+      </tr>
+    </tfoot>
   );
 }
 

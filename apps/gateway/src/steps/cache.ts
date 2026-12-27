@@ -101,7 +101,7 @@ async function embed(ctx: RequestContext, s: Services, question: string): Promis
   const signal = AbortSignal.timeout(settings.timeouts.embeddingMaxMs);
   try {
     const { vector, tokens } = await (s.adapters.get(provider) as OpenAiAdapter).embed(question, { apiKey: credential.key, signal });
-    chargePlatform(s, ctx, { provider, model: EMBEDDING_MODEL.id, usage: makeUsage(tokens, 0), estimated: false, open: false });
+    chargePlatform(s, ctx, { provider, model: EMBEDDING_MODEL.id, usage: makeUsage(tokens, 0), estimated: false, open: false }, 'cache');
     span.end('ok', { 'gen_ai.usage.input_tokens': tokens });
     return vector;
   } catch (err) {

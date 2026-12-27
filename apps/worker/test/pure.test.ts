@@ -24,6 +24,8 @@ describe('usage lines', () => {
   });
   it('uses the card in force when the call was made', () => {
     const newer = { ...defaultRateCard(180), pricing_version: 'new', effective_from: '2026-12-23T12:00:00.000Z' };
+    const purpose = (o: object) => usageLines(usageEvent('t', [[1, 1]], o), [card], '2026-12-23')[0]?.purpose;
+    expect([purpose({}), purpose({ purpose: 'eval' }), purpose({ own_cost: 'shadow' })]).toEqual([null, 'eval', 'shadow']);
     const at = (ts: string) => usageLines(usageEvent('t', [[1, 1]], { ts }), [card, newer], '2026-12-23')[0]?.pricingVersion;
     expect(at('2026-12-23T11:59:59Z')).toBe(card.pricing_version);
     expect(at('2026-12-23T12:00:00Z')).toBe('new');

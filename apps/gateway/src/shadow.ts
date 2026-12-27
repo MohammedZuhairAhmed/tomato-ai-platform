@@ -154,7 +154,7 @@ export class ShadowRunner {
     const attempt: Attempt = { provider: model.provider, model: model.id, usage, estimated: !known, open: false };
     const cost = usage ? costMc(s, [attempt], Date.now()) : 0;
     if (usage) {
-      chargePlatform(s, { traceId: copy.traceId }, attempt);
+      chargePlatform(s, { traceId: copy.traceId }, attempt, 'shadow');
       s.redis.pipeline().incrby(keys.shadowSpend(test.id, day), cost).expire(keys.shadowSpend(test.id, day), 2 * 86_400).exec().catch(() => {});
     }
     const used = { shadow_tokens_in: usage?.prompt_tokens ?? 0, shadow_tokens_out: usage?.completion_tokens ?? 0, shadow_cost_mc: cost };

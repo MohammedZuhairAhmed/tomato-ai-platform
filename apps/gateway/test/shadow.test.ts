@@ -78,7 +78,7 @@ describe('a copy', () => {
   it('is charged to the platform with an event of its own, and never to the team', async () => {
     const ctx = done();
     await run(ctx);
-    expect(usage).toEqual([expect.objectContaining({ team_id: 'team_platform', key_id: null, trace_id: ctx.traceId, attempts: [expect.objectContaining({ model: 'claude-haiku-5-5', usage: makeUsage(100, 50) })] })]);
+    expect(usage).toEqual([expect.objectContaining({ team_id: 'team_platform', own_cost: 'shadow', key_id: null, trace_id: ctx.traceId, attempts: [expect.objectContaining({ model: 'claude-haiku-5-5', usage: makeUsage(100, 50) })] })]);
     expect(usage[0]?.event_id).not.toBe(ctx.requestId);
     // Counted for the test, and for the platform's own daily cap.
     expect(Object.entries(redis).filter(([k]) => k.startsWith('shadow:shadow_1:')).map(([, n]) => n)).toEqual([shadows[0]?.shadow_cost_mc]);

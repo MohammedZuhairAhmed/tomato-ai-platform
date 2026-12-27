@@ -129,7 +129,7 @@ class Check {
     if (usage) this.charge(model, usage);
   }
   private charge(model: ModelInfo, usage: Usage): void {
-    chargePlatform(this.s, { traceId: this.traceId }, { provider: this.p.id, model: model.id, usage, estimated: false, open: false });
+    chargePlatform(this.s, { traceId: this.traceId }, { provider: this.p.id, model: model.id, usage, estimated: false, open: false }, 'check');
   }
 
   /** `harmless`: a failure that says nothing about the key, for providers without a list of models. */

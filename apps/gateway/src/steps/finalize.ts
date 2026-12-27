@@ -1,6 +1,6 @@
 import { keys } from '@tomato/redis';
 import {
-  contentText, mcToCredits, mcToInr, newUlid, periodKey, rate, scrub, type RequestSummary, type Span, type TeamConfig, type UsageEvent, ZERO_USAGE, addUsage,
+  contentText, mcToCredits, mcToInr, newUlid, type OwnCost, periodKey, rate, scrub, type RequestSummary, type Span, type TeamConfig, type UsageEvent, ZERO_USAGE, addUsage,
 } from '@tomato/shared';
 import { poolOf } from '../budget.ts';
 import type { Attempt, RequestContext } from '../context.ts';
@@ -40,19 +40,19 @@ export async function settleRequest(ctx: RequestContext, s: Services): Promise<v
   await settle(s, ctx.payer, ctx.attempts, ctx.startMs);
 }
 
-function usageEvent(s: Services, e: Pick<UsageEvent, 'event_id' | 'team_id' | 'key_id' | 'trace_id' | 'status' | 'purpose'>, attempts: readonly Attempt[], at: number): UsageEvent | null {
+function usageEvent(s: Services, e: Pick<UsageEvent, 'event_id' | 'team_id' | 'key_id' | 'trace_id' | 'status' | 'purpose' | 'own_cost'>, attempts: readonly Attempt[], at: number): UsageEvent | null {
   const billed = attempts.flatMap((a) => (a.usage ? [{ provider: a.provider, model: a.model, usage: a.usage, estimated: a.estimated }] : []));
   if (billed.length === 0) return null;
   return { schema_version: 1, kind: 'usage', ...e, ts: new Date(at).toISOString(), attempts: billed, provisional_mc: costMc(s, attempts, at) };
 }
 
 /** Embeddings for the cache and test calls to providers are the platform's own cost, not a team's. */
-export function chargePlatform(s: Services, ctx: Pick<RequestContext, 'traceId'>, attempt: Attempt): void {
+export function chargePlatform(s: Services, ctx: Pick<RequestContext, 'traceId'>, attempt: Attempt, own_cost: OwnCost): void {
   const team = s.config.team(PLATFORM_TEAM);
   if (!team) return;
   const at = Date.now();
   void settle(s, team, [attempt], at);
-  const event = usageEvent(s, { event_id: newUlid(), team_id: team.id, key_id: null, trace_id: ctx.traceId, status: 'ok' }, [attempt], at);
+  const event = usageEvent(s, { event_id: newUlid(), team_id: team.id, key_id: null, trace_id: ctx.traceId, status: 'ok', own_cost }, [attempt], at);
   if (event) s.events.usage(event);
 }
 
