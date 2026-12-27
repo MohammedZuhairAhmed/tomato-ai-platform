@@ -2,6 +2,8 @@
 export interface Sample {
   label: string;
   text: string;
+  /** What the rules say, so that a visitor can judge the answer. */
+  expected: string;
 }
 
 export const esc = (s: string): string =>
@@ -31,7 +33,7 @@ export const renderPage = (samples: Sample[], maxLength: number): string => `<!d
     <h2>Ask about an order</h2>
     <p>Every model call goes through the gateway. Under each answer you see who served it and its trace.</p>
     <div class="samples">
-      ${samples.map((s) => `<button type="button" class="sample" data-text="${esc(s.text)}"><strong>${esc(s.label)}</strong><span>${esc(s.text)}</span></button>`).join('\n      ')}
+      ${samples.map((s) => `<button type="button" class="sample" data-text="${esc(s.text)}"><strong>${esc(s.label)}</strong><span>${esc(s.text)}</span><small>Right answer: ${esc(s.expected)}</small></button>`).join('\n      ')}
     </div>
   </section>
 </main>

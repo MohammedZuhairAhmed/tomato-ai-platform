@@ -7,7 +7,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { defaultRateCard, envNum, newUlid, type Period, sha256 } from '@tomato/shared';
-import { and, eq, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, notExists, notLike, sql } from 'drizzle-orm';
 import { createDb, type Db, type Executor } from './client.ts';
 import { addPromptVersion, addRateCard, createPrompt, createKey, createTeam, type CreateTeamInput, revokeKey, SYSTEM } from './control.ts';
 import { importPack, loadPack } from './packs.ts';
@@ -226,14 +226,23 @@ async function seedTriage(db: Db, log: Log): Promise<void> {
   log(`eval pack of ${TRIAGE_NAME}: imported with ${changes.added.length} cases`);
 }
 
-/** Adds missing orders and moves the dates of the ones that nobody has refunded. */
+/** A visitor's refund counts for a day. Without an end, every order would be refunded one day and nothing left to try. */
+const VISITOR_REFUND_MS = 86_400_000;
+const SEED_REFUND = 'refund_seed_';
+
+/** Adds missing orders, takes back old refunds of visitors, and moves the dates of the orders that nobody has refunded. */
 export async function refreshDemoOrders(db: Executor, now = new Date()): Promise<{ added: number; refreshed: number }> {
   const orders = buildOrders(now);
   const added = await db.insert(demoOrders).values(orders).onConflictDoNothing().returning({ id: demoOrders.id });
+  const old = await db
+    .delete(demoRefunds)
+    .where(and(lt(demoRefunds.createdAt, new Date(now.getTime() - VISITOR_REFUND_MS)), notLike(demoRefunds.id, `${SEED_REFUND}%`)))
+    .returning({ orderId: demoRefunds.orderId });
+  if (old.length) await db.update(demoOrders).set({ refundedAt: null }).where(inArray(demoOrders.id, old.map((r) => r.orderId)));
   const refunded = orders.filter((o) => o.refundedAt);
   await db
     .insert(demoRefunds)
-    .values(refunded.map((o) => ({ id: `refund_seed_${o.id}`, orderId: o.id, amountInr: o.amountInr, reason: 'Synthetic earlier refund', createdAt: o.refundedAt as Date })))
+    .values(refunded.map((o) => ({ id: `${SEED_REFUND}${o.id}`, orderId: o.id, amountInr: o.amountInr, reason: 'Synthetic earlier refund', createdAt: o.refundedAt as Date })))
     .onConflictDoNothing();
   let refreshed = 0;
   for (const o of orders) {

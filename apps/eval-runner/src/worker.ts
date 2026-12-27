@@ -5,12 +5,20 @@ import { DelayedError, type Job, Queue, UnrecoverableError, Worker } from 'bullm
 import { and, asc, inArray, lte } from '@tomato/db';
 import { RunError } from './gateway-client.ts';
 import { describeError, log } from './log.ts';
+import { isOutage, throughOutages } from './outage.ts';
 import { executeRun, markFailed, type RunDeps } from './run.ts';
 
 export const QUEUE_NAME = 'evals';
 export interface EvalJob {
   run_id: string;
 }
+
+/** Waits before another try when the database was away for a moment. */
+const OUTAGE_WAITS_MS = [2_000, 10_000];
+
+/** For the page of the run. The message of a failed query is the query, which helps nobody there. */
+export const reasonOf = (e: unknown): string =>
+  e instanceof RunError ? e.message : isOutage(e) ? 'The database was not reachable. The answers so far are stored. Continue the run when it is back.' : describeError(e);
 
 const STOPPING = new Error('the eval runner is shutting down');
 
@@ -23,7 +31,12 @@ export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Wo
     const started = Date.now();
     log('info', 'eval run started', { run_id: runId, attempt: job.attemptsMade + 1 });
     try {
-      const outcome = await executeRun(deps, runId, stopping.signal);
+      const outcome = await throughOutages(
+        () => executeRun(deps, runId, stopping.signal),
+        stopping.signal,
+        OUTAGE_WAITS_MS,
+        (e, wait_ms) => log('warn', 'the database was away, the eval run goes on in a moment', { run_id: runId, error: describeError(e), wait_ms }),
+      );
       log('info', 'eval run finished', { run_id: runId, outcome, ms: Date.now() - started });
     } catch (e) {
       if (e === STOPPING) {
@@ -31,7 +44,7 @@ export function startWorker(deps: RunDeps, queueName = QUEUE_NAME): { worker: Wo
         await job.moveToDelayed(Date.now() + 1000, token);
         throw new DelayedError();
       }
-      const message = (e as Error).message;
+      const message = reasonOf(e);
       const final = e instanceof RunError || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
       log('error', 'eval run failed', { run_id: runId, error: describeError(e), will_retry: !final });
       if (final) await markFailed(deps.db, runId, message);

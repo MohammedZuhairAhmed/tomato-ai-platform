@@ -43,6 +43,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .samples { display: grid; gap: 8px; margin-top: 16px; }
 .sample { text-align: left; padding: 12px 14px; }
 .sample strong { display: block; font-size: 14px; }
+.sample small { display: block; margin-top: 4px; font-size: 12.5px; }
 .sample span { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 .msg { margin-top: 16px; }
 .bubble { white-space: pre-wrap; overflow-wrap: anywhere; }

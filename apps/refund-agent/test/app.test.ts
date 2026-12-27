@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ConversationStore } from '../src/conversations.ts';
-import { customerMessage, GatewayError } from '../src/gateway.ts';
+import { customerMessage, GatewayError, GatewaySession } from '../src/gateway.ts';
 import { IpLimit } from '../src/ip-limit.ts';
 import { renderPage } from '../src/page.ts';
 import { toOtlp } from '@tomato/shared/telemetry';
+import { FakeGateway, type FakeReply } from './fake-gateway.ts';
 
 describe('ConversationStore', () => {
   it('drops the least recently used conversation above the cap', () => {
@@ -36,11 +37,27 @@ describe('IpLimit', () => {
 
 describe('renderPage', () => {
   it('escapes sample prompts', () => {
-    const html = renderPage([{ label: '<b>x</b>', text: '"><script>alert(1)</script>' }], 100);
+    const html = renderPage([{ label: '<b>x</b>', text: '"><script>alert(1)</script>', expected: '<b>x</b>' }], 100);
     expect(html).not.toContain('<script>alert');
     expect(html).not.toContain('<b>x</b>');
     expect(html).toContain('data-text="&quot;&gt;&lt;script&gt;');
   });
+});
+
+describe('a busy gateway', () => {
+  const ask = async (replies: FakeReply[]) => {
+    const gateway = await new FakeGateway().start();
+    gateway.model = () => replies.shift() ?? { text: 'Hello' };
+    const session = new GatewaySession('p', {}, null);
+    const res = await session.fetch(`${gateway.url}/v1/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'auto', messages: [] }) });
+    await res.text();
+    const asked = gateway.requests.length;
+    await gateway.stop();
+    return { status: res.status, asked, error: session.error };
+  };
+  const busy = { status: 503, error: { code: 'overloaded', message: 'Try again in a moment.' } };
+  it('is asked again, and the customer notices nothing', async () => expect(await ask([busy])).toEqual({ status: 200, asked: 2, error: null }));
+  it('any other refusal is final: it was already tried everywhere', async () => expect(await ask([{ status: 503, error: { code: 'all_providers_unavailable', message: 'x' } }])).toMatchObject({ status: 503, asked: 1, error: { code: 'all_providers_unavailable' } }));
 });
 
 describe('customerMessage', () => {
